@@ -13,7 +13,7 @@
 import net from 'node:net';
 import { SafeEmitter } from '../../util/events.js';
 import { errMsg, logger } from '../../log.js';
-import { FrameReader, IMG_TYPE, isLive, type Camera, type Frame } from './frames.js';
+import { FrameReader, IMG_TYPE, isLive, LIVE_IMAGE_ID, type Camera, type Frame } from './frames.js';
 
 const log = logger('seestar.image');
 
@@ -42,6 +42,38 @@ const KICKS = 2;
  * long after the last one, so a run of grabs (a survey, a focus sweep) does not restart it each time.
  */
 const PAUSED_GRAB_LINGER_MS = 20_000;
+/**
+ * Burst mode: a begin_streaming waits until the socket has brought no picture bytes for this long,
+ * so the tail of the last picture (and any frame the camera sent before its stop) is through first.
+ */
+export const DRAIN_QUIET_MS = 1_500;
+/**
+ * Burst mode with only a viewer waiting (no grab): the next picture is asked for this soon after the
+ * last one stopped arriving. Nothing needs a frame exposed after some event, so only the tail of the
+ * last picture has to be through.
+ */
+export const WATCH_QUIET_MS = 250;
+/** a chunk bigger than any JSON reply on the picture socket is picture data */
+const PICTURE_CHUNK_BYTES = 1024;
+/**
+ * Burst mode (the ZWO tunnel) streams a watched view continuously but never lets it fall behind:
+ * every live JPEG carries the scope's running image counter (+1 per exposure, ~1 a second), the first
+ * frame after a begin_streaming is a fresh one, so the counter the scope is at now is known from it
+ * and the clock, and a frame this many exposures older than that means frames are queuing at the
+ * scope (the tunnel carried 0.2-0.95 MB/s, 2026-11-28, against ~0.8 MB a second of bin-2 frames):
+ * the stream is stopped, what was already sent drains (it is shown) and it starts again.
+ */
+export const MAX_BEHIND_FRAMES = 1.5;
+/**
+ * Burst mode: a grab takes only a frame exposed after the begin that asked for it. A stop reaches
+ * the scope late (the tunnel's upstream delay), so frames sent before it can still be arriving when
+ * the next grab begins (2026-11-28: three frames, 4-10 s after one begin): a focus sweep would have
+ * measured the previous position. The counter the scope is at when the begin goes out is estimated
+ * from the last frame's counter and the clock; frames this many exposures short of it are not fresh.
+ */
+const FRESH_MARGIN_FRAMES = 1.5;
+/** the estimate is only made from a frame this recent (after longer, nothing old is still in flight) */
+const FRESH_HORIZON_MS = 30_000;
 const STREAM_SILENCE_MS = 45_000;
 const FIRST_ID = 1;
 
@@ -107,6 +139,21 @@ export class SeestarImageLink extends SafeEmitter {
    */
   private watched = false;
   private linger: NodeJS.Timeout | null = null;
+  /** when the socket last brought bytes: a burst begins only once what was in flight has drained */
+  private lastBytesAt = 0;
+  private drainTimer: NodeJS.Timeout | null = null;
+  /** burst mode: stopped, and the pictures already on their way still come (they are shown) */
+  private trailing = false;
+  /** burst mode: the image counter of the first fresh frame of this stream, and when it came */
+  private refId: number | null = null;
+  private refAt = 0;
+  /** the camera's live frame rate (its ContinuousExposure fps), 0 outside the live view; set by the device */
+  frameRate: () => number = () => 1;
+  /** the newest image counter seen on a live frame, and when it came */
+  private lastId: number | null = null;
+  private lastIdAt = 0;
+  /** burst mode: frames short of this counter were sent before this stream's begin (null: all fresh) */
+  private freshFromId: number | null = null;
   private redial: NodeJS.Timeout | null = null;
   private redialMs = FIRST_REDIAL_MS;
   private _note: string | null = null;
@@ -123,6 +170,8 @@ export class SeestarImageLink extends SafeEmitter {
     private readonly kickMs = KICK_MS,
     /** how long a flowing stream may go without a frame before the socket is redialled */
     private readonly streamSilenceMs = STREAM_SILENCE_MS,
+    /** over the ZWO tunnel: a stream that runs only for grabs carries one picture at a time (see `continuous`) */
+    private readonly burst = false,
   ) {
     super();
     this.setMaxListeners(50);
@@ -203,6 +252,23 @@ export class SeestarImageLink extends SafeEmitter {
     return (this.watched && !this.paused) || this.previewWanted;
   }
 
+  /**
+   * The stream runs on by itself: a viewer watches it. Never in burst mode (the ZWO tunnel): the
+   * camera pushes a frame per exposure whether or not the last one got through, and the tunnel
+   * carries 0.7-0.95 MB/s (2026-11-28, under qemu and under Android's own ARM translation alike)
+   * while a bin-2 frame is ~0.8 MB a second and a bin-1 one 2.5-3 MB: frames queued up at the scope,
+   * the picture ran 10-30 s behind a pan and the control replies waited behind it (4-21 s). In burst
+   * mode a viewer gets the next frame as soon as the last one is in: never more than one behind.
+   */
+  private get continuous(): boolean {
+    return this.watched && !this.paused && !this.burst;
+  }
+
+  /** Burst mode, and only a grab waits (no viewer): one fresh frame, then stop. */
+  private get bursting(): boolean {
+    return this.burst && !this.continuous && !(this.watched && !this.paused);
+  }
+
   private get previewWanted(): boolean {
     return this.waiters.some((w) => w.id === null);
   }
@@ -214,6 +280,18 @@ export class SeestarImageLink extends SafeEmitter {
       if (this.linger) clearTimeout(this.linger);
       this.linger = null;
       if (this.isStreaming) return;
+      // burst: what is still in flight (sent before the stop) drains first, so the first frame after
+      // this begin is a fresh one (its counter is the reference) and nothing queues behind it
+      if (this.burst) {
+        const quietIn = this.lastBytesAt + (this.previewWanted ? DRAIN_QUIET_MS : WATCH_QUIET_MS) - Date.now();
+        if (quietIn > 0) {
+          this.drainTimer ??= setTimeout(() => {
+            this.drainTimer = null;
+            this.apply();
+          }, quietIn);
+          return;
+        }
+      }
       this.isStreaming = true;
       this.kicks = 0;
       this.begin();
@@ -221,7 +299,8 @@ export class SeestarImageLink extends SafeEmitter {
       return;
     }
     if (!this.isStreaming) return;
-    if (!this.wantStream) {
+    // burst: nothing waits for a frame any more, so nothing more is sent
+    if (!this.wantStream || this.bursting) {
       this.halt();
       return;
     }
@@ -232,6 +311,7 @@ export class SeestarImageLink extends SafeEmitter {
   }
 
   private halt(): void {
+    if (this.burst) this.trailing = true;
     if (this.linger) clearTimeout(this.linger);
     this.linger = null;
     this.isStreaming = false;
@@ -261,6 +341,13 @@ export class SeestarImageLink extends SafeEmitter {
 
   private begin(): void {
     this.flowing = false;
+    if (this.burst) {
+      this.trailing = false;
+      this.refId = null;
+      const now = Date.now();
+      // the counter now: the last frame's plus the exposures since (none counted outside the live view)
+      this.freshFromId = this.lastId !== null && now - this.lastIdAt < FRESH_HORIZON_MS ? this.lastId + ((now - this.lastIdAt) / 1000) * Math.max(0, this.frameRate()) : null;
+    }
     this.write('begin_streaming');
     this.armSilence();
     this.armKick();
@@ -355,6 +442,7 @@ export class SeestarImageLink extends SafeEmitter {
       }
       // a picture is part-way in (heartbeat replies do not count): the stream is not silent,
       // whatever its pace over the tunnel, and restarting it would throw the picture away
+      if (this.reader.receiving || chunk.length > PICTURE_CHUNK_BYTES) this.lastBytesAt = Date.now();
       if (this.reader.receiving) {
         this.gotBytes = true;
         if (this.silence) this.armSilence();
@@ -388,7 +476,18 @@ export class SeestarImageLink extends SafeEmitter {
     // live frame: the app's 65535 id, or (Jpg transfer mode, firmware 9.75) a JPEG stamped with its
     // own running id; a live frame answers every id-less preview waiter
     const byId = f.header.imageId !== 65535 ? this.waiters.find((w) => w.id === f.header.imageId) : undefined;
-    const live = !byId && (isLive(f.header) || this.isStreaming);
+    // burst mode: pictures sent before a stop still come and are shown (they are at most a frame or
+    // two behind, see MAX_BEHIND_FRAMES)
+    const live = !byId && (isLive(f.header) || this.isStreaming || (this.burst && this.trailing));
+    // burst mode: only a frame of a running stream, exposed after its begin, answers a grab
+    // (FRESH_MARGIN_FRAMES); the tail of a stopped one is shown but answers nothing (it is older than
+    // whatever a grab asked for since, e.g. a focus sweep's next position)
+    const fresh = !this.burst || !live || (this.isStreaming && this.isFresh(f));
+    if (live && f.header.imageId !== LIVE_IMAGE_ID && (this.lastId === null || idDiff(f.header.imageId, this.lastId) > 0)) {
+      this.lastId = f.header.imageId;
+      this.lastIdAt = f.at;
+    }
+    if (live && this.burst) this.paceBurst(f, fresh);
     if (live) {
       this.liveFrames++;
       this.lastLive = f;
@@ -404,7 +503,7 @@ export class SeestarImageLink extends SafeEmitter {
       this.forget(byId);
       clearTimeout(byId.timer);
       byId.resolve(f);
-    } else if (live) {
+    } else if (live && fresh) {
       for (const w of this.waiters.filter((w) => w.id === null)) {
         this.forget(w);
         clearTimeout(w.timer);
@@ -420,6 +519,53 @@ export class SeestarImageLink extends SafeEmitter {
       }
     }
     this.emit('frame', f, kind);
+  }
+
+  /**
+   * Burst mode, for each live frame: a grab has its fresh frame, so the stream stops; a viewer's
+   * stream runs on unless this frame is more than MAX_BEHIND_FRAMES exposures older than the one the
+   * scope is at now, which is then stopped and started again once what was sent has drained.
+   */
+  private paceBurst(f: Frame, fresh: boolean): void {
+    if (!this.isStreaming) {
+      setImmediate(() => this.apply());
+      return;
+    }
+    // a frame sent before this stream's begin: neither a grab's answer nor the pacing reference
+    if (!fresh) return;
+    if (this.bursting) {
+      this.halt();
+      setImmediate(() => this.apply());
+      return;
+    }
+    const id = f.header.imageId;
+    // a stamp of 65535 (older firmware's live frames) carries no counter: nothing to pace by
+    if (id === LIVE_IMAGE_ID) return;
+    if (this.refId === null) {
+      this.refId = id;
+      this.refAt = f.at;
+      return;
+    }
+    // the live view's rate; 0 outside it (a stack's subs): not paced
+    const rate = this.frameRate();
+    if (rate <= 0) return;
+    const sinceRef = (id - this.refId + 0x10000) % 0x10000;
+    const expected = ((f.at - this.refAt) / 1000) * rate;
+    const behind = expected - sinceRef;
+    if (behind > MAX_BEHIND_FRAMES) {
+      log.debug(`${this.camera}: live frame ${behind.toFixed(1)} exposures behind: letting the tunnel catch up`);
+      this.halt();
+      setImmediate(() => this.apply());
+    }
+  }
+
+  /** Burst mode: was this frame exposed after this stream's begin (see FRESH_MARGIN_FRAMES)? */
+  private isFresh(f: Frame): boolean {
+    if (this.freshFromId === null || f.header.imageId === LIVE_IMAGE_ID) return true;
+    if (idDiff(f.header.imageId, this.freshFromId) < -FRESH_MARGIN_FRAMES) return false;
+    // everything after the first fresh frame of a stream is newer still
+    this.freshFromId = null;
+    return true;
   }
 
   private onJson(line: string): void {
@@ -469,6 +615,11 @@ export class SeestarImageLink extends SafeEmitter {
     this.disarmKick();
     if (this.linger) clearTimeout(this.linger);
     this.linger = null;
+    if (this.drainTimer) clearTimeout(this.drainTimer);
+    this.drainTimer = null;
+    this.trailing = false;
+    this.refId = null;
+    this.freshFromId = null;
     const was = this.isConnected;
     if (socket) {
       socket.removeAllListeners();
@@ -512,4 +663,12 @@ export class SeestarImageLink extends SafeEmitter {
   private changed(): void {
     this.emit('status', this.status());
   }
+}
+
+/** a - b for the frames' 16-bit image counters (b may be fractional), across the wrap */
+function idDiff(a: number, b: number): number {
+  let d = (a - b) % 0x10000;
+  if (d > 0x8000) d -= 0x10000;
+  if (d < -0x8000) d += 0x10000;
+  return d;
 }

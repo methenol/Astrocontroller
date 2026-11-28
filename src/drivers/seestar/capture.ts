@@ -24,6 +24,8 @@ import { frameImage, framePixels, IMG_TYPE, JPEG_SOI, type Camera, type Frame } 
 const log = logger('seestar.capture');
 
 const FRAME_TIMEOUT_MS = 45_000;
+/** over the ZWO tunnel a full-resolution frame can take minutes when the link stalls */
+const TUNNEL_FRAME_TIMEOUT_MS = 240_000;
 export const BURST_MAX = 50;
 const TIMELAPSE_MIN_INTERVAL_S = 1;
 const TIMELAPSE_DEFAULT_INTERVAL_S = 5;
@@ -86,7 +88,7 @@ export class SeestarCapture {
     await this.scope.ensureLiveView();
     return this.scope.withCamera(camera, `a ${camera} photo`, () =>
       this.scope.withFullRes(camera, `a ${camera} photo`, async () => {
-        const f = raw ? await this.scope.grabRaw(camera) : (await this.scope.grabFullRes(camera, FRAME_TIMEOUT_MS)).frame;
+        const f = raw ? await this.scope.grabRaw(camera) : (await this.scope.grabFullRes(camera, this.scope.state.connection === 'zwo' ? TUNNEL_FRAME_TIMEOUT_MS : FRAME_TIMEOUT_MS)).frame;
         const shot: Shot = f.payload.subarray(0, 2).equals(JPEG_SOI) ? { jpeg: f.payload } : { jpeg: await toJpeg(autoStretch(await frameImage(f, camera))), raw: f };
         this.show(camera, shot.jpeg);
         return shot;

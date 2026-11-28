@@ -19,7 +19,18 @@ const DEFAULT_STEP = 1;
 const MAX_POINTS = 21;
 const SETTLE_MS = 800;
 const FRAMES_PER_POSITION = 2;
+/**
+ * Over the ZWO tunnel frames come one at a time and only on request (image-link.ts burst mode): the
+ * first frame after begin_streaming is one the camera finished after it (2026-11-28, S50 Pro 9.75:
+ * after a bin change with the stream stopped, the first frame came at the new bin every time), so
+ * one frame per position suffices and halves the ~2.5 MB the tunnel carries for it. The settle
+ * covers a whole preview exposure (~1 s) so that frame starts after the focuser stopped.
+ */
+const TUNNEL_FRAMES_PER_POSITION = 1;
+const TUNNEL_SETTLE_MS = 1500;
 const GRAB_TIMEOUT_MS = 60_000;
+/** over the ZWO tunnel a full-resolution frame (~2.5 MB) can take minutes when the link stalls */
+export const TUNNEL_GRAB_TIMEOUT_MS = 240_000;
 /** a sample this much coarser than the sweep's finest is another bin, not comparable */
 const COARSER_THAN = 1.2;
 
@@ -44,12 +55,14 @@ export async function measureSeestar(scope: Seestar): Promise<{ sharp: StarSharp
   await scope.ensureLiveView();
   return scope.withCamera('tele', 'a star measurement', () =>
     scope.withFullRes('tele', 'a star measurement', async () => {
-      const until = Date.now() + GRAB_TIMEOUT_MS;
+      const grabMs = scope.state.connection === 'zwo' ? TUNNEL_GRAB_TIMEOUT_MS : GRAB_TIMEOUT_MS;
+      const until = Date.now() + grabMs;
       let img: FloatImage | undefined;
       let binned = 0;
-      for (let taken = 0; taken < FRAMES_PER_POSITION; taken++) {
+      const frames = scope.state.connection === 'zwo' ? TUNNEL_FRAMES_PER_POSITION : FRAMES_PER_POSITION;
+      for (let taken = 0; taken < frames; taken++) {
         const left = until - Date.now();
-        if (left <= 0) throw new Error(`no full-resolution tele frame in ${GRAB_TIMEOUT_MS / 1000} s (${binned} binned frame(s) discarded)`);
+        if (left <= 0) throw new Error(`no full-resolution tele frame in ${grabMs / 1000} s (${binned} binned frame(s) discarded)`);
         const g = await scope.grabFullRes('tele', left);
         binned += g.binned;
         img = g.image;
@@ -101,7 +114,7 @@ export async function seestarFocusSweep(scope: Seestar, o: SeestarSweepOptions =
   const measureAt = async (p: number): Promise<FocusSample> => {
     const t0 = Date.now();
     const at = (await scope.focusTo(p)) ?? p;
-    await new Promise((r) => setTimeout(r, o.settleMs ?? SETTLE_MS));
+    await new Promise((r) => setTimeout(r, o.settleMs ?? (scope.state.connection === 'zwo' ? TUNNEL_SETTLE_MS : SETTLE_MS)));
     try {
       return sampleOf(at, (await measureSeestar(scope)).sharp, (Date.now() - t0) / 1000);
     } catch (e) {

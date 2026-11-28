@@ -270,15 +270,30 @@ export class SeestarLink extends SafeEmitter {
     this.stopHeartbeat();
     this.quality.reset();
     const gen = this.generation;
-    this.heartbeat = setInterval(() => {
-      if (!this.ready) return;
+    // the app's HeartCmd: one test_connection at a time, the next heartbeatMs after its reply (or
+    // its miss). A fixed interval kept sending into a stalled tunnel and stacked them up behind it.
+    const beat = (): void => {
+      this.heartbeat = null;
+      if (!this.ready || gen !== this.generation) return;
       // each heartbeat is timed: its round trip, or a miss when no reply came in time (not when the link dropped)
       const sentAt = Date.now();
-      this.send('test_connection', undefined, this.silentAfterMs).then(
-        () => gen === this.generation && this.qualitySample(Date.now() - sentAt),
-        (err) => gen === this.generation && /no reply/.test(errMsg(err)) && this.qualitySample(null),
+      const next = () => {
+        if (gen === this.generation && this.ready) this.heartbeat = setTimeout(beat, this.heartbeatMs);
+      };
+      // a reply that never comes (not merely late) must not hold the next heartbeat back until the
+      // link is declared silent: each one is given a third of the silence allowance
+      this.send('test_connection', undefined, Math.max(this.heartbeatMs, Math.round(this.silentAfterMs / 3))).then(
+        () => {
+          if (gen === this.generation) this.qualitySample(Date.now() - sentAt);
+          next();
+        },
+        (err) => {
+          if (gen === this.generation && /no reply/.test(errMsg(err))) this.qualitySample(null);
+          next();
+        },
       );
-    }, this.heartbeatMs);
+    };
+    this.heartbeat = setTimeout(beat, this.heartbeatMs);
   }
 
   /** A heartbeat's outcome; 'quality' when what the UI shows moved. */
@@ -292,7 +307,7 @@ export class SeestarLink extends SafeEmitter {
   }
 
   private stopHeartbeat(): void {
-    if (this.heartbeat) clearInterval(this.heartbeat);
+    if (this.heartbeat) clearTimeout(this.heartbeat);
     this.heartbeat = null;
   }
 

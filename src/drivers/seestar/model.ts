@@ -41,6 +41,8 @@ export interface ViewState {
   targetRaDec?: [number, number];
   lpFilter?: boolean;
   gain?: number;
+  /** the live frames' rate while in ContinuousExposure (its event's fps), frames a second */
+  fps?: number;
 }
 
 export interface SeestarState {
@@ -242,6 +244,9 @@ export function applyView(view: ViewState, v: Obj): void {
   view.targetRaDec = j2000Pair(pair(v.target_ra_dec)) ?? view.targetRaDec;
   view.lpFilter = bool(v.lp_filter) ?? view.lpFilter;
   view.gain = num(v.gain) ?? view.gain;
+  // the app state carries the stage's own block: { ContinuousExposure: { state, fps } }
+  const ce = v.ContinuousExposure && typeof v.ContinuousExposure === 'object' ? (v.ContinuousExposure as Obj) : null;
+  view.fps = (ce && num(ce.fps)) || view.fps;
   if (view.state && TERMINAL_STATES.has(view.state)) view.stage = undefined;
 }
 
@@ -272,6 +277,7 @@ export function applyEvent(st: SeestarState, e: Obj): void {
   }
   if (STAGE_EVENTS.has(name) && state) {
     const view = st[viewOfEvent(e)];
+    if (name === 'ContinuousExposure' && num(e.fps)) view.fps = num(e.fps);
     if (state === 'working') view.stage = name;
     else if (TERMINAL_STATES.has(state) && view.stage === name && outer) view.stage = undefined;
   }

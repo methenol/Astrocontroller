@@ -160,6 +160,11 @@ export class FrameReader {
     return this.need > 0;
   }
 
+  /** the size in bytes (header included) of the frame part-way in; 0 when none is */
+  get receivingBytes(): number {
+    return this.need;
+  }
+
   reset(): void {
     this.buf = Buffer.alloc(0);
     this.parts = [];

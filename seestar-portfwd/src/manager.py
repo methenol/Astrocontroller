@@ -81,6 +81,10 @@ def slot_env(slot: int, spec: dict[str, Any]) -> dict[str, str]:
         env["SEESTAR_TUNNEL_LOCK"] = os.path.join(state, "tunnel.lock")
         env["SEESTAR_TUNNEL_STATE"] = os.path.join(state, "session.json")
         env["SEESTAR_TUNNEL_SRC_ID"] = os.path.join(state, "srcid")
+    # each slot's tunnel writes the SDK log (and the dial watchdog reads it) in a folder of its own:
+    # in one shared folder the slots appended to the same files and read each other's dials
+    if os.environ.get("TUTK_LOG_DIR"):
+        env["TUTK_LOG_DIR"] = os.path.join(os.environ["TUTK_LOG_DIR"], f"slot-{slot}")
     env.pop("SEESTAR_TUNNEL_MULTI", None)
     return env
 

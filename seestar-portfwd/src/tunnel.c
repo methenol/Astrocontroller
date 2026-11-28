@@ -156,7 +156,56 @@ static int hold_seconds(void) {
 // hole punch or relay. It is dumped to stdout after a refused Connect_Ex (newest 300 lines that
 // are not handshake chatter) and the full file of that try is kept next to it.
 struct log_attr { int level; const char *path; int file_max_size; int file_max_count; };
+// The same attributes with the path first: the other order the SDK's LogAttr may have (the one
+// above is refused, -1002, by this SDK build).
+struct log_attr_path_first { const char *path; int level; int file_max_size; int file_max_count; };
 static char g_log_dir[256];
+
+// The SDK's LogLevel (com.tutk.IOTC.LogLevel): VERBOSE, DEBUG, INFO, WARNING, ERROR, SILENCE.
+#define TUTK_LEVEL_WARNING 3
+
+/*
+ * Once the tunnel is up the SDK's log goes down to warnings, as the app sets it (TutkConnectionEngine
+ * .initTutkLog: LEVEL_WARNING, 2 MB, one file, for global, IOTC, RDT and the tunnel). The
+ * Set_Log_Path fallback this binary uses while it dials logs every packet at full verbosity: two
+ * formatted lines per 1300-byte UDP read (IOTC_sCHL_read, scl_bio_read), on the thread that reads
+ * the scope's data and under qemu, so the receive path saturated one core near 0.5 MB/s
+ * (2026-11-28: 54 % of a core at 268 KB/s) while the app, logging warnings only, carries several
+ * times that. The dial watchdog needs the verbose log only during Connect_Ex.
+ */
+static void sdk_log_quiet(void) {
+    if (!g_log_dir[0] || !env_int("TUTK_LOG_QUIET_AFTER_READY", 1, 0, 1)) return;
+    static char p[4][512];
+    const char *names[4] = { "tutk_global.log", "tutk_iotc.log", "tutk_rdt.log", "tutk_p2pTunnel.log" };
+    void *rdt = dlopen("libRDTAPIs" TUTK_SUFFIX ".so", RTLD_NOW | RTLD_NOLOAD);
+    void *hs[4] = { h_global, h_iotc, rdt, h_tunnel };
+    const char *fn[4] = { "TUTK_Set_Log_Attr", "IOTC_Set_Log_Attr", "RDT_Set_Log_Attr", "P2PTunnel_Set_Log_Attr" };
+    int r[4], ok = 0;
+    for (int i = 0; i < 4; i++) {
+        snprintf(p[i], sizeof(p[i]), "%s/%s", g_log_dir, names[i]);
+        void *f = hs[i] ? dlsym(hs[i], fn[i]) : NULL;
+        if (!f) { r[i] = -999; continue; }
+        struct log_attr_path_first b = { p[i], TUTK_LEVEL_WARNING, 2 * 1024 * 1024, 1 };
+        r[i] = ((int (*)(struct log_attr_path_first))f)(b);
+        if (r[i] != 0) {
+            struct log_attr a = { TUTK_LEVEL_WARNING, p[i], 2 * 1024 * 1024, 1 };
+            r[i] = ((int (*)(struct log_attr))f)(a);
+        }
+        if (r[i] == 0) ok++;
+    }
+    // neither layout taken: at least stop the file writes (the SDK still formats the lines)
+    int rip = 1, rtp = 1;
+    if (!ok) {
+        int (*ipath)(const char *, int) = dlsym(h_iotc, "IOTC_Set_Log_Path");
+        int (*tpath)(const char *, int) = dlsym(h_tunnel, "P2PTunnelAgent_Set_Log_Path");
+        rip = ipath ? ipath("/dev/null", 0) : -999;
+        rtp = tpath ? tpath("/dev/null", 0) : -999;
+    }
+    printf("[*] SDK log quieted to warnings: attr global %d iotc %d rdt %d tunnel %d%s",
+           r[0], r[1], r[2], r[3], ok ? "\n" : "");
+    if (!ok) printf("; refused, log path -> /dev/null: iotc %d tunnel %d\n", rip, rtp);
+    fflush(stdout);
+}
 // Lines the SDK repeats every 100-200 ms that say nothing about why a connect failed.
 static int sdk_line_is_noise(const char *l) {
     static const char *noise[] = {
@@ -392,6 +441,8 @@ int main(void) {
     const char *log_dir = getenv("TUTK_LOG_DIR");
     if (log_dir && *log_dir) {
         snprintf(g_log_dir, sizeof(g_log_dir), "%s", log_dir);
+        // the parent too: the manager gives each slot a folder of its own beneath TUTK_LOG_DIR
+        { char parent[256]; snprintf(parent, sizeof(parent), "%s", log_dir); char *sl = strrchr(parent, '/'); if (sl && sl != parent) { *sl = 0; mkdir(parent, 0755); } }
         mkdir(log_dir, 0755);
         int (*glog)(struct log_attr) = sym(h_global, "TUTK_Set_Log_Attr");
         int (*ilog)(struct log_attr) = sym(h_iotc, "IOTC_Set_Log_Attr");
@@ -577,6 +628,7 @@ int main(void) {
         }
         printf("[*] tunnel ready - press Ctrl-C to disconnect\n");
     }
+    sdk_log_quiet();
 
     // Hold the session open, polling state each second so a drop is noticed.
     int hold = hold_seconds();

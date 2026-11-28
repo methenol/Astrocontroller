@@ -6,7 +6,7 @@ import zlib from 'node:zlib';
 import { SeestarLink, SeestarRpcError, type SeestarEvent } from '../drivers/seestar/link.js';
 import { handshake, signChallenge } from '../drivers/seestar/auth.js';
 import { encodeHeader, FrameReader, frameImage, IMG_TYPE, parseHeader, rawStackPixels, type Frame } from '../drivers/seestar/frames.js';
-import { SeestarImageLink } from '../drivers/seestar/image-link.js';
+import { DRAIN_QUIET_MS, MAX_BEHIND_FRAMES, SeestarImageLink } from '../drivers/seestar/image-link.js';
 import { applyAppState, applyDeviceState, applyEvent, busyWith, fovFromOptics, initialState, isOuter, j2000Pair, reconcileLostOps } from '../drivers/seestar/model.js';
 import { ZwoTunnel } from '../drivers/seestar/tunnel.js';
 import { listDevices, login } from '../drivers/seestar/zwo-cloud.js';
@@ -343,6 +343,73 @@ describe('Seestar picture socket', () => {
       assert.equal(stackedError, null, 'a pushed JPEG was taken for the stacked image');
       await stacked;
       assert.match(String(stackedError), /no stacked image/);
+    } finally {
+      s.close();
+      await fake.close();
+    }
+  });
+
+  test('over the tunnel (burst) a grab gets one frame at a time: the stream stops as it arrives and the next begin waits for the drain', async () => {
+    const fake = new FakeSeestar();
+    await fake.listen();
+    // a full-resolution-sized picture: it arrives in many chunks, as a 2.5 MB one does over the tunnel
+    fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(600_000, 0x20), 600, 500, 65535);
+    const s = new SeestarImageLink('127.0.0.1', fake.imagePort, 'tele', undefined, undefined, undefined, true);
+    try {
+      s.open();
+      s.startStream();
+      await until(() => s.connected);
+      const at: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        await s.grab('preview', 5000);
+        at.push(Date.now());
+      }
+      await wait(DRAIN_QUIET_MS + 300);
+      const m = fake.methods().filter((x) => /^image:(begin|stop)_streaming$/.test(x));
+      assert.equal(m.filter((x) => x === 'image:begin_streaming').length, 3, m.join(' '));
+      assert.equal(m.at(-1), 'image:stop_streaming', 'nothing waits: the stream is off');
+      assert.equal(s.streaming, false);
+      assert.ok(s.liveFrames <= 6, `one frame per grab (at most one more in flight each), got ${s.liveFrames}`);
+      for (let i = 1; i < at.length; i++) assert.ok(at[i]! - at[i - 1]! >= DRAIN_QUIET_MS - 50, `grab ${i + 1} began only after the drain (${at[i]! - at[i - 1]!} ms)`);
+      // a viewer watching: one continuous stream, paced by the frames' image counter. The fake's
+      // counter never moves while the clock does, which reads as frames falling behind: the stream
+      // is stopped and started again every MAX_BEHIND_FRAMES exposures, frames coming throughout
+      fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(600_000, 0x20), 600, 500, 1234);
+      const begins = () => fake.methods().filter((x) => x === 'image:begin_streaming').length;
+      const b0 = begins(), f0 = s.liveFrames;
+      s.setWatched(true);
+      await until(() => s.liveFrames - f0 >= 8, 3000);
+      assert.ok(begins() - b0 === 1, `continuous while not behind (${begins() - b0} begins for ${s.liveFrames - f0} frames)`);
+      await wait(MAX_BEHIND_FRAMES * 1000 + 2000);
+      assert.ok(begins() - b0 >= 2, 'stopped and started again once the frames fell behind');
+      assert.ok(s.liveFrames - f0 > 15, 'frames kept coming throughout');
+      s.setWatched(false);
+      await wait(DRAIN_QUIET_MS + 600);
+      const settled = s.liveFrames;
+      await wait(500);
+      assert.equal(s.liveFrames, settled, 'no viewer, no grab: nothing streams');
+    } finally {
+      s.close();
+      await fake.close();
+    }
+  });
+
+  test('over the tunnel (burst) a grab never takes a frame sent before its own begin: a focus sweep measures the new position', async () => {
+    const fake = new FakeSeestar();
+    await fake.listen();
+    const s = new SeestarImageLink('127.0.0.1', fake.imagePort, 'tele', undefined, undefined, undefined, true);
+    try {
+      s.open();
+      s.startStream();
+      await until(() => s.connected);
+      fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(2_000, 0x20), 40, 25, 100);
+      assert.equal((await s.grab('preview', 3000)).header.imageId, 100);
+      // three exposures later the scope is at ~103: a frame still stamped 100 left it before this
+      // grab's begin (a late stop's tail) and must not answer
+      await wait(3000);
+      await assert.rejects(s.grab('preview', 1500), /no frame/);
+      fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(2_000, 0x20), 40, 25, 110);
+      assert.equal((await s.grab('preview', 5000)).header.imageId, 110, 'a frame exposed after the begin answers');
     } finally {
       s.close();
       await fake.close();

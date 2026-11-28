@@ -50,6 +50,12 @@ const log = logger('seestar');
 const STATE_THROTTLE_MS = 500;
 const POLL_MS = 5_000;
 const FULL_POLL_MS = 10_000;
+/**
+ * Over the ZWO tunnel: the full state poll (five requests, get_device_state alone several KB) every
+ * 30 s, as the app relies on the scope's events between its reads, and none while a full-resolution
+ * frame is wanted: its ~2.5 MB fill the tunnel for seconds and every request queues behind them.
+ */
+const TUNNEL_FULL_POLL_MS = 30_000;
 const PREVIEW_BIN = 2;
 const WORK_BIN = 1;
 const PREVIEW_BIN_AFTER_OP_MS = 3_000;
@@ -64,6 +70,8 @@ const NIGHT_CONTINUOUS_MS = 1000;
 const NIGHT_GAIN = 100;
 const RAW_STILL_TIMEOUT_MS = 90_000;
 const GRAB_TIMEOUT_MS = 45_000;
+/** over the ZWO tunnel: a frame can take minutes when the link stalls */
+const TUNNEL_GRAB_TIMEOUT_MS = 240_000;
 const STOP_VIEW_ON_RELEASE_MS = 8_000;
 const GOTO_TIMEOUT_MS = 6 * 60_000;
 const AUTOFOCUS_TIMEOUT_MS = 6 * 60_000;
@@ -215,8 +223,8 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     const kickMs = connection === 'zwo' ? TUNNEL_KICK_MS : undefined;
     const streamSilenceMs = connection === 'zwo' ? TUNNEL_STREAM_SILENCE_MS : undefined;
     this.images = {
-      tele: new SeestarImageLink(host, o.ports?.image ?? cfg.imagePort, 'tele', o.connect, kickMs, streamSilenceMs),
-      wide: new SeestarImageLink(host, o.ports?.wideImage ?? cfg.wideImagePort, 'wide', o.connect, kickMs, streamSilenceMs),
+      tele: new SeestarImageLink(host, o.ports?.image ?? cfg.imagePort, 'tele', o.connect, kickMs, streamSilenceMs, connection === 'zwo'),
+      wide: new SeestarImageLink(host, o.ports?.wideImage ?? cfg.wideImagePort, 'wide', o.connect, kickMs, streamSilenceMs, connection === 'zwo'),
     };
     this.tunnel = o.tunnel !== undefined ? o.tunnel : connection === 'zwo' ? this.makeTunnel(host) : null;
     this.st.tunnel = this.tunnel?.status() ?? null;
@@ -236,6 +244,9 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     for (const cam of ['tele', 'wide'] as Camera[]) {
       this.images[cam].on('status', () => this.changed());
       this.images[cam].expecting = () => this.exposing === cam && this.viewOf(cam).stage === 'ContinuousExposure';
+      // over the tunnel a watched stream is paced by the frames' image counter against this rate; only
+      // in ContinuousExposure (a stack's subs come every exposure of the stack, not at this rate)
+      this.images[cam].frameRate = () => (this.viewOf(cam).stage === 'ContinuousExposure' ? (this.viewOf(cam).fps ?? 1) : 0);
     }
     this.tunnel?.on('status', this.onTunnel);
     try {
@@ -473,6 +484,11 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     return this.st.camera ?? this.wanted;
   }
 
+  /** how long a frame is waited for by default: longer over the ZWO tunnel */
+  get grabTimeoutMs(): number {
+    return this.st.connection === 'zwo' ? TUNNEL_GRAB_TIMEOUT_MS : GRAB_TIMEOUT_MS;
+  }
+
   viewRunning(): boolean {
     const s = this.st.view.state;
     return !!s && !TERMINAL_STATES.has(s) && s !== 'idle';
@@ -602,7 +618,8 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
       // a hand move skips the full poll: the scope answers one command at a time and its ~1 s
       // get_device_state would hold the move's renewals back
       if (this.hold) await this.readPointing();
-      else if (Date.now() - this.lastFullPoll >= FULL_POLL_MS) await this.refreshState();
+      else if (this.st.connection === 'zwo' && this.fullRes > 0) return;
+      else if (Date.now() - this.lastFullPoll >= (this.st.connection === 'zwo' ? TUNNEL_FULL_POLL_MS : FULL_POLL_MS)) await this.refreshState();
       else if (this.st.mount.moving) await this.readPointing();
     } catch (e) {
       log.debug(`poll: ${errMsg(e)}`);
@@ -776,7 +793,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
    * is sent again while they keep coming: a "full-resolution" photo or measurement is never made
    * from a binned frame.
    */
-  async grabFullRes(camera: Camera, timeoutMs = GRAB_TIMEOUT_MS): Promise<{ image: FloatImage; frame: Frame; binned: number }> {
+  async grabFullRes(camera: Camera, timeoutMs = this.grabTimeoutMs): Promise<{ image: FloatImage; frame: Frame; binned: number }> {
     if (this.fullRes === 0) throw new Error(`a full-resolution ${camera} frame was asked for outside withFullRes`);
     const r = await nextUnbinned({
       grab: (left) => this.grabImage(camera, 'preview', left),
@@ -798,7 +815,9 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
       if (this.fullRes === 1) await this.applyBin(`${what} (${camera})`);
       return await run();
     } finally {
-      if (--this.fullRes === 0) setTimeout(() => void this.applyBin(`after ${what}`).catch(() => undefined), 100);
+      if (--this.fullRes === 0) {
+        setTimeout(() => void this.applyBin(`after ${what}`).catch(() => undefined), 100);
+      }
     }
   }
 
@@ -1451,7 +1470,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
    * One picture from a camera: its next live preview, the firmware's current frame, or the stack.
    * The camera has to be exposing (selected, in ContinuousExposure or a stack).
    */
-  async grabImage(camera: Camera, kind: GrabKind, timeoutMs = GRAB_TIMEOUT_MS): Promise<{ image: FloatImage; frame: Frame }> {
+  async grabImage(camera: Camera, kind: GrabKind, timeoutMs = this.grabTimeoutMs): Promise<{ image: FloatImage; frame: Frame }> {
     const sock = this.images[camera];
     if (!sock.connected) throw new Error(sock.note ?? `the ${camera} camera's picture socket is not connected`);
     if (kind === 'stacked') {
