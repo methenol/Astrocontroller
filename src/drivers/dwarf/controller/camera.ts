@@ -319,7 +319,9 @@ export class CameraControl {
     const schema = await http.getParamSchema(mode);
     const defs = schema.cameras[camId(camera)] ?? {};
 
-    if (EXPOSURE_KEYS.has(key)) return this.setExposure(camera, defs.exp, mode, value, defs.gain);
+    // a manual exposure or gain only holds with the camera's auto parameters off (see manualParams)
+    const manual = (EXPOSURE_KEYS.has(key) && String(value).toLowerCase() !== 'auto') || key === 'gain' || key === 'iso' ? await this.manualParams(camera, schema) : '';
+    if (EXPOSURE_KEYS.has(key)) return manual + (await this.setExposure(camera, defs.exp, mode, value, defs.gain));
     if (key === 'gain' || key === 'iso') {
       const def = defs.gain;
       if (!def) throw new Error(`gain is not adjustable in mode ${mode}`);
@@ -345,7 +347,7 @@ export class CameraControl {
         await this.setExposure(camera, defs.exp, mode, 'auto');
         restored = ' (the gain put the exposure from auto to manual; put back to auto)';
       }
-      return `${camera} gain → ${pick}${pick !== want ? ` (nearest allowed to ${want})` : ''}${restored}`;
+      return `${manual}${camera} gain → ${pick}${pick !== want ? ` (nearest allowed to ${want})` : ''}${restored}`;
     }
     if (key === 'white_balance' || key === 'wb') return this.setWhiteBalance(camera, defs.wb, mode, value);
     if (FILTER_KEYS.has(key)) {
@@ -375,6 +377,39 @@ export class CameraControl {
       return `${camera} filter → ${FILTERS[idx]}${r.line ? `; ${r.line}` : ''}`;
     }
     return this.setGeneric(camera, setting, key, value, mode, schema);
+  }
+
+  /**
+   * Turn off the camera's "auto parameters" (the official app's Auto toggle, CMD_PARAM_SET_AUTO_PARAMS)
+   * for every technique of the current mode that has it on, so the exposure and gain set are the ones it
+   * shoots. With it on, the Dwarf mini (fw 1.1.4.19) acknowledged any exposure and gain and then, at the
+   * stack start, put both back to its own 15 s / gain 60: every session it ever stacked was 15 s / 60,
+   * whatever was asked (60, 90, 120 s; gain 50-120), with or without matching dark masters. Verified
+   * 2026-11-27 on the scope: with it off, a 60 s / gain 60 stack shot 60 s subs. Returns a line for the
+   * answer when it changed something, '' when it was already off. Throws when the device keeps it on.
+   */
+  async manualParams(camera: CameraName, schema?: http.ParamSchema): Promise<string> {
+    // the switch is read from the HTTP schema: when that cannot be read, go on as before (the start
+    // reports what the camera really shoots); a switch that stays on after turning it off still refuses
+    const s =
+      schema ??
+      (await this.schema().catch((e: unknown) => {
+        log.warn(`${camera}: could not read the auto parameters switch (${e instanceof Error ? e.message : String(e)}); going on with the settings as they are`);
+        return null;
+      }));
+    if (!s) return '';
+    const cam = camId(camera);
+    const autos = s.autoParams.filter((a) => a.cameraId === cam && a.isAuto);
+    if (!autos.length) return '';
+    for (const a of autos) {
+      await request(this.core, Cmd.PARAM_SET_AUTO_PARAMS, { cameraType: cam, shootingTech: a.techId, isAuto: false });
+    }
+    http.invalidateParamSchema();
+    const after = await http.getParamSchema(s.modeId);
+    const still = after.autoParams.filter((a) => a.cameraId === cam && a.isAuto && autos.some((b) => b.techId === a.techId));
+    if (still.length) throw new Error(`the ${camera} camera kept its auto parameters on (technique ${still.map((a) => a.techId).join(', ')}): it would shoot its own exposure and gain, not the ones set`);
+    log.info(`${camera}: auto parameters turned off (technique ${autos.map((a) => a.techId).join(', ')}) so the set exposure and gain hold`);
+    return `${camera} auto parameters → off (the telescope was choosing exposure and gain itself)\n`;
   }
 
   private async setExposure(

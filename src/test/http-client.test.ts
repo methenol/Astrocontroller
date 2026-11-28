@@ -77,6 +77,17 @@ describe('HTTP client against the fake API', () => {
     const s = buildParamSchema(2, { cameraParams: [null as never, { cameraId: 0, generalParams: [{ nope: 1 } as never, { name: 'gain', paramId: '1', valueType: 1 }] }] });
     assert.deepEqual(Object.keys(s.cameras[0]), ['gain']);
     assert.deepEqual(buildParamSchema(2, null).cameras, {});
+    assert.deepEqual(buildParamSchema(2, null).autoParams, []);
+  });
+
+  test("buildParamSchema reads each camera's auto parameters switch (the Dwarf mini's answer, 2026-11-27)", () => {
+    const s = buildParamSchema(2, {
+      autoParams: [{ cameraId: 0, isAuto: true, modeId: 2, techId: 2 }, { cameraId: 1, isAuto: false, modeId: 2, techId: 2 }, { isAuto: true }, null as never],
+    });
+    assert.deepEqual(s.autoParams, [
+      { cameraId: 0, isAuto: true, modeId: 2, techId: 2 },
+      { cameraId: 1, isAuto: false, modeId: 2, techId: 2 },
+    ]);
   });
 
   test('shooting modes: aliases resolve; the list is cached per device', async () => {

@@ -51,6 +51,7 @@ describe('Dwarf stack start with settings (agent and web UI path)', () => {
     const start = fake.requestsFor(Cmd.ASTRO_START_CAPTURE_RAW_LIVE_STACKING)[0];
     assert.ok(start.t >= exp.t);
     assert.equal(dwarf.stackControl.tele.startedBy, 'agent');
+    assert.equal(fake.requestsFor(Cmd.PARAM_SET_AUTO_PARAMS).length, 0, 'auto parameters already off (or not reported): nothing sent');
   });
 
   test('the scope switching the exposure at the start (the Dwarf Mini) is read back: the stall timing and the agent get the real one', async () => {
@@ -67,6 +68,31 @@ describe('Dwarf stack start with settings (agent and web UI path)', () => {
     });
     const r = await dwarf.startStackingWith('tele', { exposure: 30, gain: 60, startedBy: 'agent' });
     assert.match(r, /it stacks at 15 s, not the 30 s set/);
+  });
+
+  test("the camera's auto parameters are turned off before the exposure and gain are set (the Dwarf mini stacked its own 15 s / 60 otherwise)", async () => {
+    let auto = true;
+    api.route('POST /shootingMode/getParamAndSetting', () => ({
+      data: { ...dsoSchema(), autoParams: [{ cameraId: 0, isAuto: auto, modeId: 2, techId: 2 }, { cameraId: 1, isAuto: true, modeId: 2, techId: 2 }] },
+    }));
+    fake.on(Cmd.PARAM_SET_AUTO_PARAMS, (req) => {
+      if (req.data.cameraType === 0 && req.data.isAuto === false) auto = false;
+      return { shootingMode: 2, shootingTech: req.data.shootingTech };
+    });
+    const r = await dwarf.startStackingWith('tele', { exposure: 60, gain: 60, startedBy: 'agent' });
+    const sets = fake.requestsFor(Cmd.PARAM_SET_AUTO_PARAMS);
+    assert.equal(sets.length, 1, 'only the tele camera, once');
+    assert.deepEqual({ cameraType: sets[0].data.cameraType ?? 0, shootingTech: sets[0].data.shootingTech, isAuto: sets[0].data.isAuto ?? false }, { cameraType: 0, shootingTech: 2, isAuto: false });
+    assert.ok(sets[0].t <= fake.requestsFor(Cmd.PARAM_SET_EXPOSURE)[0].t, 'before the exposure');
+    assert.match(r, /auto parameters → off/);
+    assert.match(r, /tele live stacking/);
+  });
+
+  test('auto parameters the telescope keeps on: refused before the start, so nothing is stacked at its own settings', async () => {
+    api.route('POST /shootingMode/getParamAndSetting', () => ({ data: { ...dsoSchema(), autoParams: [{ cameraId: 0, isAuto: true, modeId: 2, techId: 2 }] } }));
+    fake.on(Cmd.PARAM_SET_AUTO_PARAMS, () => ({ shootingMode: 2, shootingTech: 2 }));
+    await assert.rejects(dwarf.startStackingWith('tele', { exposure: 60, startedBy: 'agent' }), /kept its auto parameters on/);
+    assert.equal(fake.requestsFor(Cmd.ASTRO_START_CAPTURE_RAW_LIVE_STACKING).length, 0);
   });
 
   test('right after a stop: waits out the settle time before sending settings', async () => {

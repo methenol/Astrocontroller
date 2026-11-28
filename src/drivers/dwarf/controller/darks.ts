@@ -10,6 +10,7 @@ import { listDir } from '../ftp.js';
 import type { Notification } from '../link.js';
 import { errorText } from '../protocol.js';
 import { request, sendStop, type Core } from './core.js';
+import { finishEndedSession } from './session-finish.js';
 import type { DarkCaptureState } from './state.js';
 import { sleep } from './util.js';
 
@@ -107,6 +108,9 @@ export class Darks {
     this.starting = true;
     let listing: SdFile[];
     try {
+      // an ended tele stack not finished yet makes the firmware refuse the dark start with -11501
+      // (2026-11-27 01:01); the busy recovery that followed stopped the GoTo and the tracking with it
+      await finishEndedSession(this.core, 'tele', 'a dark capture');
       listing = await this.listWithRetry();
     } finally {
       this.starting = false;

@@ -92,6 +92,9 @@ export class StackingControl {
       }
     };
     const applied: string[] = [];
+    // before anything is set: with the camera's auto parameters on, the firmware replaces the exposure and gain at the start
+    const manual = await this.camera.manualParams(camera);
+    if (manual) applied.push(manual.trimEnd());
     if (o.exposure !== undefined) applied.push(await set('exposure', o.exposure));
     // a stack that names no gain shoots at the imaging gain, not at one raised for the live view
     const remembered = await this.camera.takeImagingGain(camera);
@@ -117,6 +120,8 @@ export class StackingControl {
     const { guards, stacks } = this.core;
     guards.assertNoOperation('starting live stacking');
     await finishEndedSession(this.core, camera, 'the next stack');
+    // a start with the current settings (no prepareAndStart) must not have them replaced either
+    await this.camera.manualParams(camera);
     this.exposureAtStart[camera] = (await this.camera.exposureSeconds(camera).catch(() => null)) ?? undefined;
     stacks.startSent(camera);
     try {
@@ -158,11 +163,11 @@ export class StackingControl {
   }
 
   /**
-   * The exposure the stack really runs at. The Dwarf Mini (fw 1.1.4.19) acknowledges an exposure and,
-   * on a start without force, switches it itself within a fraction of a second — to 15 s, where it had
-   * dark masters only for 1 s and 15 s (2026-11-26: 60 s set, 15 s stacked). The stall timing then
-   * took the faster frames for impossible ones and stopped a working stack as stalled. The
-   * notification of the switch has arrived by the time the stack runs: read it, and say so.
+   * The exposure the stack really runs at. A firmware that picks the stack's exposure itself (the Dwarf
+   * mini with its auto parameters on: 60 s set, 15 s stacked, 2026-11-26) switches it within a fraction
+   * of a second of the start. The stall timing would then take the faster frames for impossible ones and
+   * stop a working stack as stalled. The notification of the switch has arrived by the time the stack
+   * runs: read it, and say so.
    */
   private async exposureAfterStart(camera: CameraName): Promise<string> {
     const asked = this.exposureAtStart[camera];
@@ -170,7 +175,7 @@ export class StackingControl {
     if (now === undefined || asked === undefined || Math.abs(now - asked) <= 0.01 * asked) return '';
     this.exposureAtStart[camera] = now;
     log.warn(`${camera} stack: the telescope switched the exposure from ${asked} s to ${now} s at the start`);
-    return `\nWARNING: the telescope switched the exposure itself: it stacks at ${now} s, not the ${asked} s set. On a scope that needs dark masters this usually means none exists of ${asked} s at this gain (dark_frames action=list): take one (dark_frames action=capture exposure_s=${asked}), then stop and restart the stack — or collect at ${now} s.`;
+    return `\nWARNING: the telescope switched the exposure itself: it stacks at ${now} s, not the ${asked} s set (get_camera_settings ${camera}). Stop the stack and start it again with exposure=${asked}; if it switches again, collect at ${now} s and tell the user.`;
   }
 
   /**

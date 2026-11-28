@@ -18,12 +18,26 @@ export interface ParamDef {
   range?: Array<{ minValue: number; maxValue: number; techId: number }>;
 }
 
+/** A camera's "auto parameters" switch for a shooting technique (the official app's Auto toggle). */
+export interface AutoParam {
+  cameraId: number;
+  modeId?: number;
+  techId: number;
+  isAuto: boolean;
+}
+
 export interface ParamSchema {
   modeId: number;
   cameras: Record<number, Record<string, ParamDef>>; // cameraId → name → def
   device: Record<string, ParamDef>;
   modeParams: Record<string, ParamDef>; // DSO-specific (stackCount, autoCalibration…)
   techSettings: Record<string, ParamDef>; // burst/timelapse settings
+  /**
+   * Per camera and technique: true = the firmware picks exposure and gain itself at the shot's start and
+   * overrides whatever was set (the Dwarf mini, fw 1.1.4.19, stacked every session at its 15 s / gain 60
+   * while this was on, 2026-11-27).
+   */
+  autoParams: AutoParam[];
 }
 
 /** The answer of /shootingMode/getParamAndSetting, as far as it is read. */
@@ -32,6 +46,7 @@ interface RawParamSettings {
   deviceParams?: { generalParams?: ParamDef[] };
   shootingModeParams?: { generalParams?: ParamDef[] };
   shootingTechSettings?: Array<{ cameraId: number; generalParams?: ParamDef[] }>;
+  autoParams?: Array<{ cameraId?: unknown; modeId?: unknown; techId?: unknown; isAuto?: unknown }>;
 }
 
 /** Tech-setting groups per camera: 15 = shared, 0 = tele, 1 = wide (stackCount exists for both). */
@@ -51,7 +66,7 @@ const byName = (list: unknown, suffix = ''): Record<string, ParamDef> =>
   Object.fromEntries((Array.isArray(list) ? list : []).filter(isParam).map((p) => [`${p.name}${suffix}`, p]));
 
 export function buildParamSchema(modeId: number, data: RawParamSettings | null | undefined): ParamSchema {
-  const schema: ParamSchema = { modeId, cameras: {}, device: {}, modeParams: {}, techSettings: {} };
+  const schema: ParamSchema = { modeId, cameras: {}, device: {}, modeParams: {}, techSettings: {}, autoParams: [] };
   for (const cam of data?.cameraParams ?? []) {
     if (!cam || typeof cam.cameraId !== 'number') continue;
     schema.cameras[cam.cameraId] = { ...byName(cam.generalParams), ...byName(Object.values(cam.specialParams ?? {})) };
@@ -60,6 +75,10 @@ export function buildParamSchema(modeId: number, data: RawParamSettings | null |
   schema.modeParams = byName(data?.shootingModeParams?.generalParams);
   for (const group of data?.shootingTechSettings ?? []) {
     if (group) Object.assign(schema.techSettings, byName(group.generalParams, group.cameraId === WIDE_CAMERA_ID ? '_wide' : ''));
+  }
+  for (const a of Array.isArray(data?.autoParams) ? data.autoParams : []) {
+    if (!a || typeof a.cameraId !== 'number' || typeof a.techId !== 'number') continue;
+    schema.autoParams.push({ cameraId: a.cameraId, techId: a.techId, isAuto: a.isAuto === true, ...(typeof a.modeId === 'number' ? { modeId: a.modeId } : {}) });
   }
   return schema;
 }
