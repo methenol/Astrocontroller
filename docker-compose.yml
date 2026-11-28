@@ -111,8 +111,12 @@ services:
       # 3 = control, pictures/video, and the file server each on their own P2P session: on a shared
       # one, downloads queued behind the live stream (2026-11-12). 4 = a second route to the file
       # server (local port 81 + offset), which the library downloads over in parallel: one session
-      # carries HTTP at ~250-290 KB/s. 2 = the app's control/bulk split.
-      TUTK_SESSIONS: ${SEESTAR_TUTK_SESSIONS:-4}
+      # carries HTTP at ~250-290 KB/s. 2 = the app's control/bulk split, the default: every session
+      # runs its own RDT congestion window over the one P2P path, and with 4 a bulk transfer lost
+      # packets on all of them at once and backed them off to RDT's 8 s retransmit timeout (an S50
+      # download at Starfront: 0.20 MB/s with stalls and 12.5 s control replies on 4 sessions,
+      # 0.47 MB/s on 2, 2026-11-28).
+      TUTK_SESSIONS: ${SEESTAR_TUTK_SESSIONS:-2}
       # IOTC_Setup_P2PConnection_Timeout seconds; 0 = not called (the T SDK did not honour 20)
       TUTK_CONNECT_TIMEOUT_S: ${SEESTAR_TUTK_CONNECT_TIMEOUT_S:-0}
       # the SDK's own log, dumped to the tunnel log after a refused Connect_Ex. 0 = verbose writes
