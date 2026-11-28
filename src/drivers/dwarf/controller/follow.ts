@@ -21,6 +21,13 @@ export class RefusedError extends Error {
   readonly refused = true;
 }
 
+/**
+ * The Dwarf mini's one-click GoTo was stopped when its calibration's first plate solve failed, before
+ * the firmware's fallback search moved the scope (2026-11-28: that search takes it to pitch 94° and
+ * turns the base by an amount it never reports, 2 min later failing anyway).
+ */
+export class MiniFirstSolveFailedError extends Error {}
+
 /** Notifications that show the astro service is working on a routine. */
 const ASTRO_NOTIFICATIONS: ReadonlySet<string> = new Set(['calibrationState', 'calibrationResult', 'gotoState', 'trackingState', 'oneClickGotoState']);
 

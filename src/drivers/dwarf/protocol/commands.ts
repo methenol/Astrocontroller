@@ -69,6 +69,7 @@ const OVERRIDES = new Map<number, Codec>([
   [Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, { req: T('extra.ReqOneClickGotoDSO'), res: T('astro.ResOneClickGoto') }],
   [Cmd.ASTRO_START_ONE_CLICK_GOTO_SOLAR_SYSTEM, { req: T('astro.ReqOneClickGotoSolarSystem'), res: T('astro.ResOneClickGotoSolarSystem') }],
   [Cmd.ASTRO_START_EQ_SOLVING, { req: T('extra.ReqStartEqSolving'), res: T('astro.ResStartEqSolving') }],
+  [Cmd.ASTRO_START_SKY_TARGET_FINDER, { req: T('astro.ReqStartSkyTargetFinder'), res: T('astro.ResStartSkyTargetFinder') }],
   [Cmd.ASTRO_STOP_MAKE_FITS_THUMB, { req: EMPTY, res: OK }],
   [Cmd.ASTRO_STOP_RESTACKED, { req: EMPTY, res: OK }],
   [Cmd.ASTRO_WIDE_GO_LIVE, { req: EMPTY, res: OK }],

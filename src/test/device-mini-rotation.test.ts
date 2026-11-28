@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeDwarf } from './fake-dwarf.js';
+import { FakeHttpApi } from './fake-http.js';
 import { config } from '../config.js';
 import { Dwarf } from '../drivers/dwarf/device.js';
 import { Cmd } from '../drivers/dwarf/protocol.js';
@@ -236,3 +237,93 @@ describe('Dwarf mini: rotation from where it points (EQ wedge)', () => {
     assert.equal(o.following()?.flipped, Math.abs(rotationForPointing(site, 2, 70, true, when)) < near);
   });
 });
+
+describe('Dwarf mini: a one-click GoTo whose plate solve fails (the firmware would then turn the base and not say how far)', () => {
+  const site = { lat: 28.7977, lon: -81.701, elev: 30 };
+  let fake: FakeDwarf;
+  let api: FakeHttpApi;
+  let dwarf: Dwarf;
+  let mount: FakeMiniMount;
+  /** the fallback search's move (2026-11-28: pitch 94°, the base turned an unreported amount) unless stopped first */
+  let fallbackMs = 300;
+  let fallback: NodeJS.Timeout | null = null;
+
+  beforeEach(async () => {
+    fs.rmSync(countFile(), { force: true });
+    fallbackMs = 300;
+    api = await new FakeHttpApi().start();
+    config.dwarf.httpPort = api.port;
+    fake = await new FakeDwarf().start();
+    mount = new FakeMiniMount(fake);
+    const stop = () => {
+      if (fallback) clearTimeout(fallback);
+      fallback = null;
+      return {};
+    };
+    fake.on(Cmd.ASTRO_STOP_ONE_CLICK_GOTO, stop);
+    fake.on(Cmd.ASTRO_STOP_CALIBRATION, stop);
+    // as fw 1.1.4.19 under cloud: the calibration solves once where it points, fails, goes back to running,
+    // then its fallback search moves the scope and it fails 2 min later
+    fake.on(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, async (_req, f) => {
+      await f.notify('calibrationState', { state: 1, plateSolvingTimes: 3 });
+      await f.notify('calibrationState', { state: 4, plateSolvingTimes: 1 });
+      setTimeout(() => void f.notify('calibrationState', { state: 1, plateSolvingTimes: 1 }), 50);
+      fallback = setTimeout(() => {
+        mount.rotationPulses += Math.round(35 / PULSE_DEG);
+        mount.pitch = 94;
+        fallback = null;
+      }, fallbackMs);
+      return undefined;
+    });
+    dwarf = new Dwarf({ host: '127.0.0.1', port: fake.port, linkTiming: { requestTimeoutMs: 1000 } });
+    dwarf.state.device = { name: 'DWARF_mini_TEST01', serial: 'DM0001' };
+    dwarf.state.shootingMode = { id: 2, name: 'DSO' };
+    dwarf.locationOverride = site;
+    Object.assign(dwarf.astroTiming, { calibrationMs: 3000, gotoMs: 3000, silentMs: 2000, recoveryReleaseMs: 0, now: () => new Date('2026-11-28T03:00:00Z') });
+    dwarf.link.start();
+    await dwarf.link.waitConnected(2000);
+    await dwarf.readMotorPositions();
+    await dwarf.homeMotors();
+    await dwarf.moveTo({ rotationDeg: 18, pitchDeg: 120 }, 20);
+  });
+
+  afterEach(async () => {
+    if (fallback) clearTimeout(fallback);
+    dwarf.stop();
+    await fake.stop();
+    await api.stop();
+  });
+
+  const goto = () =>
+    dwarf.withPointingRecovery('GoTo', () => dwarf.gotoRaDec(1, 20, 'X', true)).then(
+      () => assert.fail('the GoTo should fail'),
+      (e: Error) => e.message,
+    );
+
+  test('it is stopped at the failed solve, before the fallback moves anything: rotation and pitch stay, the count stays exact', async () => {
+    const msg = await goto();
+    assert.ok(fake.requestsFor(Cmd.ASTRO_STOP_ONE_CLICK_GOTO).length >= 1, 'the GoTo was stopped');
+    await new Promise((r) => setTimeout(r, fallbackMs + 100));
+    assert.equal(mount.rotationDeg, 18, 'the base did not turn');
+    assert.equal(mount.pitch, 120);
+    assert.match(msg, /plate solve failed .* stopped before the firmware's fallback search could move the scope\. The scope did not move: it is where it was \(rotation 18°, pitch 120°\)/);
+    const p = await dwarf.readMotorPositions();
+    assert.equal(dwarf.state.motors.rotationCounted, true);
+    assert.equal(p.rotationDeg, 18);
+    // and again: failures no longer walk the base round (2026-11-28: ten in a row left it facing the floor)
+    for (let i = 0; i < 3; i++) await goto();
+    await new Promise((r) => setTimeout(r, fallbackMs + 100));
+    assert.equal(mount.rotationDeg, 18);
+    assert.equal((await dwarf.readMotorPositions()).rotationDeg, 18);
+  });
+
+  test('a scope that had started to move all the same: pitch goes back, and the rotation is reported unknown, never guessed', async () => {
+    fallbackMs = 10;
+    const msg = await goto();
+    assert.equal(mount.pitch, 120, 'pitch put back');
+    assert.match(msg, /rotation is not known: the firmware turned the base/);
+    await dwarf.readMotorPositions();
+    assert.equal(dwarf.state.motors.rotationCounted, false);
+  });
+});
+

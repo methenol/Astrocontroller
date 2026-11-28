@@ -27,6 +27,13 @@
  * where it points) × 15°/h, +180° when pitch is past the pole (over 180°). After a GoTo it points at
  * the target, and while the firmware tracks, the angle follows the target's hour angle (15.04°/h).
  * When tracking ends, the angle it reached is where the count goes on from.
+ *
+ * A one-click GoTo whose calibration cannot plate-solve where the scope points gives nothing back:
+ * the firmware's fallback search then takes it to pitch 94° and turns the base by an amount it never
+ * reports, and fails 2 min later anyway; ten in a row left the mini facing the floor (2026-11-28).
+ * So on the mini a GoTo is stopped as soon as its first plate solve fails, before that search moves
+ * anything, and the count from before the GoTo stands (Astro.runOneClick, recoverPointing).
+ * A calibration's own result is the polar axis, not the pointing, and says nothing about rotation.
  */
 import fs from 'node:fs';
 import { errMsg, logger } from '../../../log.js';
@@ -138,6 +145,15 @@ export class RotationOdometer {
     return deg;
   }
 
+  /** The base did not move after all (a routine stopped before it moved the scope): the angle from before stands, exact. */
+  restore(deg: number, why: string): void {
+    if (!this.s) return;
+    const now = Date.now();
+    this.s = { deg: Math.round(deg * 1000) / 1000, tracked: true, since: this.s.since, at: now };
+    log.info(`rotation: ${why}; the base did not move, the count is ${this.s.deg}° as before`);
+    this.save();
+  }
+
   /** Tracking ended: the angle it reached is where the count goes on from. */
   stopFollowing(site: Site | null, when = new Date()): void {
     if (!this.s?.follow) return;
@@ -174,8 +190,11 @@ export class RotationOdometer {
   }
 
   /** Something turned the base by an amount the driver cannot know. */
-  lose(what: string): void {
+  lose(what: string, site?: Site | null): void {
     if (!this.s || !this.s.tracked) return;
+    // the angle reached so far stays as the last known one (the next solve picks the turn nearest it)
+    const a = this.s.follow ? (site ? this.angle(site) : undefined) : this.s.deg;
+    if (a !== undefined) this.s.deg = a;
     this.s.follow = undefined;
     this.s.tracked = false;
     this.s.lostTo = what;

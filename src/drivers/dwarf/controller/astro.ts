@@ -12,7 +12,7 @@ import { Cmd, SOLAR_SYSTEM_INDEX, errorText } from '../protocol.js';
 import type { CameraName } from '../stacking.js';
 import type { CameraControl } from './camera.js';
 import { isTracking, request, sendConfirmed, sendStop, trackingSince, type Core } from './core.js';
-import { AstroServiceHungError, RefusedError, STOPPED_BY_REQUEST, type Routines } from './follow.js';
+import { AstroServiceHungError, MiniFirstSolveFailedError, RefusedError, STOPPED_BY_REQUEST, type Routines } from './follow.js';
 import type { Motors } from './motors.js';
 import type { SystemControl } from './system.js';
 import { astroState, camId, opState, sleep } from './util.js';
@@ -49,6 +49,8 @@ const TRACK_START_MS = 3000;
 const SENTRY_ANSWER_MS = 30_000;
 /** pitch 90° is the horizon */
 const HORIZON_PITCH_DEG = 90;
+/** pitch within this of where it was before a stopped GoTo: the firmware had not started to move the scope */
+const MINI_UNMOVED_PITCH_DEG = 0.2;
 
 /** A pose for the replies; the Dwarf mini's rotation is left out when it has no exact count. */
 const poseText = (p: { rotationDeg?: number; pitchDeg?: number }): string => `${p.rotationDeg !== undefined ? `rotation ${p.rotationDeg}°, ` : ''}pitch ${p.pitchDeg}°`;
@@ -140,9 +142,7 @@ export class AstroControl {
         return `calibration complete in ${s} s${r ? ` (azimuth ${r.azimuth.toFixed(2)}°, altitude ${r.altitude.toFixed(2)}°)` : ''}; plate solves: ${solves()}`;
       },
     });
-    // the Dwarf mini: the solved pointing gives its rotation back
-    const r = this.state.calibration.result;
-    if (r) await this.motors.miniCalibratedAt(r.azimuth, r.altitude).catch((e) => log.warn(`rotation after the calibration: ${errMsg(e)}`));
+    // the Dwarf mini: its result is the polar axis, not the pointing, so it says nothing about the rotation (the count stays lost until a GoTo reaches a target)
     return out;
   }
 
@@ -166,7 +166,8 @@ export class AstroControl {
     };
     if (loc) {
       const dso = await http.resolveShootingMode('DSO');
-      return reached(await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, { ra: raHours, dec: decDeg, targetName: name, lon: loc.lon, lat: loc.lat, shootingMode: dso.id, gotoOnly: false }, name));
+      const mini = (await this.motors.model()) === 'mini';
+      return reached(await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, { ra: raHours, dec: decDeg, targetName: name, lon: loc.lon, lat: loc.lat, shootingMode: dso.id, gotoOnly: false }, name, mini));
     }
     return reached(await this.runGoto(Cmd.ASTRO_START_GOTO_DSO, { ra: raHours * 15, dec: decDeg, targetName: name, gotoOnly: false }, name));
   }
@@ -188,7 +189,8 @@ export class AstroControl {
       this.assertDark(`the one-click GoTo to ${pretty}`, loc, pretty === 'Moon' ? ' For the Moon in daylight use track_sun_moon.' : '');
       const mode = await http.resolveShootingMode(pretty === 'Moon' ? 'Moon' : pretty === 'Sun' ? 'Sun' : 'Planet');
       await this.camera.ensureMode(mode.name);
-      return reached(await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_SOLAR_SYSTEM, { index, lon: loc.lon, lat: loc.lat, targetName: pretty, shootingMode: mode.id, forceStart: false }, pretty));
+      const mini = (await this.motors.model()) === 'mini';
+      return reached(await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_SOLAR_SYSTEM, { index, lon: loc.lon, lat: loc.lat, targetName: pretty, shootingMode: mode.id, forceStart: false }, pretty, mini));
     }
     return reached(await this.runGoto(Cmd.ASTRO_START_GOTO_SOLAR_SYSTEM, { index, lon: loc.lon, lat: loc.lat, targetName: pretty, forceStart: false }, pretty));
   }
@@ -229,9 +231,12 @@ export class AstroControl {
    * the telescope reports its progress as oneClickGotoState notifications and reached tracking
    * (M 31, 04:23) without ever sending an allEnd reply. Complete = tracking (or allEnd).
    */
-  private runOneClick(cmd: number, params: Record<string, unknown>, name: string): Promise<string> {
+  private runOneClick(cmd: number, params: Record<string, unknown>, name: string, mini = false): Promise<string> {
     const steps: string[] = [];
     let lastStage = '';
+    // the mini: a calibration back to "running" after a plate solve is a solve that failed (one that
+    // works stays in plate solving through its three solves); stop it before the fallback search moves the scope
+    let solving = false;
     const gotoMs = this.timing.gotoMs;
     return this.routines.follow({
       what: `one-click GoTo ${name}`,
@@ -245,6 +250,21 @@ export class AstroControl {
         if (r.allEnd) c.finish(null);
       },
       onNotify: (n, c) => {
+        if (mini && n.name === 'calibrationState') {
+          const st = astroState(n.data.state);
+          if (st === 'plate_solving') solving = true;
+          else if (st === 'running' && solving) {
+            void sendStop(this.core, Cmd.ASTRO_STOP_ONE_CLICK_GOTO, STOP_MS);
+            void sendStop(this.core, Cmd.ASTRO_STOP_CALIBRATION, STOP_MS);
+            log.info(`one-click GoTo ${name}: the calibration's plate solve failed; stopped before the fallback search moves the scope (${Math.round((Date.now() - c.t0) / 1000)} s)`);
+            return c.finish(
+              new MiniFirstSolveFailedError(
+                `one-click GoTo ${name} stopped: the calibration's plate solve failed where the scope points (cloud, an obstruction, dew or the ground in view), so the GoTo was stopped before the firmware's fallback search could move the scope`,
+              ),
+            );
+          }
+          return;
+        }
         if (n.name === 'oneClickGotoState') {
           const d = n.data as Record<string, any>;
           const key = ['astroTrackingState', 'astroAutoFocusState', 'astroGotoState', 'astroCalibrationState'].find((k) => d[k]);
@@ -337,9 +357,18 @@ export class AstroControl {
     await sendStop(this.core, Cmd.ASTRO_STOP_ONE_CLICK_GOTO, RECOVERY_STOP_MS);
     await sendStop(this.core, Cmd.ASTRO_STOP_CALIBRATION, RECOVERY_STOP_MS);
     await sleep(this.timing.recoveryReleaseMs);
-    const after = await this.motors.readPositions().catch(() => null);
-    // the Dwarf mini: the failed routine turned its base by an amount the firmware does not report, so only pitch goes back
+    let after = await this.motors.readPositions().catch(() => null);
     const mini = (await this.motors.model()) === 'mini';
+    // the mini's GoTo stopped at its first failed plate solve: nothing moved, so the count from before is still where the base is
+    if (mini && err instanceof MiniFirstSolveFailedError && before?.pitchDeg !== undefined && after?.pitchDeg !== undefined) {
+      if (Math.abs(after.pitchDeg - before.pitchDeg) <= MINI_UNMOVED_PITCH_DEG) {
+        if (before.rotationDeg !== undefined) this.motors.miniRestoreRotation(before.rotationDeg, `the GoTo stopped at its failed plate solve`);
+        after = await this.motors.readPositions().catch(() => after);
+        return new Error(`${msg}. The scope did not move: it is where it was (${poseText(after ?? before)}${before.rotationDeg === undefined ? '; its rotation was not counted before either' : ''}).`);
+      }
+      // it had started to move after all: as any other failure below
+    }
+    // the Dwarf mini: the failed routine turned its base by an amount the firmware does not report, so only pitch goes back
     const back = before?.homed && before.pitchDeg !== undefined && (mini || before.rotationDeg !== undefined) ? (mini ? { pitchDeg: before.pitchDeg } : { rotationDeg: before.rotationDeg, pitchDeg: before.pitchDeg }) : null;
     let recovery = '';
     if (after && !after.homed) {
@@ -363,6 +392,7 @@ export class AstroControl {
         recovery = ` Scope is at ${poseText(after)} (altitude ≈ ${Math.round(after.pitchDeg - HORIZON_PITCH_DEG)}°); returning to the previous pointing failed (${errMsg(e)}).`;
       }
     }
+    if (mini) recovery += ` Its rotation is not known: the firmware turned the base during the failed ${label} without reporting how far, so the base was not turned.`;
     return new Error(`${msg}.${recovery}`);
   }
 

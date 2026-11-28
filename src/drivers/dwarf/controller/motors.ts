@@ -12,7 +12,6 @@ import { astroRoutineActive, isTracking, request, sendStop, type Core } from './
 import { MOTOR_NO_REFERENCE, MOTOR_OVERTIME, round, sleep } from './util.js';
 import { dwarfModel, type DwarfModel } from './model.js';
 import { PULSE_DEG, PULSE_MAX_HZ, PULSE_MIN_HZ, PULSE_RESOLUTION, pulseMoveMs, RotationOdometer } from './rotation-odometer.js';
-import * as sky from '../../../astro/sky.js';
 
 const log = logger('motors');
 
@@ -160,7 +159,7 @@ export class Motors {
   noteSent(cmd: number, params: Record<string, unknown>): void {
     if (dwarfModel(this.core.store.state.device) !== 'mini') return;
     const what = MINI_ROTATING.get(cmd);
-    if (what) return this.rotation.lose(what);
+    if (what) return this.rotation.lose(what, this.core.location());
     const id = Number(params.id);
     if (id !== 1) return;
     if (cmd === Cmd.STEP_MOTOR_RUN_IN_PULSE && this.ownRotationPulses === 0) this.rotation.lose('a rotation pulse move the driver did not send');
@@ -180,17 +179,9 @@ export class Motors {
     await this.readPositions().catch(() => null);
   }
 
-  /** A calibration plate-solved where it ended (azimuth/altitude): the mini's rotation is that pointing's. */
-  async miniCalibratedAt(azimuthDeg: number, altitudeDeg: number): Promise<void> {
-    if ((await this.model()) !== 'mini') return;
-    const site = this.core.location();
-    if (!site) return this.rotation.lose('a calibration (no observer location to work out the rotation)');
-    const { raHours, decDeg } = sky.raDecFromAltAz(site, azimuthDeg, altitudeDeg);
-    const p = await this.readPositions().catch(() => null);
-    this.rotation.pointedAt(site, raHours, decDeg, p?.pitchDeg, 'the calibration pointing');
-    // not tracking after a calibration: the angle stays where it was solved
-    if (!isTracking(this.core.store.state)) this.rotation.stopFollowing(site);
-    await this.readPositions().catch(() => null);
+  /** The mini's base did not move after all (a routine stopped before it moved the scope): the count from before stands. */
+  miniRestoreRotation(deg: number, why: string): void {
+    this.rotation.restore(deg, why);
   }
 
   /** The mini's rotation for replies: its counted angle, or why there is none. */
