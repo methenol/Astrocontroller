@@ -660,7 +660,7 @@ export class Dwarf extends SafeEmitter implements TelescopeDevice {
     return this.astro.stopTracking();
   }
 
-  sentry(action: 'start' | 'stop', type = 0): Promise<void> {
+  sentry(action: 'start' | 'stop', type?: number): Promise<string> {
     return this.astro.sentry(action, type);
   }
 

@@ -206,11 +206,13 @@
                 <button type="button" id="btn-track-pick" title="Draw a box round the object on the main view (tele or wide); the telescope follows it">Track object…</button>
                 <button type="button" class="warn" id="btn-track-stop" data-tool="track_object" data-args='{"action":"stop"}' data-label="Stop tracking">Stop tracking</button>
               </div>
+              <div class="muted small" id="track-state" data-cap="trackObject" aria-live="polite">Not tracking</div>
               <form class="tool-form ctl-row" data-tool="sentry_mode" data-label="Sentry" data-cap="sentry">
-                <select name="object_type" aria-label="What to watch for"><option value="0">anything</option><option value="2">birds</option><option value="3">people</option><option value="4">animals</option><option value="5">vehicles</option><option value="6">flying objects</option><option value="7">boats</option></select>
-                <button type="submit" name="action" value="start" title="Watch with the wide camera and track what appears">Sentry</button>
+                <select name="object_type" aria-label="What to watch for"><option value="2">birds</option><option value="4">animals</option><option value="3">people</option><option value="5">vehicles</option><option value="7">boats</option><option value="6">flying objects</option><option value="1">UFO</option></select>
+                <button type="submit" name="action" value="start" id="btn-sentry-start" title="Switch to Auto Tracking mode, watch for this kind of subject and follow (and film) each one that appears">Sentry</button>
                 <button type="submit" name="action" value="stop" class="warn">Stop</button>
               </form>
+              <div class="muted small" id="sentry-state" data-cap="sentry" aria-live="polite">Sentry off</div>
               <div class="ctl-row">
                 <button type="button" data-tool="astro_recover" data-label="Astro recovery" data-confirm="Release a stuck astro service? Every astro operation is stopped and the live view restarted (for commands refused although nothing runs)." title="Release a stuck astro service without a power cycle">Recover astro</button>
               </div>

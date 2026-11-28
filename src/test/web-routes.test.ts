@@ -10,6 +10,7 @@ import { systemRoutes } from '../web/routes/system.js';
 import { mediaRoutes, ThumbCache } from '../web/routes/media.js';
 import { controlRoutes } from '../web/routes/control.js';
 import { jsonErrors } from '../web/http.js';
+import { setDeviceLibrary, type DeviceLibrary } from '../library/device-library.js';
 import type { WebContext } from '../web/context.js';
 
 /** The system routes over a real HTTP server, with the telescope side stubbed out. */
@@ -122,6 +123,71 @@ describe('media routes', () => {
       config.paths.captures = before;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('media routes: the SD-card album', () => {
+  async function withAlbum(album: Partial<DeviceLibrary['album']>, fn: (base: string) => Promise<void>) {
+    setDeviceLibrary({ album: { isDevicePath: (p: string) => p.startsWith('/DWARF3/'), ...album } } as unknown as DeviceLibrary);
+    const app = express();
+    app.use('/api', mediaRoutes({ scope: { hub: {}, capabilities: { album: true } } } as unknown as WebContext, new ThumbCache()));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    try {
+      await fn(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api`);
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  test('a page read twice at once, or again within a minute, asks the telescope once; fresh=1 asks again (the Dwarf takes 7-8 s for "all")', async () => {
+    let lists = 0;
+    await withAlbum(
+      {
+        counts: async () => [{ mediaType: 0, count: 1 }],
+        list: async () => {
+          lists++;
+          await new Promise((r) => setTimeout(r, 100));
+          return [{ filePath: '/DWARF3/Videos/a.mp4' } as never];
+        },
+      },
+      async (base) => {
+        const [a, b] = await Promise.all([fetch(`${base}/album?type=0`), fetch(`${base}/album?type=0`)]);
+        assert.equal(a.status, 200);
+        assert.equal(b.status, 200);
+        assert.equal(lists, 1);
+        await fetch(`${base}/album?type=0`);
+        assert.equal(lists, 1);
+        await fetch(`${base}/album?type=0&fresh=1`);
+        assert.equal(lists, 2);
+        await fetch(`${base}/album?type=2`);
+        assert.equal(lists, 3);
+      },
+    );
+  });
+
+  test('download streams the file as an attachment; a path outside the album is refused', async () => {
+    const bytes = Buffer.alloc(300_000, 7);
+    await withAlbum(
+      {
+        stream: async () => ({
+          body: (async function* () {
+            yield bytes.subarray(0, 100_000);
+            yield bytes.subarray(100_000);
+          })(),
+          size: bytes.length,
+        }),
+      },
+      async (base) => {
+        const res = await fetch(`${base}/device-file/download?path=${encodeURIComponent('/DWARF3/Videos/DWARF3_TELE_x.mp4')}`);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('content-disposition'), 'attachment; filename="DWARF3_TELE_x.mp4"');
+        assert.equal(res.headers.get('content-type'), 'video/mp4');
+        assert.ok(Buffer.from(await res.arrayBuffer()).equals(bytes));
+        const bad = await fetch(`${base}/device-file/download?path=${encodeURIComponent('/etc/passwd')}`);
+        assert.equal(bad.status, 400);
+      },
+    );
   });
 });
 

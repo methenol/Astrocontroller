@@ -27,6 +27,8 @@ const THUMB_MAX_ENTRIES = 300;
 const THUMB_BUDGET_BYTES = 64 * 1024 * 1024;
 /** The album viewer shows photos and stacked images, not whole videos (those are transferred). */
 const DEVICE_FILE_MAX_BYTES = 64 * 1024 * 1024;
+/** An album page is answered from memory this long (and shared while it is being read). */
+const ALBUM_LIST_TTL_MS = 60_000;
 /** the longer side of a FITS rendered for the album's full view */
 const FITS_VIEW_SIZE = 2048;
 /** A snapshot reuses a frame up to this old, and waits this long for a new one. */
@@ -77,6 +79,8 @@ export class ThumbCache {
   }
 }
 
+/** what a download is sent as: the album's own image/video types, anything else (FITS, …) as bytes */
+const downloadType = (p: string) => (/\.(jpe?g|png|mp4)$/i.test(p) ? contentType(p) : 'application/octet-stream');
 const contentType = (p: string) => (p.endsWith('.png') ? 'image/png' : p.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg');
 
 const TransferBody = z.union([
@@ -124,6 +128,8 @@ export function mediaRoutes({ scope }: WebContext, thumbs: ThumbCache): Router {
   };
   // the album and its files are the running driver's storage (library/device-library.ts)
   const album = () => deviceLibrary().album;
+  // album pages read recently or being read: page key → the answer (see ALBUM_LIST_TTL_MS)
+  const albumPages = new Map<string, { at: number; answer: Promise<unknown>; pending: boolean }>();
 
   api.get(
     '/snapshot/:name',
@@ -146,11 +152,64 @@ export function mediaRoutes({ scope }: WebContext, thumbs: ThumbCache): Router {
       const a = album();
       const type = queryNumber(req, 'type') ?? 0;
       const page = Math.max(0, Math.floor(queryNumber(req, 'page') ?? 0));
-      const [counts, items] = await Promise.all([a.counts(), a.list(type, page, ALBUM_PAGE_SIZE)]);
-      // the page size lets the UI tell the last page from a full one
-      return { counts, items, pageSize: ALBUM_PAGE_SIZE };
+      const key = `${type}:${page}`;
+      const fresh = req.query.fresh === '1';
+      const hit = albumPages.get(key);
+      if (hit && (hit.pending || (!fresh && Date.now() - hit.at < ALBUM_LIST_TTL_MS))) return hit.answer;
+      // one listing at a time per page: the Dwarf takes 7-8 s for "all", and a second one queued
+      // behind it (the tab left and opened again) ran past the timeout (2026-11-28)
+      const answer = Promise.all([a.counts(), a.list(type, page, ALBUM_PAGE_SIZE)]).then(([counts, items]) => ({ counts, items, pageSize: ALBUM_PAGE_SIZE }));
+      const entry = { at: Date.now(), answer, pending: true };
+      albumPages.set(key, entry);
+      try {
+        const r = await answer;
+        entry.at = Date.now();
+        entry.pending = false;
+        return r;
+      } catch (e) {
+        if (albumPages.get(key) === entry) albumPages.delete(key);
+        throw e;
+      }
     }),
   );
+
+  // a file from the SD card to the browser, any size (videos run to hundreds of MB)
+  api.get('/device-file/download', async (req, res) => {
+    try {
+      need('album', 'The SD-card album');
+      const a = album();
+      const p = queryString(req, 'path') ?? '';
+      if (!a.isDevicePath(p)) throw badRequest('bad path');
+      const name = path.posix.basename(p).replace(/["\\\r\n]/g, '_');
+      const abort = new AbortController();
+      res.on('close', () => abort.abort());
+      if (a.stream) {
+        const { body: data, size } = await a.stream(p, abort.signal);
+        res.setHeader('Content-Type', downloadType(p));
+        res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+        if (size) res.setHeader('Content-Length', String(size));
+        await pipeline(Readable.from(data), res);
+        return;
+      }
+      // a driver without streaming: copied to a temp file first, then sent
+      const dir = path.join(config.paths.data, 'tmp');
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = path.join(dir, `download-${process.pid}-${Date.now()}-${name}`);
+      try {
+        await deviceLibrary().downloadOne(p, tmp, abort.signal);
+        await new Promise<void>((resolve, reject) => res.download(tmp, name, (err) => (err ? reject(err) : resolve())));
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+    } catch (e) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      const status = e instanceof Error && 'status' in e ? Number((e as { status: number }).status) : 502;
+      res.status(Number.isInteger(status) && status >= 400 ? status : 502).json({ error: errMsg(e) });
+    }
+  });
 
   api.get(
     '/device-file',
@@ -182,6 +241,7 @@ export function mediaRoutes({ scope }: WebContext, thumbs: ThumbCache): Router {
       const b = body(req, AlbumDeleteBody);
       const outcomes = await album().delete(b.paths.map((p) => ({ filePath: p, mediaType: b.mediaType })));
       thumbs.clear(); // a deleted file must not live on in the thumbnail cache
+      albumPages.clear();
       return { outcomes };
     }),
   );

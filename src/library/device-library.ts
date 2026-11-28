@@ -38,6 +38,8 @@ export interface DeviceLibrary {
     /** a path the album lists, safe to fetch */
     isDevicePath(p: string): boolean;
     fetch(devicePath: string, maxBytes: number): Promise<Buffer>;
+    /** Open an album file for streaming of any size (the browser's download); without it the route copies it to a temp file first. */
+    stream?(devicePath: string, signal: AbortSignal): Promise<{ body: AsyncIterable<Uint8Array>; size?: number }>;
     delete(items: Array<{ filePath: string; mediaType?: number }>): Promise<DeleteOutcome[]>;
   };
 }

@@ -90,7 +90,9 @@ const OVERRIDES = new Map<number, Codec>([
   [Cmd.PARAM_SET_GENERAL_FLOAT_PARAM, { req: T('param.ReqSetGeneralFloatParam'), res: OK }],
   [Cmd.PARAM_SET_GENERAL_BOOL_PARAM, { req: T('param.ReqSetGeneralBoolParams'), res: OK }],
   [Cmd.PARAM_SET_AUTO_PARAMS, { req: T('param.ReqSetAutoParam'), res: T('param.ResSetAutoParam') }],
-  // tracking extras
+  // tracking. The SDK's ReqStartTrack stops at cam_id and silently drops norm_rect (6), the box
+  // normalised to the frame that the app's WsStartTargetTrackReq always sends with the pixels.
+  [Cmd.TRACK_START_TRACK, { req: apkProtoType('track.ReqStartTrack'), res: OK }],
   [Cmd.MOT_TRACK_ONE, { req: T('track.ReqMOTTrackOne'), res: OK }],
   [Cmd.MOT_WIDE_TRACK_ONE, { req: T('track.ReqMOTTrackOne'), res: OK }],
   [Cmd.UFO_HAND_AUTO_MODE, { req: T('track.ReqUFOAutoHandMode'), res: OK }],

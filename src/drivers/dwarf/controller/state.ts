@@ -425,6 +425,14 @@ export function applyDeviceStateInfo(
   const guideFocus = s.guideFocusMotorStateInfo?.focusPosition;
   if (guideFocus) st.guideFocusPosition = guideFocus.pos ?? 0;
   applyMotionState(st, s.motionMotorStateInfo?.exclusiveState);
+  // a running sentry is the tele camera's exclusive state, {sentryState:{state:2,objectType:7},
+  // currentState:'sentryState'} (fw 1.5.3.9, 2026-11-28); without it a restart forgot sentry was on
+  const ex = tele.exclusiveState;
+  if (ex) {
+    const ss = ex.sentryState;
+    if (ss) st.sentry = { state: SENTRY_STATES[ss.state ?? 0] ?? String(ss.state), objectType: ss.objectType };
+    else if (st.sentry && st.sentry.state !== 'idle') st.sentry = { ...st.sentry, state: 'idle' };
+  }
   const teleCaptureState = Number(tele.exclusiveState?.captureRawState?.state ?? 0);
   return {
     teleCapturing: teleCaptureState === 1,

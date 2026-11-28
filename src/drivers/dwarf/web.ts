@@ -196,9 +196,9 @@ export function dwarfWeb(dwarf: Dwarf, hub: StreamHub): WebTelescope {
     get state() {
       return dwarf.state as unknown as WebTelescope['state'];
     },
-    // the mini's rotation has no reference: no motor-angle obstruction survey
+    // the mini's rotation has no reference: no motor-angle obstruction survey; and it has no subject tracker
     get capabilities() {
-      return dwarfModel(dwarf.state.device) === 'mini' ? { ...CAPABILITIES, horizonSurvey: false } : CAPABILITIES;
+      return dwarfModel(dwarf.state.device) === 'mini' ? { ...CAPABILITIES, horizonSurvey: false, trackObject: false, sentry: false } : CAPABILITIES;
     },
     hub,
     location: () => dwarf.location(),

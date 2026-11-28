@@ -98,3 +98,17 @@ describe('camera parameter reports', () => {
     assert.equal(params.get(TELE_ASTRO_EXP)?.value, 69);
   });
 });
+
+describe('sentry in the device state read', () => {
+  test('a running sentry is read from the tele exclusive state (a restart no longer forgets it), and its end from the state without it', () => {
+    const st = initialState();
+    applyDeviceStateInfo(st, { teleCameraStateInfo: { exclusiveState: { sentryState: { state: 2, objectType: 7 }, currentState: 'sentryState' } } });
+    assert.deepEqual(st.sentry, { state: 'detect', objectType: 7 });
+    applyDeviceStateInfo(st, { teleCameraStateInfo: { exclusiveState: {} } });
+    assert.equal(st.sentry?.state, 'idle');
+    // a read without the tele camera's exclusive state says nothing about sentry
+    st.sentry = { state: 'track', objectType: 7 };
+    applyDeviceStateInfo(st, { teleCameraStateInfo: {} });
+    assert.equal(st.sentry.state, 'track');
+  });
+});

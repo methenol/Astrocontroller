@@ -20,7 +20,8 @@ description: Daytime use — finding, framing, focusing, tracking and photograph
 
 ## Track & capture
 - `track_object action=start camera=tele x y width height` with the subject's box from the tele view (or `camera=wide` if the subject is only visible there). Results appear in `telescope_status.trackResult`.
-- `sentry_mode action=start object_type=2` (birds) / 4 (animals) to wait for subjects automatically.
+- `sentry_mode action=start object_type=2` (birds, the default) / 4 (animals) to wait for subjects automatically: 1 UFO, 2 bird, 3 person, 4 animal, 5 vehicle, 6 flying object, 7 boat. It switches to Auto Tracking mode itself.
+- Dwarf 3 only: the Dwarf mini has no subject tracker (`track_object` and `sentry_mode` are refused); follow subjects there with `nudge`/`move_motors`.
 - Capture: `take_photo camera=tele count=10` (burst) or `video_recording`. Review with `view_image source=device:<path>` and `analyze_image` (sharpness) and keep the best.
 
 ## Learned conventions

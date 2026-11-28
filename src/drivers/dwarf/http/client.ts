@@ -160,6 +160,18 @@ export function fileUrl(devicePath: string): string {
   return `http://${config.dwarf.host}${cardPath(devicePath).split('/').map(encodeURIComponent).join('/')}`;
 }
 
+/** An SD-card file as a stream, for files too big to hold in memory (a browser download of a video). */
+export async function openFile(devicePath: string, signal: AbortSignal): Promise<{ body: AsyncIterable<Uint8Array>; size?: number }> {
+  assertLinked();
+  const res = await fetch(fileUrl(devicePath), { signal });
+  if (!res.ok || !res.body) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`HTTP ${res.status} fetching ${devicePath}`);
+  }
+  const size = Number(res.headers.get('content-length'));
+  return { body: res.body as unknown as AsyncIterable<Uint8Array>, size: Number.isFinite(size) && size > 0 ? size : undefined };
+}
+
 export async function fetchFile(devicePath: string, timeoutMs = FILE_TIMEOUT_MS, maxBytes = MAX_FILE_BYTES): Promise<Buffer> {
   assertLinked();
   const res = await fetch(fileUrl(devicePath), { signal: AbortSignal.timeout(timeoutMs) });

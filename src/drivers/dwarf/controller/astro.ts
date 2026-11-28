@@ -15,6 +15,7 @@ import { isTracking, request, sendConfirmed, sendStop, trackingSince, type Core 
 import { AstroServiceHungError, MiniFirstSolveFailedError, RefusedError, STOPPED_BY_REQUEST, type Routines } from './follow.js';
 import type { Motors } from './motors.js';
 import type { SystemControl } from './system.js';
+import { dwarfModel } from './model.js';
 import { astroState, camId, opState, sleep } from './util.js';
 
 const log = logger('dwarf');
@@ -45,8 +46,39 @@ const ENTER_CAMERA_MS = 8000;
 /** the daytime tracker reports a lock within this, or never */
 const TRACK_LOCK_MS = 8000;
 const TRACK_START_MS = 3000;
+/** track_object boxes are in the cameras' 1920×1080 frame */
+const TRACK_FRAME_W = 1920;
+const TRACK_FRAME_H = 1080;
 /** how long a sentry start may go without any sentry state before the telescope is taken not to have the mode */
 const SENTRY_ANSWER_MS = 30_000;
+
+/**
+ * The scene mode the official app starts sentry from: its shutter button sends CMD_SENTRY_MODE_START
+ * only while the shooting mode is ShootingModeType.AUTO_TRACKING (6), and its mode list shows that
+ * mode only when the telescope lists it (/shootingMode/getSupportedShootingModes).
+ */
+export const AUTO_TRACKING_MODE_ID = 6;
+
+/**
+ * The app's SentryObjectType values. 0 is UNKNOWN, which the app never sends (its default is BIRD).
+ * Before 2026-11-28 this driver sent 0 by default.
+ */
+export const SENTRY_OBJECT_TYPES: Readonly<Record<number, string>> = Object.freeze({ 1: 'UFO', 2: 'bird', 3: 'person', 4: 'animal', 5: 'vehicle', 6: 'flying object', 7: 'boat' });
+export const DEFAULT_SENTRY_OBJECT_TYPE = 2;
+/** sentryState values (state.ts SENTRY_STATES) while sentry is on */
+const SENTRY_ON_STATES: ReadonlySet<string> = new Set(['init', 'detect', 'track', 'track_finish']);
+
+/**
+ * Daytime subject tracking (box/tap tracking and sentry) is not offered on the Dwarf mini: the app's
+ * CameraFeatureGate.isNormalTrackSupported returns false for DWARF_MINI, and the mini (fw 1.1.4.19 and
+ * 1.1.5.19) lists no Auto Tracking mode. Verified 2026-11-28 on fw 1.1.5.19: TRACK_START_TRACK and
+ * SENTRY_MODE_START (every object type, with either packet device id) get no reply and no state at all.
+ */
+function miniHasNoTracking(what: string, firmware: string | undefined): RefusedError {
+  return new RefusedError(
+    `${what} is not available on the Dwarf mini (firmware ${firmware ?? '?'}): its firmware has no daytime subject tracker (the official DWARFLAB app does not offer tracking or sentry on the mini either, and the firmware ignores the commands). Nothing was sent. Use the Dwarf 3 for this, or follow the subject by hand with nudge/move_motors.`,
+  );
+}
 /** pitch 90° is the horizon */
 const HORIZON_PITCH_DEG = 90;
 /** pitch within this of where it was before a stopped GoTo: the firmware had not started to move the scope */
@@ -580,14 +612,21 @@ export class AstroControl {
   // ---- daytime -------------------------------------------------------------
 
   async trackObject(camera: CameraName, box: { x: number; y: number; w: number; h: number }): Promise<void> {
+    if (dwarfModel(this.state.device) === 'mini') throw miniHasNoTracking('Object tracking', this.state.device?.firmware);
     this.core.guards.assertNoOperation('object tracking');
     this.core.guards.assertNoStackForMotion();
+    // while sentry is on the firmware hands a box to sentry (ufoAutoHandMode, sentryState) and never
+    // starts the tracker (2026-11-28, fw 1.5.3.9): sentry goes off first
+    if (this.sentryOn) await this.stopSentry();
     // a lock is a track result with a box on the frame; (-100,-100) is the tracker reporting it has lost it
     const locked = (d: Record<string, unknown>) => Number(d.x) >= 0 && Number(d.y) >= 0;
     const started = this.core.link.waitFor((n) => /trackResult$/i.test(n.name) && locked(n.data), TRACK_LOCK_MS).catch(() => null);
     // fw 1.5.3.9 answers 14800 only when the tracker gives up (2026-10-12: a lock, then lost,
     // then -14901 TRACKER_FAILED within a second); while it keeps the lock there is no reply
-    const reply = await request(this.core, Cmd.TRACK_START_TRACK, { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h), camId: camId(camera) }, { bestEffort: true, timeout: TRACK_START_MS });
+    // the app sends the box twice: in frame pixels and normalised to the frame (WsStartTargetTrackReq)
+    const px = { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) };
+    const normRect = { x: px.x / TRACK_FRAME_W, y: px.y / TRACK_FRAME_H, width: px.w / TRACK_FRAME_W, height: px.h / TRACK_FRAME_H };
+    const reply = await request(this.core, Cmd.TRACK_START_TRACK, { ...px, camId: camId(camera), normRect }, { bestEffort: true, timeout: TRACK_START_MS });
     const code = Number(reply?.code ?? 0);
     if (code < 0) throw new Error(`the tracker could not hold the subject (${errorText(code)}): give it a box tightly around one distinct subject with contrast against its background`);
     if (!(await started)) throw new Error(`tracker did not report a lock within ${TRACK_LOCK_MS / 1000} s — check the box covers the subject`);
@@ -599,20 +638,45 @@ export class AstroControl {
     await sendConfirmed(this.core, Cmd.TRACK_STOP_TRACK, {}, 'stop tracking', { timeout: STOP_MS, confirm: stopped, confirmEarly: true });
   }
 
-  async sentry(action: 'start' | 'stop', type = 0): Promise<void> {
+  /** Sentry is on: watching, following a subject, or between subjects. */
+  private get sentryOn(): boolean {
+    return !!this.state.sentry && SENTRY_ON_STATES.has(this.state.sentry.state);
+  }
+
+  private async stopSentry(): Promise<void> {
+    await sendConfirmed(this.core, Cmd.SENTRY_MODE_STOP, {}, 'stop sentry mode', { confirm: () => !this.state.sentry || this.state.sentry.state === 'idle', confirmEarly: true });
+  }
+
+  async sentry(action: 'start' | 'stop', type = DEFAULT_SENTRY_OBJECT_TYPE): Promise<string> {
+    const fw = this.state.device?.firmware;
+    if (dwarfModel(this.state.device) === 'mini') throw miniHasNoTracking('Sentry mode', fw);
     if (action === 'stop') {
-      await sendConfirmed(this.core, Cmd.SENTRY_MODE_STOP, {}, 'stop sentry mode', { confirm: () => !this.state.sentry || this.state.sentry.state === 'idle' });
-      return;
+      await this.stopSentry();
+      return 'sentry mode stopped';
     }
+    if (!SENTRY_OBJECT_TYPES[type]) {
+      throw new RefusedError(`unknown sentry object type ${type}: use ${Object.entries(SENTRY_OBJECT_TYPES).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    }
+    // a second start restarts it (2026-11-28: stopping, then detect again), dropping a subject it follows
+    if (this.sentryOn && this.state.sentry?.objectType === type) return `sentry mode is already on, watching for ${SENTRY_OBJECT_TYPES[type]} (${this.state.sentry?.state}); nothing was sent`;
     this.core.guards.assertNoOperation('sentry mode');
     this.core.guards.assertNoStackForMotion();
+    // the app starts sentry only in the Auto Tracking scene mode, which it offers only when the telescope lists it
+    const modes = await http.getShootingModes();
+    if (!modes.some((m) => m.id === AUTO_TRACKING_MODE_ID)) {
+      throw new RefusedError(`sentry mode is not available on this telescope (firmware ${fw ?? '?'}): it lists no Auto Tracking mode (it has ${modes.map((m) => m.name).join(', ')}), and the official app starts sentry only from that mode. Nothing was sent. Use track_object to follow one subject instead.`);
+    }
+    await this.camera.ensureMode(String(AUTO_TRACKING_MODE_ID));
     const answered = this.core.link.waitFor((n) => n.name === 'sentryState', SENTRY_ANSWER_MS).then(() => true, () => false);
     try {
-      await sendConfirmed(this.core, Cmd.SENTRY_MODE_START, { type }, 'start sentry mode', { confirm: () => !!this.state.sentry && this.state.sentry.state !== 'idle' });
+      // fw 1.5.3.9 never answers the start: it reports detect (2) within ~0.1 s (2026-11-28), and
+      // nothing at all for type 0 (UNKNOWN)
+      await sendConfirmed(this.core, Cmd.SENTRY_MODE_START, { type }, 'start sentry mode', { confirm: () => this.sentryOn && this.state.sentry?.objectType === type, confirmEarly: true });
+      return `sentry mode started: watching for ${SENTRY_OBJECT_TYPES[type]} in Auto Tracking mode; it follows and films each one it finds, until sentry_mode action=stop`;
     } catch (err) {
-      // 2026-10-12 (DWARF 3, fw 1.5.3.9): neither 14802 nor 14806 (UFO) gets a reply or any sentry
-      // state, in DSO or in Auto Tracking mode: the firmware does not have it
-      if (!(await answered) && !this.state.sentry) throw new Error(`sentry mode is not available on this telescope (firmware ${this.state.device?.firmware ?? '?'}): it neither answered the start nor reported a sentry state. Use track_object to follow one subject instead.`);
+      if (!(await answered) && !this.state.sentry) {
+        throw new Error(`sentry mode did not start (firmware ${fw ?? '?'}): in Auto Tracking mode the telescope neither answered the start (${SENTRY_OBJECT_TYPES[type]}) nor reported a sentry state. Use track_object to follow one subject instead.`);
+      }
       throw err;
     }
   }

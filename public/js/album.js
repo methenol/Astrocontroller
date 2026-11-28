@@ -19,12 +19,25 @@ function tile(m) {
   const sub = a ? `${a.shotsStacked ?? '?'}×${a.params?.exp ?? '?'}s · ${a.params?.filter ?? ''}` : m.modificationTime ? new Date(m.modificationTime * 1000).toLocaleString() : '';
   const folder = a?.srcDir ? baseName(String(a.srcDir).replace(/\/$/, '')) : '';
   return `<div class="tile"><img loading="lazy" src="${esc(deviceFile(thumb))}" data-full="${esc(file)}" alt=""><div class="cap"><b title="${esc(label)}">${esc(label)}</b><span class="muted">${esc(sub)}</span><br>
-    ${folder ? `<button data-session="${esc(folder)}">⇩ session</button>` : `<button data-file="${esc(file)}">⇩ library</button>`}
+    <button data-dl="${esc(file)}" title="Save this file to this computer or phone">⇩ download</button>
+    ${folder ? `<button data-session="${esc(folder)}" title="Copy the whole session (every frame and the stack) into the library">⇩ session</button>` : `<button data-file="${esc(file)}" title="Copy it into the library on the server">⇩ library</button>`}
     <button data-ask="${esc(file)}">ask agent</button>
     <button class="warn" data-del="${esc(file)}" data-astro="${a || folder ? 1 : 0}" title="Delete from the telescope's SD card">delete</button></div></div>`;
 }
 
-export async function loadAlbum() {
+/** Save an album file in the browser: the server streams it from the telescope. */
+function download(file) {
+  const a = document.createElement('a');
+  a.href = `api/device-file/download?path=${encodeURIComponent(file)}`;
+  a.download = baseName(file);
+  document.body.append(a);
+  a.click();
+  a.remove();
+  toast(`downloading ${baseName(file)}…`);
+}
+
+/** `fresh`: read the telescope again rather than the server's copy of the last minute (new captures). */
+export async function loadAlbum(fresh = false) {
   const mine = ++seq;
   const type = $('#sel-album').value;
   $('#album-page').textContent = String(page + 1);
@@ -32,7 +45,7 @@ export async function loadAlbum() {
   // the telescope can take ~10 s to answer; an empty grid reads as broken
   $('#album').innerHTML = '<p class="muted">loading…</p>';
   try {
-    const { counts = [], items = [], pageSize } = await api(`album?type=${encodeURIComponent(type)}&page=${page}`);
+    const { counts = [], items = [], pageSize } = await api(`album?type=${encodeURIComponent(type)}&page=${page}${fresh ? '&fresh=1' : ''}`);
     if (mine !== seq) return;
     $('#album-counts').textContent = counts.filter((c) => c.count).map((c) => `${TYPE_NAMES[c.mediaType] ?? c.mediaType}: ${c.count}`).join(' · ');
     // a page shorter than a full one is the last
@@ -86,9 +99,10 @@ async function deleteAlbumItems(paths, astro) {
 }
 
 $('#album').addEventListener('click', (e) => {
-  const t = e.target.closest('[data-full], [data-session], [data-file], [data-ask], [data-del]');
+  const t = e.target.closest('[data-full], [data-dl], [data-session], [data-file], [data-ask], [data-del]');
   if (!t) return;
-  if (t.dataset.full) lightbox(deviceFile(t.dataset.full), t.dataset.full);
+  if (t.dataset.dl) download(t.dataset.dl);
+  else if (t.dataset.full) lightbox(deviceFile(t.dataset.full), t.dataset.full);
   else if (t.dataset.session) transfer({ session: t.dataset.session }, 'transfer queued — see Library tab');
   else if (t.dataset.file) transfer({ paths: [t.dataset.file] }, 'transfer queued');
   else if (t.dataset.ask) draft(`Look at device:${t.dataset.ask} and assess it (focus, tracking, noise, framing). Suggest improvements for next time.`);
@@ -100,5 +114,5 @@ on('tab', (name) => {
 });
 // new captures show up while the album is open
 on('album-changed', () => {
-  if (isPanelActive('album')) loadAlbum();
+  if (isPanelActive('album')) loadAlbum(true);
 });

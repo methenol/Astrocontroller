@@ -277,11 +277,10 @@ export function registerAstroTools(tool: ToolFn, { dwarf, hub }: ToolContext): v
 
   tool(
     'sentry_mode',
-    'Automatic detection & tracking (sentry): the telescope watches with the wide camera and tracks objects that appear. Not available on the DWARF 3 as of firmware 1.5.3.9 (verified: the telescope ignores the command; this tool then says so) — use track_object there. object_type: 0 any/UFO, 2 bird, 3 person, 4 animal, 5 vehicle, 6 flying object, 7 boat.',
-    { action: z.enum(['start', 'stop']), object_type: z.number().int().min(0).max(7).optional() },
+    'Automatic detection & tracking (sentry): the telescope switches to the Auto Tracking scene mode, watches for the chosen kind of subject and follows it when one appears. Dwarf 3 only: the Dwarf mini has no subject tracker (refused, nothing sent). object_type: 1 UFO, 2 bird (default), 3 person, 4 animal, 5 vehicle, 6 flying object, 7 boat.',
+    { action: z.enum(['start', 'stop']), object_type: z.number().int().min(1).max(7).optional() },
     async ({ action, object_type }) => {
-      await dwarf.sentry(action, object_type ?? 0);
-      return text(`sentry mode ${action === 'start' ? 'started' : 'stopped'}`);
+      return text(await dwarf.sentry(action, object_type));
     },
   );
 }

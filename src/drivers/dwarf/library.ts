@@ -107,6 +107,7 @@ export const dwarfLibrary: DeviceLibrary = {
       const h = await album();
       return h.fetchFile(p, h.FILE_TIMEOUT_MS, maxBytes);
     },
+    stream: async (p, signal) => (await album()).openFile(p, signal),
     delete: async (items) => (await album()).deleteMedia(items),
   },
 };

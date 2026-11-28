@@ -31,8 +31,14 @@ export interface MediaItem {
 
 export const getMediaCounts = (): Promise<Array<{ mediaType: number; count: number }>> => call('POST', '/album/list/mediaCounts');
 
+/**
+ * Listing "all" (type 0) takes the Dwarf 3 7-8 s with ~11,000 items on the card (2026-11-28; one type
+ * alone answers in ~0.07 s); with thumbnails being fetched alongside it, the usual 15 s ran out.
+ */
+const LIST_TIMEOUT_MS = 45_000;
+
 export const listMedia = (mediaType: number, pageIndex = 0, pageSize = 20): Promise<MediaItem[]> =>
-  call<MediaItem[]>('POST', '/album/list/mediaInfos', { mediaType, pageIndex, pageSize });
+  call<MediaItem[]>('POST', '/album/list/mediaInfos', { mediaType, pageIndex, pageSize }, LIST_TIMEOUT_MS);
 
 export interface DeleteOutcome {
   filePath: string;

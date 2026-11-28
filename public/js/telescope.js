@@ -163,6 +163,33 @@ function renderStackBar(t) {
   $('#meta-stack').textContent = `${stacked} frames`;
 }
 
+/** The firmware's sentry states (controller/state.ts SENTRY_STATES) that mean sentry is on. */
+const SENTRY_ON = {
+  init: 'starting…',
+  detect: 'watching',
+  track: 'following a subject (and filming it)',
+  track_finish: 'subject lost, watching again',
+};
+const SENTRY_OBJECTS = { 1: 'UFO', 2: 'birds', 3: 'people', 4: 'animals', 5: 'vehicles', 6: 'flying objects', 7: 'boats' };
+
+/** Sentry and object tracking: whether each is on, next to their buttons; Sentry is not offered again while it runs. */
+function renderDaytime(t) {
+  const s = t.sentry;
+  const line = $('#sentry-state');
+  if (line) {
+    const what = SENTRY_OBJECTS[s?.objectType] ?? 'subjects';
+    const doing = s && SENTRY_ON[s.state];
+    line.textContent = doing ? `Sentry on: ${what}, ${doing}. Stop it to change what it watches for.` : s?.state === 'stopping' ? 'Sentry stopping…' : 'Sentry off';
+    const start = $('#btn-sentry-start');
+    if (start) start.disabled = !!doing || s?.state === 'stopping' || unsupported(start);
+  }
+  const tl = $('#track-state');
+  if (tl) {
+    const o = t.objectTracking;
+    tl.textContent = o?.state === 'running' ? `Tracking an object on the ${o.camera} camera` : o?.state === 'stopping' ? 'Tracking stopping…' : 'Not tracking';
+  }
+}
+
 export function renderTelescope(t) {
   if (!t || typeof t !== 'object') return;
   state.telescope = t;
@@ -171,6 +198,7 @@ export function renderTelescope(t) {
   renderFocusTune(t);
   renderPolarAlign(t);
   renderRecord(t);
+  renderDaytime(t);
   renderStackBar(t);
   emit('telescope', t);
 }
