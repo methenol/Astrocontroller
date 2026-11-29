@@ -92,6 +92,23 @@ function renderNights(n) {
   const win = n.window?.astroDusk ? `dark ${n.window.astroDusk} → ${n.window.astroDawn}` : '';
   line.textContent = n.enabled ? [n.phase, roof, win, n.roofError ? `roof status unavailable: ${n.roofError}` : ''].filter(Boolean).join(' · ') : '';
   line.hidden = !n.enabled;
+  renderRoofChip(n);
+}
+
+/** The top bar's roof chip: open / closed / unknown as Starfront's roof API reports it. */
+function renderRoofChip(n) {
+  const chip = $('#chip-roof');
+  if (!chip) return;
+  const roof = n.roof === 'open' || n.roof === 'closed' ? n.roof : 'unknown';
+  chip.classList.remove('open', 'closed', 'unknown');
+  chip.classList.add(roof);
+  chip.querySelector('span').textContent = `roof ${roof}`;
+  const where = n.building ? `building ${n.building}` : n.candidates ? `building unknown: ${n.candidates.length} candidates` : 'building unknown';
+  chip.title = [
+    `Starfront roof ${roof} (${where})`,
+    n.roofAt ? `reported ${fmtClock(n.roofAt)}` : '',
+    n.roofError ? `roof status unavailable: ${n.roofError}` : '',
+  ].filter(Boolean).join(' · ');
 }
 
 async function loadNights() {
@@ -105,6 +122,7 @@ async function loadNights() {
 on('config', (c) => {
   const offered = !!c?.starfront;
   $('#btn-auto-nights').hidden = !offered;
+  $('#chip-roof').hidden = !offered;
   if (!offered) {
     $('#auto-nights-text').hidden = true;
     if (nightsTimer) clearInterval(nightsTimer);
