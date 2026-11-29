@@ -31,6 +31,9 @@ import { registerAcquisitionTools } from '../../mcp/tools/acquisition.js';
 import { seestarProbeDriver } from './probe.js';
 import { seestarCalibrationDriver } from './focus-offsets.js';
 import { registerFocusOffsetTools } from '../../mcp/tools/focus-offsets.js';
+import { registerFocusModelTools } from '../../mcp/tools/focus-model.js';
+import { observeSweep, setFocusModelDriver } from '../../astro/focus-model/index.js';
+import { seestarFocusModel } from './focus-model.js';
 import { pickDevice } from '../../astro/acquisition/devices.js';
 import { seestarFacts } from './acquisition.js';
 import type { McpSpec } from '../types.js';
@@ -61,11 +64,13 @@ export function seestarMcpSpec(scope: Seestar, duty?: DutyLoop, media?: SeestarM
     instructions: INSTRUCTIONS,
     register: (server) => {
       const tool = makeTool(server);
+      const focusModel = seestarFocusModel(scope, night);
+      setFocusModelDriver(focusModel);
       registerSeestarTools(tool, scope);
       // the app's shared tools, the same for every driver (find_target and plan_targets are the Seestar's own above)
       registerPlanningTools(tool, { site: () => scope.requireLocation(), teleFov: () => scope.state.fov ?? NOMINAL_FOV, skip: ['find_target', 'plan_targets'], restChanged: () => night?.plan.changed('the target memory changed') });
       if (media) {
-        registerSeestarMediaTools(tool, scope, media);
+        registerSeestarMediaTools(tool, scope, media, focusModel);
         // the Dwarf agent's other tools, under their names
         registerSeestarParityTools(tool, scope, media);
         registerMapObstructions(tool, {
@@ -113,7 +118,16 @@ export function seestarMcpSpec(scope: Seestar, duty?: DutyLoop, media?: SeestarM
       registerStellariumTools(tool);
       registerResearchTools(tool, { fov: () => scope.state.fov ?? NOMINAL_FOV, site: () => scope.requireLocation() });
       registerAcquisitionTools(tool, { site: () => scope.requireLocation(), facts: seestarFacts(scope), night, sessionSubs: media ? (folder) => media.storage.sessionSubs(folder) : undefined, darkFrames: media ? () => media.storage.darkFrames() : undefined, probe: seestarProbeDriver(scope, media, () => pickDevice({ driver: 'seestar', model: scope.state.device.model, focalLengthMm: scope.state.device.focalLengthMm, chip: scope.state.device.chipSize }).spec.gain.default) });
-      registerFocusOffsetTools(tool, { calibration: seestarCalibrationDriver(scope), night });
+      const calibration = seestarCalibrationDriver(scope);
+      const calSweep = calibration.sweep;
+      // the calibration's sweeps are as good as any for the focus model (each through its own filter)
+      calibration.sweep = async (o) => {
+        const r = await calSweep(o);
+        await observeSweep(focusModel, r, { source: 'calibration', filter: o.filter });
+        return r;
+      };
+      registerFocusOffsetTools(tool, { calibration, night });
+      registerFocusModelTools(tool, focusModel);
     },
   };
 }

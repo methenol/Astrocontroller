@@ -21,7 +21,7 @@ const FOCUS_SETTLE_MS = 700;
 /** ±10 at step 1: 21 full tele stills over Wi-Fi at ~22 s, and the verification frame */
 const SWEEP_MIN = 9;
 
-async function deviceOf(facts: ReturnType<typeof dwarfFacts>) {
+export async function deviceOf(facts: ReturnType<typeof dwarfFacts>) {
   const rig = resolveRig(await facts());
   return { rig, key: deviceKey(rig.spec.id, rig.serial), label: `${rig.spec.name}${rig.serial ? ` ${rig.serial}` : ''}` };
 }

@@ -23,14 +23,19 @@ import { registerSystemTools } from './tools/system.js';
 import { dwarfDarkFrames, dwarfFacts, dwarfSessionSubs } from '../drivers/dwarf/acquisition.js';
 import { dwarfCalibrationDriver } from '../drivers/dwarf/focus-offsets.js';
 import { registerFocusOffsetTools } from './tools/focus-offsets.js';
+import { registerFocusModelTools } from './tools/focus-model.js';
+import { dwarfFocusModel } from '../drivers/dwarf/focus-model.js';
+import { observeSweep, setFocusModelDriver } from '../astro/focus-model/index.js';
 
 export { toolEvents, type ToolContext } from './tools/common.js';
 
 export function registerTools(server: McpServer, ctx: ToolContext): void {
   const tool = makeTool(server);
+  const focusModel = dwarfFocusModel(ctx.dwarf, ctx.hub, ctx.night);
+  setFocusModelDriver(focusModel);
   registerSystemTools(tool, ctx);
   registerCameraTools(tool, ctx);
-  registerMotionTools(tool, ctx);
+  registerMotionTools(tool, ctx, focusModel);
   registerPlanningTools(tool, { site: () => ctx.dwarf.requireLocation(), teleFov: () => ctx.dwarf.state.fov.tele ?? null, dwarf: ctx.dwarf, hub: ctx.hub, restChanged: () => ctx.night?.plan.changed('the target memory changed') });
   registerHorizonTools(tool, ctx);
   registerAstroTools(tool, ctx);
@@ -57,5 +62,14 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
   registerStellariumTools(tool);
   registerResearchTools(tool, { fov: () => ctx.dwarf.state.fov.tele ?? DEFAULT_TELE_FOV, site: () => ctx.dwarf.requireLocation() });
   registerAcquisitionTools(tool, { site: () => ctx.dwarf.requireLocation(), facts: dwarfFacts(ctx.dwarf), night: ctx.night, sessionSubs: dwarfSessionSubs, darkFrames: dwarfDarkFrames, probe: dwarfProbeDriver(ctx.dwarf) });
-  registerFocusOffsetTools(tool, { calibration: dwarfCalibrationDriver(ctx.dwarf, ctx.hub), night: ctx.night });
+  const calibration = dwarfCalibrationDriver(ctx.dwarf, ctx.hub);
+  const calSweep = calibration.sweep;
+  // the calibration's sweeps are as good as any for the focus model (each through its own filter)
+  calibration.sweep = async (o) => {
+    const r = await calSweep(o);
+    await observeSweep(focusModel, r, { source: 'calibration', filter: o.filter });
+    return r;
+  };
+  registerFocusOffsetTools(tool, { calibration, night: ctx.night });
+  registerFocusModelTools(tool, focusModel);
 }

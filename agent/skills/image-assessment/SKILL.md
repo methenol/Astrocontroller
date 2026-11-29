@@ -17,7 +17,7 @@ Use both your eyes (`view_camera`, `view_image`) and the numbers (`analyze_image
 | `colorMeans` | channel balance | — | strong cast → white balance (daytime) |
 
 **Night focus has one number: `star_sharpness`.** It measures the median star half-flux radius (HFR — the radius holding half a star's flux) from up to 60 isolated stars, each against its own local sky, and reports it in px and arcsec, with `score` = 1000 ÷ HFR(arcsec): higher is sharper, ~250-450 is sharp on the tele, < 120 is soft. Because it is flux-weighted per star it does not move with exposure, gain, cloud thickness, sky glow or the camera's tone curve — two readings taken minutes apart are comparable, which `analyze_image`'s `sharpness` is not. It also returns the 1σ spread between the stars (`hfrUncertaintyPx`): never act on a difference smaller than that.
-Order: `autofocus mode=astro` finds focus (whole range) → `star_focus` tunes it (fine sweep, moves the focuser to the sharpest) → `star_sharpness` confirms and becomes the night's baseline. Read `cautions` before believing a reading: an elongated frame (roundness < 0.7) is mixing trailing into the number, and clipped cores bias HFR small.
+Order: `focus_model action=apply` puts the focus on the model's prediction and checks one still; when it says SWEEP, `autofocus mode=astro` finds focus (whole range, only when its `next` names it) → `star_focus` tunes it (fine sweep, moves the focuser to the sharpest) → `star_sharpness` confirms. Read `cautions` before believing a reading: an elongated frame (roundness < 0.7) is mixing trailing into the number, and clipped cores bias HFR small.
 
 Tips
 - Zoom with `crop` (fractions). Check corners (`x:0,y:0,width:0.25,height:0.25`) for tilt or coma, and the centre for focus.

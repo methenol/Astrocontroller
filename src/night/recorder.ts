@@ -456,6 +456,20 @@ export class JournalRecorder {
     if (this.prev?.stack.running && (!c.lastSampleAt || t - c.lastSampleAt >= SAMPLE_MS)) this.sampleNow(c, this.prev, t);
   }
 
+  /**
+   * A focus set without a sweep (the focus model's prediction, checked on one frame): marked as the
+   * fine focus it stands in for, with the position the session collects on.
+   */
+  noteFocus(text: string, position: number, t = this.now()): void {
+    const night = this.nightNow();
+    if (!night) return;
+    if (this.prev) this.ensure(night, this.prev, t);
+    const c = this.current;
+    if (!c || c.s.status !== 'active') return;
+    c.s.stats.focusPosition = position;
+    this.mark({ at: t, kind: 'finefocus-done', text, value: position });
+  }
+
   /** Mark the active session's target as obscured (from the plan's hold). */
   noteObscured(target: string, text: string, t = this.now()): void {
     const c = this.current;

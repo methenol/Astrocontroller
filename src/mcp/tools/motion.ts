@@ -1,4 +1,5 @@
 /** Mount motion and focus. */
+import { observeSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
 import { z } from 'zod';
 import { FOCUS_MAX } from '../../drivers/dwarf/device.js';
 import { Cmd } from '../../drivers/dwarf/protocol.js';
@@ -48,7 +49,7 @@ export function blockedAt(site: Site, target: string | undefined, reason: string
 
 const NUDGE_ANGLES: Record<string, number> = { up: 0, 'up-right': 45, right: 90, 'down-right': 135, down: 180, 'down-left': 225, left: 270, 'up-left': 315 };
 
-export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext): void {
+export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext, focusModel?: FocusModelDriver): void {
   tool(
     'motors_home',
     "Home (reset) both motor axes against their reference switches. Needed after power-on (error -14520 means \"no reference\"); move_motors also does it by itself when needed. Returns when the telescope reports both axes homed (usually under a minute; from a far starting position it continues past the firmware's own time limit, up to several minutes). The scope ends pointing down.",
@@ -115,7 +116,7 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext): 
 
   tool(
     'autofocus',
-    "Run the telescope's own autofocus. normal = contrast AF for daytime/Moon/planets at a point (x,y in 1920×1080 tele frame, default centre). astro = star-based AF for deep sky (needs stars in view, takes ~1-3 min). Returns when the telescope reports AF finished, with the focus position before → after. It is an ERROR when the AF ends without moving the focuser (the telescope gave up: focus unchanged and unverified) or never reports its end (it is then stopped). This is the FINDER: it searches the whole range and gets you close. At night, run it first, then tune what it found with star_focus (a fine search around the result) and check the number with star_sharpness.",
+    "Run the telescope's own autofocus. normal = contrast AF for daytime/Moon/planets at a point (x,y in 1920×1080 tele frame, default centre). astro = star-based AF for deep sky (needs stars in view, takes ~1-3 min). Returns when the telescope reports AF finished, with the focus position before → after. It is an ERROR when the AF ends without moving the focuser (the telescope gave up: focus unchanged and unverified) or never reports its end (it is then stopped). This is the FINDER: it searches the whole range and gets you close. At night it is the first step only when focus_model action=apply names it (no model yet, or the stars far off); then tune what it found with star_focus and check the number with star_sharpness.",
     { mode: z.enum(['normal', 'astro']), x: z.number().min(0).max(1920).optional(), y: z.number().min(0).max(1080).optional() },
     async ({ mode, x, y }) => text(await dwarf.autofocus(mode, x, y)),
   );
@@ -181,7 +182,7 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext): 
 
   tool(
     'star_focus',
-    'Fine-tune the tele focus on the stars. Sweeps the focuser up and down around its current position, takes a tele still at every position, scores its stars (the star_sharpness measurement) and leaves the focuser on the sharpest position, refined by fitting the curve through the samples around the best one. Run autofocus (mode=astro) FIRST to get close — autofocus is the whole-range finder, this is the narrow-range tuner; with no stars in view at all start from focus_position action=infinity instead. Use it after autofocus, after >5 °C of cooling, and whenever star_sharpness or analyze_subs says the HFR has grown. Camera exposure/gain are restored afterwards. Each frame is a full tele still downloaded over Wi-Fi: ~20-25 s a frame, so positions × repeats × ~22 s (default ±10 at step 1: 21 positions ≈ 8 min); a sweep is capped at 30 min and then drops the outermost positions — keep repeats at 1 unless the sky is unsteady. Refuses while live stacking, a GoTo or calibration runs.',
+    'Fine-tune the tele focus on the stars. Sweeps the focuser up and down around its current position, takes a tele still at every position, scores its stars (the star_sharpness measurement) and leaves the focuser on the sharpest position, refined by fitting the curve through the samples around the best one. Run autofocus (mode=astro) FIRST to get close — autofocus is the whole-range finder, this is the narrow-range tuner; with no stars in view at all start from focus_position action=infinity instead. Run it when focus_model action=apply answers SWEEP, as its next gives it (centre included); every sweep is judged and, when its curve is a real focus curve, recorded into the focus model (the focus model line of the answer says which). Camera exposure/gain are restored afterwards. Each frame is a full tele still downloaded over Wi-Fi: ~20-25 s a frame, so positions × repeats × ~22 s (default ±10 at step 1: 21 positions ≈ 8 min); a sweep is capped at 30 min and then drops the outermost positions — keep repeats at 1 unless the sky is unsteady. Refuses while live stacking, a GoTo or calibration runs.',
     {
       center: z.number().int().min(0).max(FOCUS_MAX).optional().describe("focus units to centre the search on; default the focuser's current position"),
       range: z.number().int().min(5).max(400).optional().describe('focus units to cover on each side of the centre (default 10)'),
@@ -194,6 +195,7 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext): 
     },
     async ({ center, range, step, exposure_s, gain, crop, repeats, apply }) => {
       const r = await starFocusSweep({ dwarf, hub }, { center, range, step, exposureS: exposure_s, gain, crop, repeats, apply });
+      const model = focusModel ? await observeSweep(focusModel, r) : null;
       const hfr = (s: { hfrArcsec?: number; hfrPx?: number }) => `${s.hfrArcsec ?? s.hfrPx}${s.hfrArcsec ? '″' : 'px'}`;
       const table = r.samples
         .map((s) =>
@@ -203,6 +205,7 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext): 
       const lines = [
         r.verdict,
         ...r.notes.map((x) => `note: ${x}`),
+        ...(model ? [model] : []),
         '',
         `settings: ${r.settings}`,
         r.final ? `final position ${r.finalPosition}: HFR ${hfr(r.final)}, score ${r.final.score}` : '',

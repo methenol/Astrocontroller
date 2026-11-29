@@ -20,6 +20,7 @@ import { median } from '../../util/stats.js';
 import { BURST_MAX } from './capture.js';
 import type { Seestar } from './device.js';
 import { measureSeestar, NOMINAL_FOV, seestarFocusSweep } from './focus.js';
+import { observeSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
 import type { SeestarMedia } from './web.js';
 
 const DEVICE_FILE_MAX_BYTES = 64 * 1024 * 1024;
@@ -47,7 +48,7 @@ export async function seestarImage(source: string, scope: Seestar, media: Seesta
   return { img: await decode(buf, local), encoded: /\.jpe?g$/i.test(local) ? buf : undefined };
 }
 
-export function registerSeestarMediaTools(tool: ToolFn, scope: Seestar, media: SeestarMedia): void {
+export function registerSeestarMediaTools(tool: ToolFn, scope: Seestar, media: SeestarMedia, focusModel?: FocusModelDriver): void {
   const arcsecPerPx = (img: FloatImage) => ((scope.state.fov ?? NOMINAL_FOV).h * 3600) / (img.frameWidth ?? img.width);
 
   // ---- the album ------------------------------------------------------------
@@ -217,12 +218,13 @@ export function registerSeestarMediaTools(tool: ToolFn, scope: Seestar, media: S
 
   tool(
     'star_focus',
-    "Tune focus on the stars: step the focuser around a position (default where it is), measure every step on a full-resolution tele frame, fit the curve, and stop on the sharpest. Blocks for a few minutes. Run the Seestar's autofocus first for the wide search; this is the fine one (±10 steps at step 1 by default). bestAtEdge = the peak is at the sweep's edge: run it again centred on the best position.",
+    "Tune focus on the stars: step the focuser around a position (default where it is), measure every step on a full-resolution tele frame, fit the curve, and stop on the sharpest. Blocks for a few minutes. Run it when focus_model action=apply answers SWEEP, as its next gives it (autofocus first only when that names it); ±10 steps at step 1 by default. bestAtEdge = the peak is at the sweep's edge: run it again centred on the best position. focusModel says whether the sweep's curve was a real focus curve and went into the focus model, or was set aside (a frame artefact, cloud) and why.",
     { center: z.number().int().min(0).optional(), range: z.number().int().min(5).max(300).optional().describe('focus steps either side (default 10)'), step: z.number().int().min(1).max(100).optional().describe('focus steps between samples (default 1)'), apply: z.boolean().optional() },
     async (o) => {
       const r = await seestarFocusSweep(scope, o);
       const { finalImage: _img, ...rest } = r;
-      return text(rest);
+      const model = focusModel ? await observeSweep(focusModel, r) : undefined;
+      return text({ ...rest, focusModel: model });
     },
   );
 

@@ -17,7 +17,7 @@ Goal: collect clean subs in the clear gaps without filling the stack with cloudy
 - `view_camera source=wide stretch=true` to see cloud structure and which way it's moving.
 
 ## Loop
-1. When clear: run the full target procedure (system prompt P2: GoTo, `tele_visibility`, autofocus, `star_sharpness`, `star_focus`, `star_sharpness`, `live_stacking action=start`). Autofocus and the fine tune are required on every target, gap or not; calibration needs stars, so the GoTo is only attempted in a gap.
+1. When clear: run the full target procedure (system prompt P2: GoTo, `tele_visibility`, `focus_model action=apply` — and the sweep it gives only when it says SWEEP —, `live_stacking action=start`). In a short gap the model's one-frame check is the focus: do not spend the gap sweeping. A sweep that comes back `NOT recorded` (cloud through it) with a confident model: `focus_model action=apply`, not another sweep. Calibration needs stars, so the GoTo is only attempted in a gap.
 2. This runs under the duty the owner started; on each sample: `stacking_status`. If `rejected` rises quickly or the stack stops growing, check the wide view.
 3. Cloud arriving: `live_stacking action=stop` (normal stop keeps the stack so far). Don't move the scope. The pointing stays valid if the mount isn't disturbed.
 4. Between gaps: on every sample sweep with `sky_check` toward the targets' part of the sky (several directions, not one patch), with a short `duty action=next_check in_s=60` so the next sweep comes soon. Start the moment stars show (~10+): the procedure in step 1, in the same turn. Cloudy subs get rejected anyway.

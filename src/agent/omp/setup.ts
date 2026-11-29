@@ -100,6 +100,50 @@ export function copyDirIfMissing(src: string, dest: string): void {
   }
 }
 
+/** Where the shipped text of every seeded skill file is kept, to tell the agent's own edits from an old shipped version. */
+export const shippedSkillsDir = () => path.join(config.paths.workspace, '.omp', 'skills-shipped');
+
+/**
+ * The shipped skills into the workspace: a file missing is copied; a file still as it was shipped
+ * (its text equals the shipped copy kept beside the workspace) follows the new shipped text; a file
+ * the agent or the owner edited is kept as it is. A file with no shipped copy yet is recorded as
+ * shipped when it equals the template, and otherwise left alone.
+ */
+export function syncShippedDir(src: string, dest: string, shipped: string): { updated: string[]; kept: string[] } {
+  const out = { updated: [] as string[], kept: [] as string[] };
+  if (!fs.existsSync(src)) return out;
+  const walk = (rel: string) => {
+    for (const e of fs.readdirSync(path.join(src, rel), { withFileTypes: true })) {
+      const r = path.join(rel, e.name);
+      if (e.isDirectory()) {
+        walk(r);
+        continue;
+      }
+      if (!e.isFile()) continue;
+      const s = path.join(src, r);
+      const d = path.join(dest, r);
+      const k = path.join(shipped, r);
+      const record = () => {
+        fs.mkdirSync(path.dirname(k), { recursive: true });
+        fs.copyFileSync(s, k);
+      };
+      if (!fs.existsSync(d)) {
+        fs.mkdirSync(path.dirname(d), { recursive: true });
+        fs.copyFileSync(s, d);
+        record();
+      } else if (sameText(d, s)) {
+        if (!sameText(k, s)) record();
+      } else if (sameText(d, k)) {
+        fs.copyFileSync(s, d);
+        record();
+        out.updated.push(r);
+      } else out.kept.push(r);
+    }
+  };
+  walk('');
+  return out;
+}
+
 const sameText = (a: string, b: string) => fs.existsSync(a) && fs.existsSync(b) && fs.readFileSync(a, 'utf8') === fs.readFileSync(b, 'utf8');
 
 /** The template folder of the driver's own prompt, notes, skills and reference. */
@@ -111,7 +155,7 @@ export function driverTemplate(): string {
 export function seedWorkspace(): void {
   const ws = config.paths.workspace;
   const tmpl = driverTemplate();
-  copyDirIfMissing(path.join(tmpl, 'skills'), skillsDir());
+  syncShippedDir(path.join(tmpl, 'skills'), skillsDir(), shippedSkillsDir());
 
   // Device reference (manual, specs): read-only and shipped with the image, so replaced every start.
   const refSrc = path.join(tmpl, 'reference');

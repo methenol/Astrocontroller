@@ -26,7 +26,7 @@ const FOCUS_SETTLE_MS = 800;
 /** ±10 at step 1, two full-resolution frames a position */
 const SWEEP_MIN = 4;
 
-async function deviceOf(facts: ReturnType<typeof seestarFacts>): Promise<{ key: string; label: string }> {
+export async function deviceOf(facts: ReturnType<typeof seestarFacts>): Promise<{ key: string; label: string }> {
   const rig = resolveRig(await facts());
   return { key: deviceKey(rig.spec.id, rig.serial), label: `${rig.spec.name}${rig.serial ? ` ${rig.serial}` : ''}` };
 }

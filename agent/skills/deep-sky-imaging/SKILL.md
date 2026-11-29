@@ -22,15 +22,14 @@ description: End-to-end deep-sky capture with live stacking — choosing setting
 - **Stuck calibration (firmware quirk):** a `calibrate` plate-solve attempt can hang forever (`calibration.state: running`, `busyWith: calibration`, "1 plate solve"). Everything astro then dies: one-click and plain GoTo time out without moving (GoTo state stays idle), `set_shooting_mode` is not acknowledged, `sky_check`/`raw_command` probes time out, the control link flaps lost/back in cycles. `stop_goto` and repeated `telescope_reconnect` do NOT clear it — and **`power action=reboot` may not either** (the command can be handled by the wedged service: "reboot sent" but nothing happens; only HTTP port 8082 keeps answering). **A physical power-cycle recovers it** (user long-presses the power button). Diagnose: `busyWith: calibration` + motors idle + every astro command unacknowledged.
 
 ## 3. Focus — on every target (P2 steps 3–7)
-Autofocus and the fine tune are required on every target.
+The focus is the focus model's (the focus-model skill); the sweep runs when it says so.
 1. (`tele_visibility` has left the focuser at infinity.)
-2. `autofocus mode=astro`.
-3. `star_sharpness` → score and position.
-4. Choose the sweep centre by what is logical: compare the autofocus result with the **last confirmed sharpest position tonight** (the previous target's final `star_sharpness` position, from the journal or the previous P2). Focus barely moves between targets on one night, and astro autofocus has a habit of landing grossly wrong (verified: it ended at 543 on a target whose measured peak was 570–575, score 21 vs 238; another night it gave up at 563 while the peak was 578). When the two agree (within ~15), centre on the autofocus result; when they disagree (e.g. collecting at 564, then autofocus on the next adjacent target says 510), centre on the one that makes more sense — normally the confirmed position, unless something changed that moves focus (a large temperature change, a filter change, the scope touched). A sweep started on a bad value burns minutes climbing toward the peak and can end with the peak at its edge.
-   `star_focus center=<that centre> range=10 step=1` — leaves the focuser on the sharpest measured position.
+2. `focus_model action=apply` — the predicted best focus for this filter and temperature, checked on one still. `FOCUSED`: on to the stack.
+3. `SWEEP`: exactly the calls in its `next` — `autofocus mode=astro` only when it names it, then `star_focus center=<its centre> range=10 step=1` (the centre is the prediction or where it checked; `<the autofocus result>` only with no model yet or the stars far off).
    `bestAtEdge` true (the peak is on the edge of the sweep): run it again centred on the sweep's best position, same range and step, until the peak lies inside the sweep.
-5. `star_sharpness` → confirm; if below the sweep's best score, run step 4 once more centred on the sweep's best position. The result is the absolute sharpest measured position.
-- **Astro autofocus is a finder, not an answer.** Its position is a candidate centre; the fine tune and `star_sharpness` decide.
+   The answer's `focus model:` line: `NOT recorded` (cloud through the sweep, a frame artefact) with a confident model → `focus_model action=apply`, not another sweep into the same sky.
+4. After a sweep, `star_sharpness` → confirm; if below the sweep's best score, sweep once more centred on the sweep's best position. The result is the absolute sharpest measured position.
+- **Astro autofocus is a finder, not an answer** (it ended at 543 on a target whose measured peak was 570–575): with a focus model it is not needed at all; without one it gives the first sweep its centre.
 - Judge focus with `star_sharpness` (HFR-based, independent of exposure and gain), never with `analyze_image`'s `sharpness`.
 - **Never override star_focus/star_sharpness's exposure default.** Through Duo-Band the default is 4 s (at 0.5 s too few stars show and every HFR reading is noise — a sweep at the wrong exposure "finds" absurd HFR everywhere; the same sweep at the default finds the real peak). Astro ~1 s, VIS 0.5 s.
 
@@ -41,7 +40,7 @@ Autofocus and the fine tune are required on every target.
 
 ## 5. Monitor: follow **session-qc**
 - After the first cohort (12 subs; 20 at 60 s) take the baseline with `analyze_subs`, then check it on every duty sample (`stacking_status`, `analyze_subs`) along with the other night work (sky checks for the next target, hourly forecast). Between samples end your turn; the duty loop wakes you.
-- Refocus on sustained HFR growth or ≥ 5 °C cooling. EQ-60 → EQ-30 on trailing. Pause for clouds without touching settings.
+- Refocus on a `refocus due` line (the focus model's predicted shift) or sustained HFR growth: `focus_model action=apply`. EQ-60 → EQ-30 on trailing. Pause for clouds without touching settings.
 - Stop if: the target goes behind the site's obstruction map (`obstructedNow`; without a map, below 25°), dawn within 20 min, battery < 10%, SD < 2 GB, or the stack stops growing.
 - With a multi-target plan, check the time against the plan at every check, and move on when a target's slot ends (or its altitude window closes), not only when something goes wrong.
 - Dew: a dew-point spread < 2 °C means dew on the lens is likely. Warn the user (a dew heater helps); falling star counts at constant cloud cover usually mean dew.

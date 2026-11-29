@@ -17,6 +17,7 @@
  */
 import { pickDevice } from '../astro/acquisition/devices.js';
 import { driverSteps } from './procedure.js';
+import { refocusDue } from '../astro/focus-model/index.js';
 import { existingProject, ensureProject, isMosaicOn, mosaicProgress, panelFilters, parentKey, type MosaicProject } from './mosaics.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -208,6 +209,11 @@ export class PlanService extends SafeEmitter {
   /** the forecast lookup of the last solve, for the duty samples' temperature checks */
   private lastConditions: ((t: Date) => HourConditions | undefined) | null = null;
   private readonly onSession = () => this.soon('a session ended');
+
+  /** The forecast air temperature at the site at a moment (°C), while the last solve's forecast covers it. */
+  temperatureAt(t = this.now()): number | undefined {
+    return this.lastConditions?.(new Date(t))?.temperatureC;
+  }
 
   constructor(private readonly d: PlanDeps) {
     super();
@@ -1155,7 +1161,11 @@ export class PlanService extends SafeEmitter {
       const t0 = tempAt(focus.at);
       const t1 = tempAt(at);
       const dT = t0 !== undefined && t1 !== undefined ? t1 - t0 : null;
-      if ((dT !== null && Math.abs(dT) >= REFOCUS_DELTA_C) || ageMin >= REFOCUS_MAX_MIN) {
+      // the focus model, when it can tell: the fitted slope times the temperature change since the focus
+      const model = refocusDue(focus.at, at);
+      if (model) {
+        if (model.due) out.push(`- refocus due: ${model.line}; ${driverSteps().refocus}`);
+      } else if ((dT !== null && Math.abs(dT) >= REFOCUS_DELTA_C) || ageMin >= REFOCUS_MAX_MIN) {
         const why = dT !== null && Math.abs(dT) >= REFOCUS_DELTA_C ? `the forecast temperature has ${dT < 0 ? 'fallen' : 'risen'} ${Math.abs(dT).toFixed(1)} °C since the focus at ${hm(focus.at)}` : `the last focus was ${dur(ageMin)} ago (${hm(focus.at)})`;
         out.push(`- refocus due: ${why}${focus.value !== undefined ? ` at position ${focus.value}` : ''}; check analyze_subs, and if the stars have grown: ${driverSteps().refocus}`);
       }
