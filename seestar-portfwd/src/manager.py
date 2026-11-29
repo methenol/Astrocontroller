@@ -48,7 +48,9 @@ MAX_SLOT = 33
 SLOT_STRIDE = 1000
 RESTART_S = 5.0
 #: a supervisor gets this long to release its telescope after SIGTERM (its own budget plus the release)
-STOP_WAIT_S = float(os.environ.get("SEESTAR_TUNNEL_STOP_GRACE_S", "75") or 75) + 60
+# the supervisor's own stop: the child's grace plus up to three account calls (stop_p2p and its checks)
+STOP_WAIT_S = (float(os.environ.get("SEESTAR_TUNNEL_STOP_GRACE_S", "75") or 75)
+               + 3 * float(os.environ.get("SEESTAR_API_TIMEOUT_S", "40") or 40) + 10)
 SLOT_PATH = re.compile(r"^/tunnels/(\d{1,2})$")
 
 

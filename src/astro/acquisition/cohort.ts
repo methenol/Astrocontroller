@@ -131,6 +131,8 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
   // the reference: the owner's frames, else the scope's matching dark, else the sub's own offset card
   let refFrames: RawFrame[] = o.reference ?? [];
   let refFrom = o.reference?.length ? (o.referenceFrom ?? 'the reference files given') : '';
+  /** the offset at this sub's length from the scope's darks of other lengths (no dark of its own length) */
+  let pedestal: { levelAdu: number; how: string } | null = null;
   if (!refFrames.length && src.darkFrames) {
     const listed = await src.darkFrames().catch((err) => {
       notes.push(`the scope's dark frames could not be listed: ${errMsg(err)}`);
@@ -164,6 +166,10 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
       otherSize.push(...wrong.map((d) => path.basename(d.path)));
       candidates = candidates.filter((d) => !wrong.includes(d));
     }
+    if (!refFrames.length) pedestal = await pedestalFromDarks(listed.filter((d) => !otherSize.includes(path.basename(d.path))), light, subS, channel, fetchRef).catch((err) => {
+      notes.push(`the scope's darks of other lengths could not be read: ${errMsg(err)}`);
+      return null;
+    });
   }
   for (const r of refFrames) if (r.width !== light.width || r.height !== light.height) throw new Error(`${r.name} is ${r.width}×${r.height}, the sub ${light.width}×${light.height}: not a reference for it`);
   const ref = refFrames.length ? referenceNoise(refFrames, channel) : null;
@@ -180,6 +186,12 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
   if (ref) {
     levelAdu = ref.levelAdu;
     levelSource = `${ref.frames.length > 1 ? 'the reference frames' : 'the reference frame'} (${refFrom})${ref.exposureS !== undefined && ref.exposureS > 0 && Math.abs(ref.exposureS - subS) > 0.01 * subS ? `, a ${ref.exposureS}s dark: its dark current differs from the sub's` : ''}`;
+  } else if (pedestal) {
+    // the sensor's real offset at this gain and size, measured: the spec's black level was ~240 ADU
+    // above the S50 Pro's and ~1000 above the S30 Pro's, so every 20 s point (the scope keeps darks
+    // of its stack lengths only) read the sky low or "not above the offset" (2026-11-29)
+    levelAdu = pedestal.levelAdu;
+    levelSource = pedestal.how;
   } else if (light.biasAdu !== undefined) {
     levelAdu = light.biasAdu + darkAduPerS * subS;
     levelSource = `the sub's BIAS card (${light.biasAdu}) plus ${r2(darkAduPerS * subS)} ADU of dark current from the spec`;
@@ -296,4 +308,48 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
     notes,
     sample,
   };
+}
+
+/**
+ * The offset at a sub's length from the darks of other lengths (same gain, same size): two lengths
+ * give the level's line through time (offset + dark current), one gives its level carried along
+ * the slope the sub's BIAS card implies (else the spec's dark current). Null when there are none.
+ */
+async function pedestalFromDarks(
+  listed: DarkFrameRef[],
+  light: RawFrame,
+  subS: number,
+  channel: Channel,
+  fetchRef: (d: DarkFrameRef) => Promise<RawFrame>,
+): Promise<{ levelAdu: number; how: string } | null> {
+  const gainOk = (d: DarkFrameRef) => light.gain === undefined || d.gain === undefined || d.gain === light.gain;
+  const darks = listed.filter((d) => d.kind === 'dark' && gainOk(d) && d.exposureS !== undefined && d.exposureS > 0);
+  if (!darks.length) return null;
+  // the nearest lengths, one dark each (the master nearest in temperature)
+  const byTemp = (a: DarkFrameRef, b: DarkFrameRef) => Math.abs((a.tempC ?? 0) - (light.tempC ?? a.tempC ?? 0)) - Math.abs((b.tempC ?? 0) - (light.tempC ?? b.tempC ?? 0));
+  const lengths = [...new Set(darks.map((d) => d.exposureS!))].sort((a, b) => Math.abs(a - subS) - Math.abs(b - subS));
+  const points: Array<{ t: number; level: number; name: string }> = [];
+  for (const t of lengths) {
+    if (points.length >= 2) break;
+    const d = darks.filter((x) => x.exposureS === t).sort(byTemp)[0]!;
+    const fr = await fetchRef(d);
+    if (fr.width !== light.width || fr.height !== light.height) continue;
+    points.push({ t, level: referenceNoise([fr], channel).levelAdu, name: path.basename(d.path) });
+  }
+  if (!points.length) return null;
+  const names = points.map((p) => `${p.name} (${p.t}s: ${Math.round(p.level)} ADU)`).join(', ');
+  if (points.length === 2) {
+    const [a, b] = points as [(typeof points)[0], (typeof points)[0]];
+    // dark current never runs backwards: a noisy pair is read as a flat offset
+    const slope = Math.max(0, (b.level - a.level) / (b.t - a.t));
+    const levelAdu = a.level + slope * (subS - a.t);
+    return { levelAdu, how: `the scope's darks of other lengths, ${names}: ${Math.round(levelAdu)} ADU at ${subS}s along their line` };
+  }
+  const p = points[0]!;
+  const slope = light.biasAdu !== undefined ? Math.max(0, (p.level - light.biasAdu) / p.t) : null;
+  if (slope !== null) {
+    const levelAdu = light.biasAdu! + slope * subS;
+    return { levelAdu, how: `the scope's dark ${names} and the sub's BIAS card (${light.biasAdu}): ${Math.round(levelAdu)} ADU at ${subS}s` };
+  }
+  return { levelAdu: p.level, how: `the scope's dark ${names}, its level taken as this ${subS}s sub's (its dark current differs by the length)` };
 }

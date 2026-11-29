@@ -14,11 +14,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { config } from '../../config.js';
 import { errMsg, logger } from '../../log.js';
 import { deviceLibrary } from '../../library/device-library.js';
 import type { ProbeDriver, ProbeShot } from '../../astro/acquisition/probe.js';
 import { bayerFits } from './capture.js';
-import { framePixels, IMG_TYPE } from './frames.js';
+import { framePixels, IMG_TYPE, LIVE_IMAGE_ID } from './frames.js';
 import type { Seestar } from './device.js';
 import type { SeestarMedia } from './web.js';
 import { seestarWheel, setSeestarFilter, slotOf } from './filters.js';
@@ -30,9 +31,111 @@ const STACK_SLACK_MS = 120_000;
 const POLL_MS = 2_000;
 const FILE_MAX_BYTES = 64 * 1024 * 1024;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/**
+ * A live view that exposes for less than this share of the asked sub (measured by its frames'
+ * running counter) is not shooting the point: it is shot as a short stack instead.
+ */
+const MIN_EXPOSED_SHARE = 0.6;
+/** the live dark's exposure: the offset is what it measures (the dark current over a sub is a few ADU) */
+const LIVE_DARK_MS = 1000;
+/** a live dark is shot again after this long */
+const LIVE_DARK_KEEP_MS = 12 * 3600_000;
+
+/** the median of every 97th pixel of a 16-bit little-endian frame */
+function sampleMedian(px: Buffer): number {
+  const xs: number[] = [];
+  for (let i = 0; i + 1 < px.length; i += 2 * 97) xs.push(px.readUInt16LE(i));
+  xs.sort((a, b) => a - b);
+  return xs[xs.length >> 1] ?? 0;
+}
+
+/** what one full-resolution RAW frame may take to come in, beyond its exposure */
+const RAW_TRANSFER_MS = 180_000;
+
+/** a - b for the frames' 16-bit image counters, across the wrap */
+function idDiff(a: number, b: number): number {
+  let d = (a - b) % 0x10000;
+  if (d > 0x8000) d -= 0x10000;
+  if (d < -0x8000) d += 0x10000;
+  return d;
+}
 
 export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefined, stackGain: () => number): ProbeDriver {
   const wheel = () => seestarWheel(scope);
+  /** the live dark per gain: a file kept under the data folder, and when it was shot */
+  const liveDarks = new Map<number, { file: string; at: number }>();
+
+  /**
+   * One raw frame through the wheel's dark slot, off the live view at bin 1: the reference for the
+   * live view's subs. Those are not in the scale of the subs and darks the scope saves: on an S30 Pro
+   * the live RAW is the sensor's 12-bit output ×16 on its own black (~800 ADU), the saved ones sit on
+   * the firmware's 1116 (2026-11-29: every probe sub read ~120 ADU "below" a matching master dark).
+   * Two frames are taken and the lower kept: the first can be an exposure begun before the wheel
+   * turned. Kept for LIVE_DARK_KEEP_MS; null when the wheel has no dark slot.
+   */
+  async function liveDark(gain: number, o: ProbeShot, notes: string[]): Promise<string | null> {
+    const kept = liveDarks.get(gain) ?? readKept(gain);
+    if (kept && Date.now() - kept.at < LIVE_DARK_KEEP_MS && fs.existsSync(kept.file)) return kept.file;
+    const w = await wheel();
+    const slot = slotOf(w.slots, 'dark');
+    if (slot < 0) {
+      notes.push(`the wheel has no dark slot (${w.slots.join(', ') || 'none reported'}): the live subs are referenced to the scope's saved darks`);
+      return null;
+    }
+    o.progress('a live dark through the wheel\'s dark slot (the reference for the live subs)');
+    await setSeestarFilter(scope, w.slots[slot], { keepFocus: false });
+    await scope.setGain(gain);
+    await scope.setExposure({ continuousMs: LIVE_DARK_MS }, 'tele');
+    let best: { frame: Awaited<ReturnType<Seestar['grabRaw']>>; level: number } | null = null;
+    await scope.withFullRes('tele', 'a live dark (quality probe)', async () => {
+      const changedAt = Date.now();
+      for (let n = 0; n < 2; ) {
+        if (o.signal.aborted) throw new Error('cancelled');
+        const f = await scope.grabRaw('tele');
+        if (f.header.imgType !== IMG_TYPE.preview || f.at < changedAt) continue;
+        n++;
+        const px = framePixels(f.payload, f.header.width * f.header.height * 2, `raw frame of ${f.payload.length} B`);
+        const level = sampleMedian(px);
+        if (!best || level < best.level) best = { frame: f, level };
+      }
+    });
+    const b = best as { frame: Awaited<ReturnType<Seestar['grabRaw']>>; level: number } | null;
+    if (!b) return null;
+    const { width, height } = b.frame.header;
+    const px = framePixels(b.frame.payload, width * height * 2, `raw frame of ${b.frame.payload.length} B`);
+    const dir = path.join(config.paths.data, 'live-darks');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${scope.state.device.serial ?? 'seestar'}_tele_g${gain}_${width}x${height}.fit`);
+    fs.writeFileSync(
+      file,
+      bayerFits(px, width, height, {
+        CREATOR: `ZWO ${scope.state.device.model ?? 'Seestar'} via Astrocontroller (live dark)`,
+        IMAGETYP: 'Bias',
+        'DATE-OBS': new Date(b.frame.at).toISOString().replace('Z', ''),
+        EXPTIME: LIVE_DARK_MS / 1000,
+        GAIN: gain,
+        FILTER: 'dark',
+        BAYERPAT: 'GRBG',
+      }),
+    );
+    liveDarks.set(gain, { file, at: Date.now() });
+    log.info(`live dark at gain ${gain}: level ${Math.round(b.level)} ADU (${path.basename(file)})`);
+    notes.push(`referenced to a live dark (wheel on dark, ${LIVE_DARK_MS / 1000}s, level ${Math.round(b.level)} ADU)`);
+    return file;
+  }
+
+  /** a live dark kept from an earlier run of the app (the newest of this scope and gain) */
+  function readKept(gain: number): { file: string; at: number } | null {
+    try {
+      const dir = path.join(config.paths.data, 'live-darks');
+      const name = fs.readdirSync(dir).find((n) => n.startsWith(`${scope.state.device.serial ?? 'seestar'}_tele_g${gain}_`));
+      if (!name) return null;
+      const file = path.join(dir, name);
+      return { file, at: fs.statSync(file).mtimeMs };
+    } catch {
+      return null;
+    }
+  }
 
   return {
     busy() {
@@ -48,17 +151,21 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
       const before = { wheel: await wheel().catch(() => null), gain: scope.state.view.gain, liveMs: await scope.liveExposureMs('tele').catch(() => null) };
       const gain = stackGain();
       try {
+        await scope.ensureLiveView();
+        // the reference first: the wheel goes to the dark slot and back (the focus stays: neither
+        // move is between two filters)
+        const dark = before.wheel?.slots.length ? await liveDark(gain, o, notes) : null;
+        const now = dark ? await wheel().catch(() => before.wheel) : before.wheel;
         // the filter
-        if (before.wheel?.slots.length) {
-          const i = slotOf(before.wheel.slots, o.filter);
-          if (i < 0) throw new Error(`no filter ${o.filter} in the wheel (${before.wheel.slots.join(', ')})`);
+        if (now?.slots.length) {
+          const i = slotOf(now.slots, o.filter);
+          if (i < 0) throw new Error(`no filter ${o.filter} in the wheel (${now.slots.join(', ')})`);
           // settled, and the focus carried over by the measured filter offset (filters.ts)
-          if (before.wheel.position !== i) {
-            const c = await setSeestarFilter(scope, before.wheel.slots[i]);
+          if (now.position !== i) {
+            const c = await setSeestarFilter(scope, now.slots[i]);
             if (c.focus) notes.push(c.focus);
           }
         }
-        await scope.ensureLiveView();
         await scope.setGain(gain);
         await scope.setExposure({ continuousMs: o.subS * 1000 }, 'tele');
         const held = await scope.liveExposureMs('tele').catch(() => null);
@@ -67,6 +174,8 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
           return await stacked(o, notes);
         }
         const files: string[] = [];
+        /** the live view exposes for much less than the point's sub (its counter runs too fast) */
+        const short: { exposedS: number | null } = { exposedS: null };
         // at bin 1, the bin a stack runs at: a probe at another bin measures subs the scope never
         // collects and has no dark master of its size (2026-11-14 C 34: "MasterDark … is 1080×1920,
         // the sub 2160×3840" while stacks ran at bin 2; 2026-11-17 the reverse)
@@ -74,11 +183,28 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
           // a frame that began exposing before the change (its arrival less than one sub after it) is
           // the old settings' — skipped by its time, so no whole sub is thrown away
           const changedAt = Date.now();
-          const until = Date.now() + (o.count + 1) * (o.subS * 1000 + 60_000);
+          // a bin-1 RAW frame is 16.6 MB: ~140 s over a slow ZWO tunnel (0.12 MB/s, 2026-11-29)
+          const until = Date.now() + (o.count + 1) * (o.subS * 1000 + RAW_TRANSFER_MS);
+          let prev: { id: number; at: number } | null = null;
           while (files.length < o.count && Date.now() < until) {
             if (o.signal.aborted) throw new Error('cancelled');
-            const f = await scope.grabRaw('tele', o.subS * 1000 + 60_000);
+            // the exposure under way at the switch to RAW, then a whole one, before its first byte (a
+            // picture already coming in is waited for past this, see the image link)
+            const f = await scope.grabRaw('tele', 2 * o.subS * 1000 + 60_000);
             if (f.header.imgType !== IMG_TYPE.preview || f.at < changedAt + o.subS * 1000 - 1500) continue;
+            // the counter goes up once per exposure: frames that many exposures apart, that long apart,
+            // say how long the view really exposes (the FITS below is stamped with the asked length)
+            if (prev && f.header.imageId !== LIVE_IMAGE_ID && prev.id !== LIVE_IMAGE_ID) {
+              const n = idDiff(f.header.imageId, prev.id);
+              if (n > 0) {
+                const exposedS = (f.at - prev.at) / 1000 / n;
+                if (exposedS < MIN_EXPOSED_SHARE * o.subS) {
+                  short.exposedS = exposedS;
+                  return;
+                }
+              }
+            }
+            if (f.header.imageId !== LIVE_IMAGE_ID) prev = { id: f.header.imageId, at: f.at };
             const { width, height } = f.header;
             const px = framePixels(f.payload, width * height * 2, `raw frame of ${f.payload.length} B`);
             const st = scope.state;
@@ -104,7 +230,19 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
             o.progress(`${o.filter} ${o.subS}s: sub ${files.length}/${o.count}`);
           }
         });
-        return { files, how: `${files.length} raw sub(s) off the live view at ${o.subS}s, gain ${gain}`, notes };
+        const shortBy = short.exposedS;
+        if (shortBy !== null) {
+          for (const f of files) fs.rmSync(f, { force: true });
+          notes.push(`the live view exposes ~${shortBy.toFixed(1)}s a frame, not ${o.subS}s (its frame counter): shot as a short stack, deleted from the scope after`);
+          log.warn(`quality probe: the tele's live view exposes ~${shortBy.toFixed(1)}s a frame though ${o.subS}s was set; shooting the point as a short stack`);
+          return await stacked(o, notes);
+        }
+        return {
+          files,
+          how: `${files.length} raw sub(s) off the live view at ${o.subS}s, gain ${gain}`,
+          notes,
+          ...(dark ? { reference: { files: [dark], from: `a live dark through the wheel's dark slot (${path.basename(dark)})` } } : {}),
+        };
       } finally {
         await scope.setExposure({ continuousMs: before.liveMs ?? 1000 }, 'tele').catch((e) => log.warn(`live exposure not put back: ${errMsg(e)}`));
         if (before.gain !== undefined) await scope.setGain(before.gain).catch((e) => log.warn(`gain not put back: ${errMsg(e)}`));

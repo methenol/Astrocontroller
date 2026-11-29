@@ -53,6 +53,23 @@ describe('Seestar device', () => {
     await until(() => scope.state.connected && scope.state.device.model !== undefined);
   };
 
+  test('the live frame rate is never above one frame per live exposure, whatever the last fps event said', async () => {
+    await connected();
+    scope.state.view.stage = 'ContinuousExposure';
+    scope.state.view.fps = 1;
+    assert.equal(scope.images.tele.frameRate(), 1);
+    // a quality probe sets a 20 s live exposure: no fps event follows, the old 1 a second stays
+    await scope.setExposure({ continuousMs: 20_000 }, 'tele');
+    await until(() => scope.images.tele.frameRate() < 1);
+    assert.ok(Math.abs(scope.images.tele.frameRate() - 1 / 20) < 1e-9, String(scope.images.tele.frameRate()));
+    // the wide keeps its own
+    scope.state.secondView.stage = 'ContinuousExposure';
+    scope.state.secondView.fps = 1;
+    assert.equal(scope.images.wide.frameRate(), 1);
+    await scope.setExposure({ continuousMs: 1000 }, 'tele');
+    await until(() => scope.images.tele.frameRate() === 1);
+  });
+
   test('reads the device on connect (full state, unredacted), with pointing and FOV; both picture sockets open', async () => {
     await connected();
     await until(() => scope.state.mount.altDeg !== undefined);

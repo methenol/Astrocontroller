@@ -12,11 +12,11 @@
     "pixelUm": 2.9,
     "bitDepth": 16,
     "dataMaxAdu": 65535,
-    "blackLevelAdu": 2100,
+    "blackLevelAdu": 1116,
     "qe": 0.9,
     "fullWellE": 40000,
     "gainUnit": "0.1dB",
-    "ePerAdu": [{ "gain": 200, "value": 0.03 }],
+    "ePerAdu": [{ "gain": 200, "value": 0.047 }],
     "readNoiseE": [{ "gain": 0, "value": 3.6 }, { "gain": 199, "value": 2.5 }, { "gain": 200, "value": 0.8 }, { "gain": 600, "value": 0.7 }],
     "darkCurrentEPerS": 0.05,
     "bayer": "GRBG"
@@ -37,9 +37,11 @@
     { "name": "LP", "aliases": ["LP Dual-Band", "dual-band", "duo-band", "light pollution", "lp_filter"], "band": "duo_wide", "skyFraction": 0.17, "passband": "OIII 30 nm + Hα 20 nm" }
   ],
   "sources": [
+    "raw subs of this unit (SN e0eabca6): FITS 16-bit, BIAS card 1116 at gain 200; dark master 20 s / gain 200 / bin 1 / 23.6 °C median 1107 ADU, a 60 s IRCUT sub of SNR G180.0-01.7 1476 (2026-11-29). The 2100 here before was assumed from the S50; it is ~1000 ADU above this sensor's offset",
     "optics and sensor: retailer listings and astrobackyard.com review (30 mm, 160 mm, f/5.3, IMX585 3840×2160, 4.6° diagonal)",
     "IMX585: ZWO ASI585 manual (full well 47 ke⁻, HCG at gain 252, revised to 200 in 2025), read noise ~0.7–0.8 e⁻ in HCG",
-    "stack gain 200 and the conversion gain: assumed from the S50 Pro (same firmware family)",
+    "conversion gain 0.047 e⁻/ADU at gain 200: pair differences of 10 consecutive 60 s IRCUT subs of this unit (SNR G180.0-01.7, 2026-11-29), green channels: 86–94 ADU temporal noise at ~360 ADU above the 20 s dark, with the IMX585's 0.8 e⁻ read noise (0.042 at least, with none). The S50 Pro's 0.03 assumed here before predicted 110 ADU. Red and blue are scaled by the firmware (their noise does not follow their level): measure on green",
+    "stack gain 200: assumed from the S50 Pro (same firmware family)",
     "exposure choices: Seestar app 3.4.1 (as for every Seestar)",
     "official ZWO product page (zwoastro.com, 2026-11-13): IMX585 tele 160 mm f/5.3, 4.6° diagonal; IMX586 wide 6 mm f/1.75, 63°; filters UV/IR cut, LP OIII 30 nm / Hα 20 nm, dark; 6000 mAh; EQ mode needs the TH10 mount (S30 Pro FAQ)"
   ],

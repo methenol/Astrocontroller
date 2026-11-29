@@ -66,7 +66,7 @@ services:
     # inside Connect_Ex to come back out and tear its session down, plus the release retries. Kill it
     # before that and the session stays allocated on the backend, holding the scope against every
     # later Connect_Ex (-42) until it times out - so this is sized above the supervisor's own budget.
-    stop_grace_period: 180s
+    stop_grace_period: 300s
     # The supervisor keeps its session record here: the conId to give back and the controller's wish
     # that this connection be restored. On a container-local path it dies with the container, so an
     # image rebuild or a recreate would silently leave the scope released until somebody presses
@@ -108,6 +108,9 @@ services:
       # not work from behind a symmetric NAT (Connect_Ex -42/-60 for an hour, 2026-10-30).
       TUTK_TCP_RELAY_ONLY: ${SEESTAR_TUTK_TCP_RELAY_ONLY:-0}
       TUTK_TUNNEL_BUFSIZE: ${SEESTAR_TUTK_TUNNEL_BUFSIZE:-512000}
+      # the SDK's session-alive timeout (s): the app's 30 s was outlasted by RDT's 8 s retransmit
+      # backoff under a focus sweep's full-resolution frames, and the tunnel tore down mid-sweep
+      TUTK_ALIVE_TIMEOUT_S: ${SEESTAR_TUTK_ALIVE_TIMEOUT_S:-600}
       # 3 = control, pictures/video, and the file server each on their own P2P session: on a shared
       # one, downloads queued behind the live stream (2026-11-12). 4 = a second route to the file
       # server (local port 81 + offset), which the library downloads over in parallel: one session

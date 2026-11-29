@@ -52,7 +52,7 @@ export interface ProbeDriver {
   /** why the scope cannot shoot test cohorts now (not connected, parked, a stack running), else null */
   busy(): string | null;
   /** shoot `count` raw subs of one point into `dir`; the camera's settings are put back afterwards */
-  shoot(o: ProbeShot): Promise<{ files: string[]; how: string; notes: string[] }>;
+  shoot(o: ProbeShot): Promise<{ files: string[]; how: string; notes: string[]; reference?: { files: string[]; from: string } }>;
 }
 
 let depth = 0;
@@ -234,7 +234,9 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
     return { ...fr, exposureS: fr.exposureS ?? p.subS, gain: fr.gain ?? p.gain, filter: fr.filter ?? p.filter };
   });
   try {
-    const c = await analyzeCohort({ ...r.cohort, refCache }, frames, bytes, { swamp: r.swamp, stars: true, durationS: p.subS });
+    // a driver's own reference (a dark shot the way its subs were) stands before the scope's darks
+    const reference = shot.reference?.files.length ? shot.reference.files.map((f) => readRaw(fs.readFileSync(f), path.basename(f))) : undefined;
+    const c = await analyzeCohort({ ...r.cohort, refCache }, frames, bytes, { swamp: r.swamp, stars: true, durationS: p.subS, reference, referenceFrom: shot.reference?.from });
     recordSubLength(c.sample);
     const eSky = Math.max(1e-9, c.res.background.ePerS - c.sensor.darkCurrentEPerS);
     let modelMoonless: number | null = null;
@@ -265,10 +267,30 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
     };
     recordQuality(s);
     if (s.valid) groundTruth(r, c, s, eSky);
+    else keepRejected(devKey, shot.files, s, c.levelSource, c.res.background.levelAdu, c.levelAdu);
     say(`${s.filter} ${s.subS}s: sky ${s.skyMag ?? '?'} mag/arcsec², swamp ${s.swamp}, background ${s.backgroundPct}%, ${s.stars} stars${s.fwhmArcsec ? ` FWHM ${s.fwhmArcsec.toFixed(1)}″` : ''}${s.roundness ? ` round ${s.roundness.toFixed(2)}` : ''}${s.valid ? '' : ` — gap: ${s.invalidWhy}`}`);
     return s;
   } catch (e) {
     return gap(`the analysis failed: ${errMsg(e)}`);
+  }
+}
+
+/**
+ * The subs of the last cohort that saw no sky, kept with what the analysis read (the job's folder is
+ * removed after it): a "background not above the offset" on an S30 Pro with 2000+ stars in the
+ * frame and the Moon down could not be told from the numbers alone (2026-11-29).
+ */
+function keepRejected(devKey: string, files: string[], s: QualitySample, levelSource: string, backgroundAdu: number, referenceAdu: number): void {
+  try {
+    const dir = path.join(config.paths.data, 'probe-rejected', devKey.replace(/[^\w.-]+/g, '_'));
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of files) fs.copyFileSync(f, path.join(dir, path.basename(f)));
+    const why = { at: new Date(s.at).toISOString(), target: s.targetName, filter: s.filter, gain: s.gain, subS: s.subS, invalidWhy: s.invalidWhy, backgroundAdu, referenceAdu, referenceFrom: levelSource, notes: s.notes, cond: s.cond };
+    fs.writeFileSync(path.join(dir, 'why.json'), JSON.stringify(why, null, 1));
+    log.info(`${s.filter} ${s.subS}s saw no sky (background ${Math.round(backgroundAdu)} ADU, reference ${Math.round(referenceAdu)} ADU from ${levelSource}): its subs are kept in ${dir}`);
+  } catch (e) {
+    log.debug(`the rejected cohort was not kept: ${errMsg(e)}`);
   }
 }
 

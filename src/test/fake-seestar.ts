@@ -42,6 +42,8 @@ export class FakeSeestar {
   session = { selected: 'View', running: false, target: undefined as string | undefined, stage: 'ContinuousExposure' };
   /** how long a view start/stop takes the scope */
   viewDelayMs = 0;
+  /** a slow link (the ZWO tunnel): begin_streaming sends the tele's frame once, this many bytes every `everyMs` */
+  slowPicture: { bytes: number; everyMs: number } | null = null;
   private challenge = '';
   private readonly server = net.createServer((s) => this.serve(s));
   private readonly imageServer = net.createServer((s) => this.serveImages(s, 'tele'));
@@ -227,7 +229,20 @@ export class FakeSeestar {
         s.write(`${JSON.stringify({ id: m.id, method: m.method, code: 0, result: 0 })}\r\n`);
         // begin_streaming pushes the exposures as they complete, until stop_streaming: here the one
         // frame the test set, every 100 ms
-        if (m.method === 'begin_streaming' && !this.streaming.has(s)) {
+        if (m.method === 'begin_streaming' && !this.streaming.has(s) && this.slowPicture && camera === 'tele' && this.frames.preview) {
+          const f = this.frames.preview;
+          const { bytes, everyMs } = this.slowPicture;
+          let at = 0;
+          const t = setInterval(() => {
+            if (s.destroyed || at >= f.length) {
+              clearInterval(t);
+              return;
+            }
+            s.write(f.subarray(at, at + bytes));
+            at += bytes;
+          }, everyMs);
+          this.streaming.set(s, t);
+        } else if (m.method === 'begin_streaming' && !this.streaming.has(s)) {
           this.streaming.set(
             s,
             setInterval(() => {

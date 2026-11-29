@@ -416,6 +416,73 @@ describe('Seestar picture socket', () => {
     }
   });
 
+  test('over the tunnel (burst) at a long live exposure the next frame is fresh: the mark follows the rate, not 1 a second', async () => {
+    const fake = new FakeSeestar();
+    await fake.listen();
+    const s = new SeestarImageLink('127.0.0.1', fake.imagePort, 'tele', undefined, undefined, undefined, true);
+    // a quality probe's 20 s live exposure: the counter goes up once per 20 s
+    s.frameRate = () => 1 / 20;
+    try {
+      s.open();
+      s.startStream();
+      await until(() => s.connected);
+      fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(2_000, 0x20), 40, 25, 100);
+      assert.equal((await s.grab('preview', 3000)).header.imageId, 100);
+      await wait(3000);
+      // at 1 a second the mark would be ~103 and this frame (the next exposure) refused for good
+      fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(2_000, 0x20), 40, 25, 101);
+      assert.equal((await s.grab('preview', 3000)).header.imageId, 101, 'the next exposure answers');
+    } finally {
+      s.close();
+      await fake.close();
+    }
+  });
+
+  test('the kick waits out a long exposure: a 60 s sub is not restarted before it can be done', async () => {
+    const fake = new FakeSeestar();
+    await fake.listen();
+    // kicks after 1 s of nothing, a live exposure of 3 s
+    const s = new SeestarImageLink('127.0.0.1', fake.imagePort, 'tele', undefined, 1000, 60_000, true);
+    s.frameRate = () => 1 / 3;
+    try {
+      s.open();
+      s.startStream();
+      await until(() => s.connected);
+      const pending = s.grab('preview', 10_000).catch(() => null);
+      await wait(2500);
+      const begins = () => fake.calls.filter((c) => c.method === 'image:begin_streaming').length;
+      assert.equal(begins(), 1, 'no kick while the first exposure can still be running');
+      await wait(2000);
+      assert.equal(begins(), 2, 'one exposure plus the kick later it asks again');
+      fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(2_000, 0x20), 40, 25, 7);
+      assert.equal((await pending)?.header.imageId, 7);
+    } finally {
+      s.close();
+      await fake.close();
+    }
+  });
+
+  test('a grab waits past its time for a picture still coming in (a 16.6 MB RAW frame over a slow tunnel)', async () => {
+    const fake = new FakeSeestar();
+    await fake.listen();
+    const s = new SeestarImageLink('127.0.0.1', fake.imagePort, 'tele', undefined, undefined, undefined, true);
+    try {
+      s.open();
+      s.startStream();
+      await until(() => s.connected);
+      fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(200_000, 0x20), 40, 25, 100);
+      // ~4 s to come in, against a 1.5 s grab
+      fake.slowPicture = { bytes: 10_000, everyMs: 200 };
+      const t0 = Date.now();
+      const f = await s.grab('preview', 1500);
+      assert.equal(f.header.imageId, 100);
+      assert.ok(Date.now() - t0 > 2500, `it waited for the picture (${Date.now() - t0} ms)`);
+    } finally {
+      s.close();
+      await fake.close();
+    }
+  });
+
   test('a live frame landing leaves a waiting stacked grab alone; a drop fails it and redials', async () => {
     const fake = new FakeSeestar();
     await fake.listen();

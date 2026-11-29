@@ -92,9 +92,11 @@ STABLE_S = 300.0
 #: pace is only for liveness, waiting 10 s to notice "tunnel ready" would be silly
 READY_POLL_S = 0.25
 
-# stop_p2p has to get its answer inside Docker's stop_grace_period (20 s in Astrocontroller's
-# compose); the API's own 45 s would let SIGKILL win the race and leave the scope OCCUPIED.
-cloud.TIMEOUT = float(os.environ.get("SEESTAR_API_TIMEOUT_S", "12"))
+# stop_p2p has to get its answer inside Docker's stop_grace_period (300 s for seestar-portfwd in
+# Astrocontroller's compose, covering stop_grace_s + 3 API calls); the API's own 45 s would let
+# SIGKILL win the race and leave the scope OCCUPIED. 12 s timed out the reconnect's session request
+# while the path was still congested from the burst that killed the last session (2026-11-29).
+cloud.TIMEOUT = float(os.environ.get("SEESTAR_API_TIMEOUT_S", "40"))
 
 
 class ConfigError(Exception):
@@ -146,17 +148,17 @@ class Config:
         #: SDK's own check, every second in the tunnel binary, still passes and the other session
         #: keeps carrying pictures); coming out of such a stall a fresh connection took 14 s to be
         #: answered (2026-11-11), so a short window reads a slow answer as a dead session
-        self.probe_timeout_s = env_num("SEESTAR_TUNNEL_PROBE_TIMEOUT_S", 20, 1)
+        self.probe_timeout_s = env_num("SEESTAR_TUNNEL_PROBE_TIMEOUT_S", 90, 1)
         #: while the control port does not answer, look again this often so a recovery is seen
         self.silent_probe_s = max(self.watchdog_s, env_num("SEESTAR_TUNNEL_SILENT_PROBE_S", 30, 1))
         #: reconnect only after the control port has gone this long without one answer (and at
         #: least liveness_fails probes in a row missed). A session the SDK has really lost is ended
-        #: by the tunnel binary itself (exit 3) within its 30 s alive timeout; this is the backstop
+        #: by the tunnel binary itself (exit 3) within its alive timeout (TUTK_ALIVE_TIMEOUT_S, 600 s); this is the backstop
         #: for one that stays nominally alive but carries nothing. It is sized against what a
         #: reconnect costs: a fresh session is refused (Connect_Ex -42) for 3 to 7 minutes and more
         #: (2026-11-11), while the stalls seen recovered by themselves within about 2 minutes, so
         #: cutting one short turned a 2-minute hiccup into a 5-minute-plus outage
-        self.silent_s = env_num("SEESTAR_TUNNEL_SILENT_S", 300, 0)
+        self.silent_s = env_num("SEESTAR_TUNNEL_SILENT_S", 900, 0)
         #: while connected, re-read the scope's status (ONLINE/SHOOTING/OCCUPIED) from the account this
         #: often so /status does not keep the value seen at connect time; 0 = only at connect/release
         self.status_refresh_s = env_num("SEESTAR_TUNNEL_STATUS_REFRESH_S", 120, 0)

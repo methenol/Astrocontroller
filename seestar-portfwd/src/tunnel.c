@@ -109,7 +109,7 @@ static int control_selftest(unsigned short port) {
 // sessions mirror the app's control/bulk split. Add a line to forward more.
 struct portmap {
     unsigned short port;
-    int channel;       // 0 = control, 1 = bulk (pictures, video), 2 = files (falls back to bulk), 3 = a second file route
+    int channel;       // 0 = control, 1 = bulk (pictures, video, files), 2 = the wide's pictures (falls back to bulk), 3 = a second file route
     int mapped;        // what PortMapping returned (>= 0 is success); StopPortMapping takes the session
     unsigned short local;  // local port (before TUTK_PORT_OFFSET) when not the device port; 0 = the same
     int only;          // 1 = map only when its own session is open (no fallback onto another)
@@ -117,10 +117,12 @@ struct portmap {
 static struct portmap PORTS[] = {
     { 4700,  0, -1 },   // JSON-RPC control
     { 4350,  0, -1 },   // firmware control
-    { 80,    2, -1 },   // nginx file/image server
-    { 4801,  2, -1 },   // file-management API
+    { 80,    1, -1 },   // nginx file/image server
+    { 4801,  1, -1 },   // file-management API
     { 4800,  1, -1 },   // image stream
-    { 4804,  1, -1 },   // wide-lens image stream
+    // the wide's live JPEGs are 3840x2160, ~3.9 MB each at 1 fps (S30 Pro, 2026-11-29): a session of
+    // their own (TUTK_SESSIONS=3), so they neither share the tele's window nor wait behind it
+    { 4804,  2, -1 },   // wide-lens image stream
     { 4554,  1, -1 },   // telephoto RTSP video
     { 4555,  1, -1 },   // wide-lens RTSP video
     { 4361,  1, -1 },   // firmware upload
@@ -467,7 +469,22 @@ int main(void) {
     // Init order mirrors the app's TutkConnectionEngine (license -> keepalive
     // -> tunnel agent); doing it differently makes the tunnel layer fail.
     if (set_license(lic) != 0) { fprintf(stderr, "[!] license rejected\n"); return 1; }
-    alive(30);
+    // The session-alive timeout is how long the SDK lets a session go without hearing from the
+    // scope before it calls it dead (IOTC_Session_Check_Ex fails, the tunnel exits). The app's 30 s
+    // was too short here: under a burst of full-resolution frames (a focus sweep) RDT loses packets
+    // on every session and backs off to its 8 s RTO, a session's keepalives go unanswered past 30 s
+    // and the tunnel tore down mid-sweep ("session 2 lost", S30 Pro, 2026-11-29). TUTK_ALIVE_TIMEOUT_S.
+    int alive_s = env_int("TUTK_ALIVE_TIMEOUT_S", 600, 5, 3600);
+    int alive_rc = alive((unsigned)alive_s);
+    printf("[*] session alive timeout %d s: %d\n", alive_s, alive_rc);
+    // should the SDK refuse a long one, step down rather than run on its default
+    static const int alive_steps[] = { 300, 120, 60 };
+    for (int k = 0; alive_rc < 0 && k < 3; k++) {
+        if (alive_steps[k] >= alive_s) continue;
+        alive_s = alive_steps[k];
+        alive_rc = alive((unsigned)alive_s);
+        printf("[*] session alive timeout %d s: %d (the longer one was refused)\n", alive_s, alive_rc);
+    }
     // A Connect_Ex that is going to work answers in 6-30 s; one the rendezvous cannot complete
     // (-42 IOTC_ER_FAIL_SETUP_RELAY, -60 IOTC_ER_MASTER_NOT_RESPONSE) otherwise blocks for
     // 60-80 s before the retry that usually succeeds. The app leaves the SDK default; 0 keeps it.

@@ -69,6 +69,8 @@ const LIVE_EXPOSURE_OPTIONS = [500, 1000, 2000];
 const NIGHT_CONTINUOUS_MS = 1000;
 const NIGHT_GAIN = 100;
 const RAW_STILL_TIMEOUT_MS = 90_000;
+/** over the ZWO tunnel: a bin-1 RAW frame is 16.6 MB, ~140 s at the 0.12 MB/s an S30 Pro's tunnel carried (2026-11-29) */
+const TUNNEL_RAW_STILL_TIMEOUT_MS = 300_000;
 const GRAB_TIMEOUT_MS = 45_000;
 /** over the ZWO tunnel: a frame can take minutes when the link stalls */
 const TUNNEL_GRAB_TIMEOUT_MS = 240_000;
@@ -181,6 +183,8 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   /** stopWork() came while the operation was still being prepared: it must not start */
   private pendingCancel = false;
   private fullRes = 0;
+  /** each camera's live exposure (exp_ms.continuous, ms) as last set or read back; null = not known */
+  private liveExpMs: Record<Camera, number | null> = { tele: null, wide: null };
   /** a stack is asked for or runs: the camera stays at bin 1 (see the header) */
   private stackBin = false;
   /** startStack / a stacking GoTo in progress: a Stack end event then is the old stack's, not a reason to drop bin 1 */
@@ -246,7 +250,18 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
       this.images[cam].expecting = () => this.exposing === cam && this.viewOf(cam).stage === 'ContinuousExposure';
       // over the tunnel a watched stream is paced by the frames' image counter against this rate; only
       // in ContinuousExposure (a stack's subs come every exposure of the stack, not at this rate)
-      this.images[cam].frameRate = () => (this.viewOf(cam).stage === 'ContinuousExposure' ? (this.viewOf(cam).fps ?? 1) : 0);
+      // The rate is never above one frame per live exposure: the event's fps is only updated when the
+      // firmware sends one, and after a switch to 20 s subs it still said ~1 a second, so the
+      // freshness mark of a burst ran ~20 frames ahead of the counter and every frame of a quality
+      // probe was taken for a stale one ("no frame from the tele camera in 80 s", S30 Pro, 2026-11-29)
+      this.images[cam].frameRate = () => {
+        if (this.viewOf(cam).stage !== 'ContinuousExposure') return 0;
+        const fps = this.viewOf(cam).fps ?? 1;
+        const exp = this.liveExpMs[cam];
+        return exp && exp > 0 ? Math.min(fps, 1000 / exp) : fps;
+      };
+      // full-resolution frames for a measurement: one fresh frame at a time, even to a viewer
+      this.images[cam].burstOnly = () => this.fullRes > 0;
     }
     this.tunnel?.on('status', this.onTunnel);
     try {
@@ -629,7 +644,26 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   }
 
   call(method: string, params?: unknown, opts?: RequestOptions): Promise<RpcResponse> {
-    return this.link.request(method, params, opts);
+    const p = this.link.request(method, params, opts);
+    if (method === 'set_setting' || method === 'get_setting' || method === 'get_device_state') {
+      void p.then((r) => this.noteLiveExposure(method, params, r)).catch(() => undefined);
+    }
+    return p;
+  }
+
+  /** Keep the live exposure each camera runs at (it bounds the live frame rate, see frameRate). */
+  private noteLiveExposure(method: string, params: unknown, r: RpcResponse | undefined): void {
+    if (method === 'set_setting') {
+      const o = params as { wide_cam?: unknown; exp_ms?: { continuous?: unknown } } | undefined;
+      const v = o?.exp_ms?.continuous;
+      if (typeof v === 'number' && v > 0 && !(r as { error?: unknown } | undefined)?.error) this.liveExpMs[o?.wide_cam === true ? 'wide' : 'tele'] = v;
+      return;
+    }
+    // get_setting (and get_device_state's setting) answer for the camera the view exposes with
+    const res = (r as { result?: unknown } | undefined)?.result as { exp_ms?: { continuous?: unknown }; setting?: { exp_ms?: { continuous?: unknown } } } | undefined;
+    const v = method === 'get_setting' ? res?.exp_ms?.continuous : res?.setting?.exp_ms?.continuous;
+    const cam = this.exposing;
+    if (typeof v === 'number' && v > 0 && cam) this.liveExpMs[cam] = v;
   }
 
   /** Any method, for the raw_rpc tool: errors come back as the reply, not as a throw. */
@@ -812,10 +846,16 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   async withFullRes<T>(camera: Camera, what: string, run: () => Promise<T>): Promise<T> {
     this.fullRes++;
     try {
-      if (this.fullRes === 1) await this.applyBin(`${what} (${camera})`);
+      if (this.fullRes === 1) {
+        await this.applyBin(`${what} (${camera})`);
+        // over the tunnel: the measurement's frames come one at a time from a fresh begin
+        this.images[camera].freshStart();
+      }
       return await run();
     } finally {
       if (--this.fullRes === 0) {
+        // a viewer's stream ran one frame at a time during the measurement: let it run on again
+        this.syncStreams();
         setTimeout(() => void this.applyBin(`after ${what}`).catch(() => undefined), 100);
       }
     }
@@ -1503,7 +1543,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   }
 
   /** One raw (Bayer) frame: the transfer mode goes to Raw for it and back to JPEG after. */
-  grabRaw(camera: Camera, timeoutMs = RAW_STILL_TIMEOUT_MS): Promise<Frame> {
+  grabRaw(camera: Camera, timeoutMs = this.st.connection === 'zwo' ? TUNNEL_RAW_STILL_TIMEOUT_MS : RAW_STILL_TIMEOUT_MS): Promise<Frame> {
     const run = async (): Promise<Frame> => {
       if (!this.liveStage(camera)) throw new Error(`a raw ${camera} frame needs the ${camera} camera exposing (${this.liveNote(camera) ?? 'it is changing stage'})`);
       await this.setTransferMode(camera, 'Raw');

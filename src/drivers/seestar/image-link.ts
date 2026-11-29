@@ -31,11 +31,16 @@ const KICK_MS = 8_000;
 /**
  * Over the ZWO tunnel the wide camera's first picture byte came 29 s after begin_streaming
  * (2026-11-12), so the 8 s kicks (stop + begin) and the 24 s redial restarted it every time and no
- * frame ever arrived: the obstruction survey could not get one. There the first kick waits this long.
+ * frame ever arrived: the obstruction survey could not get one. There the first kick waits this long
+ * (plus one live exposure, see armKick).
  */
-export const TUNNEL_KICK_MS = 45_000;
-/** over the tunnel a frame can be held up past 45 s; a redial throws it away and costs ~30 s to restart */
-export const TUNNEL_STREAM_SILENCE_MS = 150_000;
+export const TUNNEL_KICK_MS = 300_000;
+/**
+ * over the tunnel a frame can be held up for minutes (a 16.6 MB RAW frame at 0.12 MB/s is ~140 s,
+ * 2026-11-29); a redial throws it away and costs ~30 s to restart. 45 s kicks restarted a quality
+ * probe's 60 s subs before one could come in.
+ */
+export const TUNNEL_STREAM_SILENCE_MS = 300_000;
 const KICKS = 2;
 /**
  * While the stream is paused, a preview grab resumes it for the frame it needs; it stops again this
@@ -78,6 +83,15 @@ const STREAM_SILENCE_MS = 45_000;
 const FIRST_ID = 1;
 
 export type GrabKind = 'stacked' | 'current' | 'preview';
+
+/**
+ * A grab whose time is up while a picture is still coming in (its bytes arrived this recently) waits
+ * on for it: over the ZWO tunnel a bin-1 RAW frame is 16.6 MB and the S30 Pro's tunnel carried
+ * 0.12 MB/s (2026-11-29), ~140 s a frame, so every quality probe's 80 s grab ran out mid-picture.
+ */
+export const GRAB_BYTES_GRACE_MS = 10_000;
+/** but never longer than this past its own time */
+const GRAB_MAX_OVERRUN_MS = 300_000;
 
 interface Waiter {
   id: number | null;
@@ -147,6 +161,11 @@ export class SeestarImageLink extends SafeEmitter {
   /** burst mode: the image counter of the first fresh frame of this stream, and when it came */
   private refId: number | null = null;
   private refAt = 0;
+  /**
+   * Burst mode: frames are wanted at full resolution (a measurement, a focus sweep): even a watched
+   * stream then runs one fresh frame at a time, so no frame from before a focuser move is measured.
+   */
+  burstOnly: () => boolean = () => false;
   /** the camera's live frame rate (its ContinuousExposure fps), 0 outside the live view; set by the device */
   frameRate: () => number = () => 1;
   /** the newest image counter seen on a live frame, and when it came */
@@ -154,6 +173,8 @@ export class SeestarImageLink extends SafeEmitter {
   private lastIdAt = 0;
   /** burst mode: frames short of this counter were sent before this stream's begin (null: all fresh) */
   private freshFromId: number | null = null;
+  /** burst mode: when this stream's begin_streaming went out */
+  private beganAt = 0;
   private redial: NodeJS.Timeout | null = null;
   private redialMs = FIRST_REDIAL_MS;
   private _note: string | null = null;
@@ -231,6 +252,16 @@ export class SeestarImageLink extends SafeEmitter {
     return this.paused;
   }
 
+  /**
+   * Burst mode: frames from now on must be exposed after this call (a measurement starts, burstOnly
+   * just turned on): a running stream is stopped and begun again, which sets the freshness mark.
+   */
+  freshStart(): void {
+    if (!this.burst || !this.isConnected) return;
+    if (this.isStreaming) this.halt();
+    this.apply();
+  }
+
   /** Pause (or resume) the live stream; grabs keep working. */
   setPaused(on: boolean): void {
     if (on === this.paused) return;
@@ -253,20 +284,15 @@ export class SeestarImageLink extends SafeEmitter {
   }
 
   /**
-   * The stream runs on by itself: a viewer watches it. Never in burst mode (the ZWO tunnel): the
-   * camera pushes a frame per exposure whether or not the last one got through, and the tunnel
-   * carries 0.7-0.95 MB/s (2026-11-28, under qemu and under Android's own ARM translation alike)
-   * while a bin-2 frame is ~0.8 MB a second and a bin-1 one 2.5-3 MB: frames queued up at the scope,
-   * the picture ran 10-30 s behind a pan and the control replies waited behind it (4-21 s). In burst
-   * mode a viewer gets the next frame as soon as the last one is in: never more than one behind.
+   * Burst mode (the ZWO tunnel): one fresh frame, then stop, when only a grab waits (no viewer) or
+   * full resolution is wanted (burstOnly). The camera pushes a frame per exposure whether or not the
+   * last one got through, and the tunnel carries 0.7-0.95 MB/s (2026-11-28) while a bin-2 frame is
+   * ~0.8 MB a second and a bin-1 one 2.5-3 MB: a free-running stream queued frames at the scope, the
+   * picture ran 10-30 s behind a pan and the control replies waited behind it (4-21 s). A viewer's
+   * stream otherwise runs on, paced so it is never more than one frame behind (paceBurst).
    */
-  private get continuous(): boolean {
-    return this.watched && !this.paused && !this.burst;
-  }
-
-  /** Burst mode, and only a grab waits (no viewer): one fresh frame, then stop. */
   private get bursting(): boolean {
-    return this.burst && !this.continuous && !(this.watched && !this.paused);
+    return this.burst && (this.burstOnly() || !(this.watched && !this.paused));
   }
 
   private get previewWanted(): boolean {
@@ -345,6 +371,7 @@ export class SeestarImageLink extends SafeEmitter {
       this.trailing = false;
       this.refId = null;
       const now = Date.now();
+      this.beganAt = now;
       // the counter now: the last frame's plus the exposures since (none counted outside the live view)
       this.freshFromId = this.lastId !== null && now - this.lastIdAt < FRESH_HORIZON_MS ? this.lastId + ((now - this.lastIdAt) / 1000) * Math.max(0, this.frameRate()) : null;
     }
@@ -356,6 +383,10 @@ export class SeestarImageLink extends SafeEmitter {
   private armKick(): void {
     if (this.kick) clearTimeout(this.kick);
     this.gotBytes = false;
+    // the first frame after a begin is the exposure under way: a kick before it can be done restarts
+    // it (a quality probe's 60 s sub was kicked at 45 and 90 s and never came, S30 Pro, 2026-11-29)
+    const rate = this.frameRate();
+    const exposureMs = rate > 0 ? 1000 / rate : 0;
     this.kick = setTimeout(() => {
       this.kick = null;
       if (!this.isStreaming || this.flowing || !this.isConnected) return;
@@ -364,14 +395,14 @@ export class SeestarImageLink extends SafeEmitter {
         return;
       }
       if (this.kicks >= KICKS) {
-        this.drop(`no live frames ${Math.round((this.kickMs * (KICKS + 1)) / 1000)} s after begin_streaming`, true);
+        this.drop(`no live frames ${Math.round(((this.kickMs + exposureMs) * (KICKS + 1)) / 1000)} s after begin_streaming`, true);
         return;
       }
       this.kicks++;
-      log.info(`${this.camera}: no live frame ${Math.round(this.kickMs / 1000)} s after begin_streaming, asking again (${this.kicks}/${KICKS})`);
+      log.info(`${this.camera}: no live frame ${Math.round((this.kickMs + exposureMs) / 1000)} s after begin_streaming, asking again (${this.kicks}/${KICKS})`);
       this.write('stop_streaming');
       this.begin();
-    }, this.kickMs);
+    }, this.kickMs + exposureMs);
   }
 
   private disarmKick(): void {
@@ -392,16 +423,18 @@ export class SeestarImageLink extends SafeEmitter {
     if (!this.isConnected) return Promise.reject(new Error(`the ${this.camera} camera's picture socket is not connected`));
     return new Promise<Frame>((resolve, reject) => {
       const id = kind === 'preview' ? null : this.nextId++;
-      const w: Waiter = {
-        id,
-        kind,
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          this.forget(w);
-          reject(new Error(`no ${kind === 'stacked' ? 'stacked image' : 'frame'} from the ${this.camera} camera in ${Math.round(timeoutMs / 1000)} s`));
-        }, timeoutMs),
+      const due = Date.now() + timeoutMs;
+      const expire = () => {
+        // a picture part-way in may be this grab's answer: wait for it while its bytes keep coming
+        if (this.reader.receiving && Date.now() - this.lastBytesAt < GRAB_BYTES_GRACE_MS && Date.now() - due < GRAB_MAX_OVERRUN_MS) {
+          w.timer = setTimeout(expire, GRAB_BYTES_GRACE_MS);
+          return;
+        }
+        this.forget(w);
+        const late = Date.now() - due > 1000 ? ` (and ${Math.round((Date.now() - due) / 1000)} s more for a picture that stopped coming)` : '';
+        reject(new Error(`no ${kind === 'stacked' ? 'stacked image' : 'frame'} from the ${this.camera} camera in ${Math.round(timeoutMs / 1000)} s${late}`));
       };
+      const w: Waiter = { id, kind, resolve, reject, timer: setTimeout(expire, timeoutMs) };
       this.waiters.push(w);
       if (id === null) this.apply();
       if (id !== null) this.write(kind === 'stacked' ? 'get_stacked_img' : 'get_current_img', id);
@@ -562,7 +595,10 @@ export class SeestarImageLink extends SafeEmitter {
   /** Burst mode: was this frame exposed after this stream's begin (see FRESH_MARGIN_FRAMES)? */
   private isFresh(f: Frame): boolean {
     if (this.freshFromId === null || f.header.imageId === LIVE_IMAGE_ID) return true;
-    if (idDiff(f.header.imageId, this.freshFromId) < -FRESH_MARGIN_FRAMES) return false;
+    // what was in flight at the begin came within 4-10 s (2026-11-28); a frame this long after it was
+    // sent after it, whatever the estimate said (an estimate from a stale rate ran ~20 frames ahead
+    // and rejected every frame of a 20 s live exposure, 2026-11-29)
+    if (idDiff(f.header.imageId, this.freshFromId) < -FRESH_MARGIN_FRAMES && f.at - this.beganAt < FRESH_HORIZON_MS) return false;
     // everything after the first fresh frame of a stream is newer still
     this.freshFromId = null;
     return true;
@@ -594,11 +630,14 @@ export class SeestarImageLink extends SafeEmitter {
 
   private armSilence(): void {
     this.disarmSilence();
+    // a stream of long exposures is silent for one exposure between its frames
+    const rate = this.frameRate();
+    const ms = this.streamSilenceMs + (rate > 0 ? 1000 / rate : 0);
     this.silence = setTimeout(() => {
       this.silence = null;
       if (!this.expecting()) this.armSilence();
-      else this.drop(`no live frames for ${this.streamSilenceMs / 1000} s`, true);
-    }, this.streamSilenceMs);
+      else this.drop(`no live frames for ${Math.round(ms / 1000)} s`, true);
+    }, ms);
   }
 
   private disarmSilence(): void {

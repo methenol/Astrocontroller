@@ -8,6 +8,7 @@ import { loadDevices, pickDevice, resolveRig, userDevicesDir, deviceById } from 
 import { skyBrightness, zenithFromMeasured, airmass } from '../astro/acquisition/skyglow.js';
 import { cadence, clipLevel, frameStats, measureLights, measureSensor, readRaw, greenPhase, stampOfName } from '../astro/acquisition/measure.js';
 import { forget, latestSubLength, recordSensor, recordSubLength, resetStoreCache, sensorProfile } from '../astro/acquisition/store.js';
+import { analyzeCohort } from '../astro/acquisition/cohort.js';
 import { analyzeSubLength, bayerOffset, calibrationNameInfo, efficiencyOf, erfc, exGaussianMoments, fitExGaussian, minSubFor, nelderMead, normalCdf, referenceNoise, swampAt } from '../astro/acquisition/sublength.js';
 
 const SITE = { lat: 31.5, lon: -99.4, elev: 450 };
@@ -421,5 +422,41 @@ describe('sub length (Deep Sky Detail method)', () => {
     const plain = advise({ ...base, fixed: { filter: 'IRCUT' } });
     assert.ok(scaled.why.some((w) => w.includes('scaled ×3')));
     assert.ok(scaled.integration.hoursTo.good > plain.integration.hoursTo.good, 'more sky noise, longer to a clean picture');
+  });
+});
+
+describe('the reference level of a cohort', () => {
+  test('no dark of the sub\'s length: the offset comes from the darks of other lengths, not the spec\'s black level', async () => {
+    // an S50 Pro holds 30 and 60 s masters at gain 200, never 20 s ones; its spec black (2272) is
+    // ~200 ADU above this pedestal, so every 20 s probe read the sky low (2026-11-29)
+    const W = 64, H = 64;
+    const PED = 2065;
+    const dark = (t: number, seed: number) => {
+      const g = gauss(seed);
+      return fits(W, H, () => PED + 0.25 * t + 4 * g(), { EXPTIME: t, GAIN: 200, BAYERPAT: 'GRBG' });
+    };
+    const g = gauss(7);
+    const light = readRaw(fits(W, H, () => PED + 0.25 * 20 + 240 + Math.sqrt(240 / 0.02 + 50 ** 2) * g(), { EXPTIME: 20, GAIN: 200, FILTER: 'IRCUT', BAYERPAT: 'GRBG' }), 'probe_IRCUT_20s_01.fit');
+    const files: Record<string, Buffer> = { '/SEESTAR/darklibrary/30/MasterDark_5_30.0s_10C.fit': dark(30, 1), '/SEESTAR/darklibrary/60/MasterDark_5_60.0s_10C.fit': dark(60, 2) };
+    const rig = resolveRig({ driver: 'seestar', model: 'S50 Pro', eqMode: true, gain: 200 });
+    const c = await analyzeCohort(
+      {
+        site: SITE,
+        rig,
+        devKey: 'test-s50',
+        darkFrames: async () => [
+          { path: '/SEESTAR/darklibrary/30/MasterDark_5_30.0s_10C.fit', kind: 'dark', exposureS: 30, stackCount: 5, tempC: 10 },
+          { path: '/SEESTAR/darklibrary/60/MasterDark_5_60.0s_10C.fit', kind: 'dark', exposureS: 60, stackCount: 5, tempC: 10 },
+        ],
+        fetchDevice: async (p) => files[p]!,
+      },
+      [light],
+      [undefined],
+      { swamp: 10 },
+    );
+    assert.ok(Math.abs(c.levelAdu - (PED + 5)) < 3, `level ${c.levelAdu} (${c.levelSource})`);
+    assert.match(c.levelSource, /darks of other lengths/);
+    // against the spec's 2272 (+ its dark current) this sub sat below the offset; now it shows its sky
+    assert.ok(c.res.background.aboveReferenceAdu > 150, `above ${c.res.background.aboveReferenceAdu}`);
   });
 });
