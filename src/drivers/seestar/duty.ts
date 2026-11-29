@@ -68,7 +68,7 @@ export function superviseStack(scope: Seestar, event: EventSink, o: { autoStopAf
     if (!alarm || alarm.verdict !== verdict) {
       alarm = { verdict, since: t };
       const what = verdict === 'stalled' ? `no frame for ${Math.round((t - seen.frameAt) / 60_000)} min` : `no frame stacked for ${Math.round((t - seen.stackedAt) / 60_000)} min while ${dropped} were dropped`;
-      event(`live stacking is ${verdict.toUpperCase()}${st.view.target ? ` on ${st.view.target}` : ''}: ${what}${autoStopAfterMs ? `; it is stopped automatically in ${Math.round(autoStopAfterMs / 60_000)} min unless it recovers` : ''}. Check focus, clouds and tracking (analyze_subs, view_camera).`, true);
+      event(`live stacking is ${verdict.toUpperCase()}${st.view.target ? ` on ${st.view.target}` : ''}: ${what}${autoStopAfterMs ? `; it is stopped automatically in ${Math.round(autoStopAfterMs / 60_000)} min unless it recovers` : ''}. First check seestar_status: if the scope is busy with the dark library (its DarkLibrary operation running), it is making its own darks, which holds up the subs for a few minutes. That is expected, so leave the stack running and let it finish. Otherwise check focus, clouds and tracking (analyze_subs, view_camera).`, true);
       return;
     }
     if (autoStopAfterMs && !alarm.stopping && t - alarm.since >= autoStopAfterMs) {
