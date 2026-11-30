@@ -7,7 +7,8 @@ import { advise, rotationRate, subCycle, BG_MAX_FRAC, type SkySlice, type Target
 import { loadDevices, pickDevice, resolveRig, userDevicesDir, deviceById } from '../astro/acquisition/devices.js';
 import { skyBrightness, zenithFromMeasured, airmass } from '../astro/acquisition/skyglow.js';
 import { cadence, clipLevel, frameStats, measureLights, measureSensor, readRaw, greenPhase, stampOfName } from '../astro/acquisition/measure.js';
-import { forget, latestSubLength, recordSensor, recordSubLength, resetStoreCache, sensorProfile } from '../astro/acquisition/store.js';
+import { forget, latestSubLength, recordSensor, recordSky, recordSubLength, resetStoreCache, sensorProfile, siteSky, storeView } from '../astro/acquisition/store.js';
+import { measuredCall } from '../mcp/tools/acquisition.js';
 import { analyzeCohort } from '../astro/acquisition/cohort.js';
 import { analyzeSubLength, bayerOffset, calibrationNameInfo, efficiencyOf, erfc, exGaussianMoments, fitExGaussian, minSubFor, nelderMead, normalCdf, referenceNoise, swampAt } from '../astro/acquisition/sublength.js';
 
@@ -459,4 +460,79 @@ describe('the reference level of a cohort', () => {
     // against the spec's 2272 (+ its dark current) this sub sat below the offset; now it shows its sky
     assert.ok(c.res.background.aboveReferenceAdu > 150, `above ${c.res.background.aboveReferenceAdu}`);
   });
+});
+
+describe('the sky over a dark-subtracted level (S30 Pro, 2026-11-29)', () => {
+  const W = 64, H = 64;
+  const rig = () => resolveRig({ driver: 'seestar', model: 'S30 Pro', eqMode: true, gain: 200 });
+  const faintLight = (seed: number) => {
+    // LP through a dark sky: ~0.7 ADU/s above the 30 s dark, under the spec's 0.05 e⁻/s of dark current
+    const g = gauss(seed);
+    return readRaw(fits(W, H, () => 1107 + 21 + 25 * g(), { EXPTIME: 30, GAIN: 200, FILTER: 'LP', BAYERPAT: 'GRBG' }), 'probe_LP_30s_01.fit');
+  };
+  const cohort = (refPath: string, ref: Buffer, kind: 'dark' | 'bias', exposureS: number) =>
+    analyzeCohort(
+      { site: SITE, rig: rig(), devKey: 'test-s30', darkFrames: async () => [{ path: refPath, kind, exposureS, stackCount: 1, gain: 200 }], fetchDevice: async () => ref },
+      [faintLight(3)],
+      [undefined],
+      { swamp: 10 },
+    );
+
+  test('a dark of the sub\'s length already holds the dark current: none is taken off the sky again', async () => {
+    const g = gauss(11);
+    const dark = fits(W, H, () => 1107 + 18 * g(), { EXPTIME: 30, GAIN: 200, BAYERPAT: 'GRBG' });
+    const c = await cohort('/SEESTAR/darklibrary/30/Dark_1_30.0s.fit', dark, 'dark', 30);
+    assert.ok(c.res.background.ePerS > 0, `fixture: sky ${c.res.background.ePerS} e⁻/s above the dark`);
+    assert.ok(Math.abs(c.skyEPerS - c.res.background.ePerS) < 1e-9, `sky ${c.skyEPerS} vs background ${c.res.background.ePerS}`);
+  });
+
+  test('a bias holds no dark current: it is taken off the sky', async () => {
+    const g = gauss(12);
+    // a bias that sits 30 s of dark current under the dark, so the sky above it is sky + dark
+    const darkAdu = (rig().sensorAt(200).darkCurrentEPerS / rig().sensorAt(200).ePerAdu) * 30;
+    const bias = fits(W, H, () => 1107 - darkAdu + 18 * g(), { EXPTIME: 0, GAIN: 200, BAYERPAT: 'GRBG' });
+    const c = await cohort('/SEESTAR/bias/Bias_1.fit', bias, 'bias', 0);
+    assert.ok(Math.abs(c.skyEPerS - Math.max(0, c.res.background.ePerS - c.sensor.darkCurrentEPerS)) < 1e-9);
+    assert.ok(c.skyEPerS > 0, `sky ${c.skyEPerS}`);
+  });
+});
+
+describe('sky samples that cannot be a sky', () => {
+  const base = { device: 'test-guard', filter: 'IRCUT', gain: 200, subS: 20, altDeg: 60, moonAltDeg: -20 };
+  test('recordSky refuses a background at the black level and an impossible brightness', () => {
+    resetStoreCache();
+    assert.equal(recordSky({ ...base, at: Date.now(), rateAduPerS: 0, sqmThere: 40.27, zenithSqm: 40.5, trusted: true }).recorded, false);
+    assert.equal(recordSky({ ...base, at: Date.now(), rateAduPerS: 1.04, sqmThere: 42.2, zenithSqm: 42.4, trusted: true }).recorded, false);
+    assert.equal(recordSky({ ...base, at: Date.now(), rateAduPerS: 2.9, sqmThere: 22.02, zenithSqm: 21.9, trusted: true }).recorded, true);
+    assert.ok(!storeView().sky.some((x) => x.device === 'test-guard' && x.sqmThere > 23));
+  });
+
+  test('siteSky ignores impossible samples already on disk', () => {
+    const file = path.join(config.paths.data, 'acquisition.json');
+    const now = Date.now();
+    const row = (zenithSqm: number, i: number) => ({ ...base, at: now - i * 60e3, rateAduPerS: 1, sqmThere: zenithSqm, zenithSqm, trusted: true });
+    fs.mkdirSync(config.paths.data, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ sensors: {}, sky: [row(21.8, 1), row(21.9, 2), row(22.0, 3), row(40.5, 4), row(42.4, 5), row(40.4, 6), row(42.3, 7)], seeing: [], subLength: [], quality: [] }));
+    resetStoreCache();
+    const s = siteSky(now);
+    assert.ok(s && s.samples === 3 && Math.abs(s.sqm - 21.9) < 1e-9, JSON.stringify(s));
+    fs.rmSync(file);
+    resetStoreCache();
+  });
+});
+
+describe('the measured sub outranks the swamp rule', () => {
+  const running = { filter: 'IRCUT', gain: 200, subS: 20 };
+  test('measured 20 s, running 20 s: keep (never lengthen)', () => assert.equal(measuredCall({ filter: 'IR-cut', gain: 200, subS: 20 }, running, false), 'keep'));
+  test('measured 30 s, running 20 s: change the sub', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, running, false), 'sub'));
+  test('measured through another filter: change the setting', () => assert.equal(measuredCall({ filter: 'LP', gain: 200, subS: 20 }, running, false), 'setting'));
+  test('a gain the firmware sets does not count', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 80, subS: 20 }, running, false), 'keep'));
+  test('nothing measured: the model may speak', () => assert.equal(measuredCall(null, running, false), null));
+  const table = [
+    { filter: 'IRCUT', gain: 200, subS: 30, relative: 1, tested: true },
+    { filter: 'IRCUT', gain: 200, subS: 20, relative: 0.99, tested: true },
+    { filter: 'IRCUT', gain: 200, subS: 60, relative: 0.9, tested: true },
+  ];
+  test('running 30 s within the tie of the measured 20 s: keep, no restart', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 20 }, { filter: 'IRCUT', gain: 200, subS: 30 }, false, table), 'keep'));
+  test('running 60 s, 10% under the best: change', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 20 }, { filter: 'IRCUT', gain: 200, subS: 60 }, false, table), 'sub'));
 });

@@ -238,7 +238,7 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
     const reference = shot.reference?.files.length ? shot.reference.files.map((f) => readRaw(fs.readFileSync(f), path.basename(f))) : undefined;
     const c = await analyzeCohort({ ...r.cohort, refCache }, frames, bytes, { swamp: r.swamp, stars: true, durationS: p.subS, reference, referenceFrom: shot.reference?.from });
     recordSubLength(c.sample);
-    const eSky = Math.max(1e-9, c.res.background.ePerS - c.sensor.darkCurrentEPerS);
+    const eSky = Math.max(1e-9, c.skyEPerS);
     let modelMoonless: number | null = null;
     if (c.pos && c.pos.altitude > 0) modelMoonless = skyBrightness({ zenithSqm: zenithSky().sqm, altDeg: c.pos.altitude, moon: null }).sqm;
     const s: QualitySample = {

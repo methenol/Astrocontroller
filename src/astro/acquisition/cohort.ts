@@ -108,6 +108,8 @@ export interface CohortAnalysis {
   notes: string[];
   /** ready for store.recordSubLength */
   sample: SubLengthSample;
+  /** the sky's electrons per pixel per second: the background above the level, the dark current taken off only when the level is a bias's */
+  skyEPerS: number;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -183,8 +185,13 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
   const measuredAtS = profile?.gains[String(gain)]?.blackAtS ?? 0;
   let levelAdu: number;
   let levelSource: string;
+  // whether the level already holds the dark current over the sub: every source but a bias (no
+  // exposure) does, and the sky above it must not lose the dark current a second time (2026-11-29:
+  // the S30 Pro's LP sky read 0 e⁻ because 0.05 e⁻/s was taken off a dark-subtracted background)
+  let levelHoldsDark = true;
   if (ref) {
     levelAdu = ref.levelAdu;
+    levelHoldsDark = (ref.exposureS ?? 0) > 0;
     levelSource = `${ref.frames.length > 1 ? 'the reference frames' : 'the reference frame'} (${refFrom})${ref.exposureS !== undefined && ref.exposureS > 0 && Math.abs(ref.exposureS - subS) > 0.01 * subS ? `, a ${ref.exposureS}s dark: its dark current differs from the sub's` : ''}`;
   } else if (pedestal) {
     // the sensor's real offset at this gain and size, measured: the spec's black level was ~240 ADU
@@ -307,6 +314,7 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
     stars,
     notes,
     sample,
+    skyEPerS: Math.max(0, res.background.ePerS - (levelHoldsDark ? 0 : sensor.darkCurrentEPerS)),
   };
 }
 

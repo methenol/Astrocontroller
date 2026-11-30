@@ -18,7 +18,7 @@
     "gainUnit": "0.1dB",
     "ePerAdu": [{ "gain": 200, "value": 0.047 }],
     "readNoiseE": [{ "gain": 0, "value": 3.6 }, { "gain": 199, "value": 2.5 }, { "gain": 200, "value": 0.8 }, { "gain": 600, "value": 0.7 }],
-    "darkCurrentEPerS": 0.05,
+    "darkCurrentEPerS": 0.01,
     "bayer": "GRBG"
   },
   "gain": { "settable": false, "default": 200, "min": 0, "max": 600 },
@@ -41,6 +41,7 @@
     "optics and sensor: retailer listings and astrobackyard.com review (30 mm, 160 mm, f/5.3, IMX585 3840×2160, 4.6° diagonal)",
     "IMX585: ZWO ASI585 manual (full well 47 ke⁻, HCG at gain 252, revised to 200 in 2025), read noise ~0.7–0.8 e⁻ in HCG",
     "conversion gain 0.047 e⁻/ADU at gain 200: pair differences of 10 consecutive 60 s IRCUT subs of this unit (SNR G180.0-01.7, 2026-11-29), green channels: 86–94 ADU temporal noise at ~360 ADU above the 20 s dark, with the IMX585's 0.8 e⁻ read noise (0.042 at least, with none). The S50 Pro's 0.03 assumed here before predicted 110 ADU. Red and blue are scaled by the firmware (their noise does not follow their level): measure on green",
+    "dark current ≤ 0.01 e⁻/s (an upper bound): seven master darks of this unit's darklibrary at gain 200 (20 s at 14.8 °C 1110 ADU; 30 s at 12.3–23.3 °C 1107–1110; 60 s at 10.6 °C 1113, at 24.1 °C 1094, green median, 2026-11-30) show no rise with exposure or temperature. The 0.05 here before predicted +42 ADU from 20 to 60 s, and with the BIAS card (1116, above the real 1107–1110 dark level) it put the black ~30 ADU too high, so faint skies read as 0 e⁻",
     "stack gain 200: assumed from the S50 Pro (same firmware family)",
     "exposure choices: Seestar app 3.4.1 (as for every Seestar)",
     "official ZWO product page (zwoastro.com, 2026-11-13): IMX585 tele 160 mm f/5.3, 4.6° diagonal; IMX586 wide 6 mm f/1.75, 63°; filters UV/IR cut, LP OIII 30 nm / Hα 20 nm, dark; 6000 mAh; EQ mode needs the TH10 mount (S30 Pro FAQ)"

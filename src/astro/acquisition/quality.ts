@@ -63,7 +63,7 @@ export const ROUND_MIN = 0.7;
 /** clipped beyond stars, % of the frame: the target's core or the sky */
 export const CLIPPED_PCT = 0.5;
 /** a point within this share of the best is a tie, settled for the shorter sub */
-const TIE = 0.97;
+export const TIE = 0.97;
 /** an untested sub must promise this much over the best tested one before it is worth a point */
 const EDGE_GAIN = 1.03;
 /** a cohort's sky this far from its filter's median (×) is cloud or haze */

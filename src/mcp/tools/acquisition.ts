@@ -26,12 +26,12 @@ import { adviseFor, targetInfo, zenithSky, type DarkFrameRef, type FactsSource }
 import { analyzeCohort, MAX_REFERENCE } from '../../astro/acquisition/cohort.js';
 import { qualityFor, type QualityResult } from '../../astro/acquisition/index.js';
 import { cancelQualityJob, qualityJob, startQualityJob, type ProbeDriver } from '../../astro/acquisition/probe.js';
-import { FRAMES_PER_POINT, INITIAL_POINTS_MAX, SINGLE_FRAME_FROM_S, VALID_DAYS, framesFor, pointsDurationS, moonIllum } from '../../astro/acquisition/quality.js';
+import { FRAMES_PER_POINT, INITIAL_POINTS_MAX, SINGLE_FRAME_FROM_S, TIE, VALID_DAYS, framesFor, pointsDurationS, moonIllum } from '../../astro/acquisition/quality.js';
 import { forgetQuality, qualitySamples, recordQuality, type QualitySample } from '../../astro/acquisition/store.js';
 import { findProgramTarget, loadSettings } from '../../night/program.js';
 import { BG_MAX_FRAC, magForRate } from '../../astro/acquisition/advise.js';
 import { efficiencyOf, efficiencyVerdict, DEFAULT_SWAMP, type Channel } from '../../astro/acquisition/sublength.js';
-import { loadDevices, resolveRig, rigFilter, userDevicesDir, type Rig } from '../../astro/acquisition/devices.js';
+import { loadDevices, resolveRig, rigFilter, sameFilter, userDevicesDir, type Rig } from '../../astro/acquisition/devices.js';
 import { cadence, clipLevel, frameStats, measureLights, measureSensor, readRaw, stampOfName, type RawFrame } from '../../astro/acquisition/measure.js';
 import { moonToward, zenithFromMeasured } from '../../astro/acquisition/skyglow.js';
 import { deviceKey, forget, latestSubLength, recordSeeing, recordSensor, recordSky, recordSubLength, sensorProfile, siteSeeing, siteSky, storeView, subLengthSamples } from '../../astro/acquisition/store.js';
@@ -159,6 +159,80 @@ async function windowFor(ctx: AcquisitionContext, name: string, from?: string, u
   const start = Math.max(now.getTime(), w.darkStart?.getTime() ?? now.getTime());
   const end = w.darkEnd?.getTime() ?? start + 8 * 3600e3;
   return { from: new Date(start), to: new Date(end), why: "the rest of tonight's darkness (it has no block in the night plan)" };
+}
+
+/** The target a cohort of subs was shot on: the header's OBJECT, else the Seestar's file name (Light_<target>_<s>s_…), else the night plan's block now. */
+async function targetOfSubs(ctx: AcquisitionContext, frames: RawFrame[]): Promise<string | undefined> {
+  const last = frames[frames.length - 1];
+  const obj = last?.header?.OBJECT;
+  if (typeof obj === 'string' && obj.trim()) return obj.trim();
+  const m = last?.name.match(/^Light_(.+?)_\d+(?:\.\d+)?s_/);
+  if (m) return m[1];
+  const v = await ctx.night?.plan.nowView().catch(() => null);
+  return v?.block?.target?.name;
+}
+
+/** What the quality engine is solved from for a target: its window, conditions and program filter. */
+async function qualityInputs(ctx: AcquisitionContext, facts: Awaited<ReturnType<FactsSource>>, name: string) {
+  const info = targetInfo(name);
+  const program = findProgramTarget(name);
+  const win = await windowFor(ctx, name);
+  const site = ctx.site();
+  const conditions = await weather.conditionsAt(site, config.observer.timezone);
+  const solve = (): QualityResult =>
+    qualityFor({ facts, site, target: info, from: win.from, to: win.to, usableMin: win.usableMin, conditions, filterMode: program?.filter, journal: ctx.night?.journal, cloudFloor: loadSettings().weatherMinScore });
+  return { info, program, win, site, conditions, solve };
+}
+
+interface MeasuredOnTarget {
+  target: string;
+  status: QualityResult['answer']['status'];
+  settings: { filter: string; gain: number; subS: number };
+  /** the best few settings with their SNR per hour relative to the best */
+  top: Array<{ filter: string; gain: number; subS: number; relative: number; tested: boolean }>;
+}
+
+/**
+ * The settings the quality engine measured on a target (its test cohorts: SNR per hour with this
+ * rig's stars, overhead and drops counted), or null when it has measured nothing there. The swamp
+ * rules of check and sub_length see the read noise only; on a measured target this outranks them
+ * (2026-11-29, S30 Pro on NGC 1499: check said LENGTHEN all night against 20 s measured best).
+ */
+async function measuredOnTarget(ctx: AcquisitionContext, facts: Awaited<ReturnType<FactsSource>>, name: string | undefined): Promise<MeasuredOnTarget | null> {
+  if (!name) return null;
+  try {
+    const { info, solve } = await qualityInputs(ctx, facts, name);
+    const q = solve();
+    if (!q.answer.settings) return null;
+    return {
+      target: info.displayName ?? info.name,
+      status: q.answer.status,
+      settings: q.answer.settings,
+      top: q.answer.table.slice(0, 8).map((t) => ({ filter: t.filter, gain: t.gain, subS: t.subS, relative: t.relative, tested: t.tested })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the measured settings say of the subs running: 'keep' (they are the measured ones, or the
+ * running sub was tested and scores within the engine's tie margin of the best: a restart and a
+ * new dark buy nothing), 'sub' (the filter and gain are right, the sub length measurably is not),
+ * 'setting' (another filter or gain), or null (nothing measured: the swamp model may speak).
+ * check's LENGTHEN comes only on null.
+ */
+export function measuredCall(
+  m: { filter: string; gain: number; subS: number } | null | undefined,
+  running: { filter: string; gain: number; subS: number },
+  gainSettable: boolean,
+  table: Array<{ filter: string; gain: number; subS: number; relative: number; tested: boolean }> = [],
+): 'keep' | 'sub' | 'setting' | null {
+  if (!m) return null;
+  if (!sameFilter(m.filter, running.filter) || (gainSettable && m.gain !== running.gain)) return 'setting';
+  if (Math.abs(m.subS - running.subS) <= 1e-6) return 'keep';
+  const mine = table.find((t) => t.tested && sameFilter(t.filter, running.filter) && (!gainSettable || t.gain === running.gain) && Math.abs(t.subS - running.subS) <= 1e-6);
+  return mine && mine.relative >= TIE ? 'keep' : 'sub';
 }
 
 export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext): void {
@@ -304,7 +378,18 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
       const profile = sensorProfile(rig.spec.id, rig.serial);
       const measuredBias = profile?.gains[String(gain)]?.blackAdu ?? profile?.blackAdu;
       const measuredAtS = profile?.gains[String(gain)]?.blackAtS ?? 0;
+      // the black under the sky: the level sub_length and the quality engine read (the scope's dark of
+      // this length, else its darks of other lengths), so the three never disagree on the sky. The
+      // S30 Pro's BIAS card (1116) plus the spec's modelled dark current sat ~30 ADU above its real
+      // 20 s dark (1107): the sky read as 0 e⁻ and check said LENGTHEN (2026-11-29)
+      const subS0 = frames[0].exposureS ?? 0;
+      const cohortLevel = subS0 > 0
+        ? await analyzeCohort({ site: ctx.site(), rig, devKey, darkFrames: ctx.darkFrames, fetchDevice: (p) => bytesOf(`device:${p}`) }, frames, [], { swamp: config.plan.swampFactor })
+            .then((c) => (/^the spec's/.test(c.levelSource) ? null : { levelAdu: c.levelAdu, subS: c.subS, how: c.levelSource }))
+            .catch(() => null)
+        : null;
       const blackAt = (t: number, f: RawFrame) => {
+        if (cohortLevel) return cohortLevel.levelAdu + darkAduPerS * (t - cohortLevel.subS);
         if (f.biasAdu !== undefined) return f.biasAdu + darkAduPerS * t;
         // a measured black read at some exposure already holds that much dark current
         return measuredBias !== undefined ? measuredBias + darkAduPerS * Math.max(0, t - measuredAtS) : sensor.blackAdu;
@@ -313,7 +398,8 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
       const lights = all.filter((l) => !l.outlier);
       if (!lights.length) throw new Error('every sub of the cohort is dark: the light path was shut or clouded');
       // photon transfer is only as good as the black under it: the camera's offset card or a measured one
-      const blackKnown = frames.every((f) => f.biasAdu !== undefined) || measuredBias !== undefined;
+      const blackKnown = cohortLevel !== null || frames.every((f) => f.biasAdu !== undefined) || measuredBias !== undefined;
+      const blackFrom = cohortLevel ? cohortLevel.how : frames.every((f) => f.biasAdu !== undefined) ? "the subs' BIAS card plus the spec's dark current" : measuredBias !== undefined ? 'the measured black level (acquisition_measure sensor) plus the dark current' : `the spec's black level (${sensor.blackAdu} ADU): no dark of this length on the scope, no BIAS card, nothing measured`;
       const ks = lights.map((l) => l.ePerAdu).filter((k): k is number => k !== null);
       const kNew = ks.length >= 2 && blackKnown ? median(ks) : null;
       const k = kNew ?? sensor.ePerAdu;
@@ -321,7 +407,8 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
       const skyAdu = median(lights.map((l) => l.skyAdu));
       const rateAdu = skyAdu / Math.max(1e-6, subS);
       const filter = rigFilter(rig, frames[0].filter);
-      const eSky = Math.max(1e-9, rateAdu * k - sensor.darkCurrentEPerS);
+      // the black already holds the dark current over the sub: what is left is sky
+      const eSky = Math.max(1e-9, rateAdu * k);
       const sqmThere = magForRate(rig, eSky, filter.skyFraction);
       // the newest sub that saw the sky stands for the pointing and the stars
       const lastIdx = all.map((l, i) => (l.outlier ? -1 : i)).filter((i) => i >= 0).pop()!;
@@ -350,7 +437,12 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
 
       // what is learned is kept (a cohort that measures nothing keeps nothing)
       if (kNew !== null || clip !== undefined) recordSensor(rig.spec.id, rig.serial, { gain, ePerAdu: kNew ?? undefined, at: Date.now(), frames: frames.length, how: `photon transfer on ${ks.length} light subs (${subS}s, ${filter.name})` }, { saturationAdu: clip });
-      if (pos && Number.isFinite(sqmThere)) recordSky({ at: at.getTime(), device: devKey, filter: filter.name, gain, subS, rateAduPerS: r2(rateAdu), sqmThere: r2(sqmThere), zenithSqm: zenith !== null ? r2(zenith) : NaN, altDeg: Math.round(pos.altitude), moonAltDeg: Math.round(moon?.altDeg ?? -90), trusted });
+      // a sky over a guessed black is no measurement of the site
+      const skyKept = !blackKnown
+        ? { recorded: false, why: 'the black level is the spec\'s guess: not kept as a sky measurement' }
+        : pos && Number.isFinite(sqmThere)
+          ? recordSky({ at: at.getTime(), device: devKey, filter: filter.name, gain, subS, rateAduPerS: r2(rateAdu), sqmThere: r2(sqmThere), zenithSqm: zenith !== null ? r2(zenith) : NaN, altDeg: Math.round(pos.altitude), moonAltDeg: Math.round(moon?.altDeg ?? -90), trusted })
+          : { recorded: false, why: 'no pointing in the header' };
       if (stars.fwhmArcsec && stars.count >= 10) recordSeeing({ at: at.getTime(), device: devKey, fwhmArcsec: stars.fwhmArcsec, roundness: stars.roundness, seeingIdx: cond?.seeingIdx, altDeg: pos ? Math.round(pos.altitude) : undefined });
 
       const range = sensor.saturationAdu - sensor.blackAdu;
@@ -380,6 +472,8 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
         filter: filter.name,
         skyAduPerSub: Math.round(skyAdu),
         skyElectronsPerSub: r2(skyE),
+        blackFrom,
+        skyRecorded: skyKept.recorded ? true : skyKept.why,
         backgroundPctOfRange: Math.round(bgFrac * 1000) / 10,
         clippedPctOfFrame: r2(median(stats.map((s) => s.saturatedPct))),
         clipAdu: clip ?? null,
@@ -389,7 +483,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
         leftOut: all.filter((l) => l.outlier).map((l) => `${l.name} (sky ${Math.round(l.skyAdu)} ADU: clouded or shut)`),
         skyThere: `${r2(sqmThere)} mag/arcsec² at ${pos ? `${Math.round(pos.altitude)}° alt` : 'an unknown pointing (no RA/DEC in the header)'}`,
         zenithMoonless: zenith !== null ? r2(zenith) : moonDown ? null : 'the Moon is up: not converted (only moonless cohorts measure the site)',
-        countsForSite: trusted,
+        countsForSite: trusted && skyKept.recorded,
         moon: moon ? `${Math.round(moon.altDeg)}° alt, ${Math.round(moon.sepDeg)}° away` : null,
         stars,
         cadence: cadence(names.map((n) => ({ at: stampOfName(n), exposureS: subS }))),
@@ -411,11 +505,22 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
       if (median(stats.map((s) => s.saturatedPct)) > CLIPPED_PCT) verdict.push(`SHORTEN: ${r2(median(stats.map((s) => s.saturatedPct)))}% of the frame is clipped — more than stars: the target's core or the sky${lower ? `; try ${lower}s` : ''}`);
       if (stars.roundness !== undefined && stars.count >= 10 && stars.roundness < ROUND_MIN) verdict.push(`SHORTEN or check tracking: stars are elongated (roundness ${r2(stars.roundness)}) — ${rig.mount === 'alt-az' ? 'field rotation or wind' : 'drift, balance or wind'}${lower ? `; ${lower}s` : ''}`);
       if (baseline && stars.fwhmArcsec !== undefined && stars.count >= 10 && stars.fwhmArcsec > SOFT_FACTOR * baseline.fwhmArcsec) verdict.push(`REFOCUS: stars are ${r2(stars.fwhmArcsec)}″ against ${r2(baseline.fwhmArcsec)}″ usual for this rig (${baseline.samples} samples)`);
-      if (!verdict.length && higher && skyE < SKY_LIMITED_K * sensor.readNoiseE ** 2 && (bgFrac * higher) / subS <= BG_MAX_FRAC) {
-        verdict.push(`LENGTHEN to ${higher}s if the mount holds it (acquisition_plan advise says): the sky gives ${r2(skyE)} e⁻ per sub, under ${SKY_LIMITED_K}×RN² = ${r2(SKY_LIMITED_K * sensor.readNoiseE ** 2)} — read noise still costs SNR (swamp ${r2(swamp)}× of ${swampWanted} wanted, sub efficiency ${subLength.efficiencyPct}%), and the background would be ${Math.round((bgFrac * higher * 100) / subS)}%`);
+      // the sub length on a measured target is the quality engine's (SNR per hour with the stars,
+      // overhead and drops counted); the swamp rule below sees the read noise alone and only
+      // speaks for a target nothing was measured on
+      const onTarget = await measuredOnTarget(ctx, facts, await targetOfSubs(ctx, frames));
+      const m = onTarget?.settings;
+      const call = measuredCall(m, { filter: filter.name, gain, subS }, rig.gainSettable, onTarget?.top);
+      const engineLine = onTarget ? `the quality engine measured ${onTarget.target} (${onTarget.status}, near-ties to the shorter sub): ${onTarget.top.slice(0, 4).map((t) => `${t.filter}/${t.subS}s ${t.relative}`).join(', ')}` : '';
+      if (!verdict.length && m && call === 'sub') {
+        verdict.push(`CHANGE to ${m.subS}s — ${engineLine}. The measured SNR per hour decides the sub here (swamp ${r2(swamp)}× of ${swampWanted} is the read-noise side alone)`);
+      } else if (!verdict.length && m && call === 'setting') {
+        verdict.push(`CHANGE to ${m.filter}${rig.gainSettable ? ` gain ${m.gain}` : ''} ${m.subS}s — ${engineLine}; these subs are ${filter.name}${rig.gainSettable ? ` gain ${gain}` : ''} ${subS}s`);
+      } else if (!verdict.length && call === null && higher && skyE < SKY_LIMITED_K * sensor.readNoiseE ** 2 && (bgFrac * higher) / subS <= BG_MAX_FRAC) {
+        verdict.push(`LENGTHEN to ${higher}s if the mount holds it (model: nothing measured on this target yet — acquisition_quality action=measure settles it, and its answer outranks this): the sky gives ${r2(skyE)} e⁻ per sub, under ${SKY_LIMITED_K}×RN² = ${r2(SKY_LIMITED_K * sensor.readNoiseE ** 2)} — read noise still costs SNR (swamp ${r2(swamp)}× of ${swampWanted} wanted, sub efficiency ${subLength.efficiencyPct}%), and the background would be ${Math.round((bgFrac * higher * 100) / subS)}%`);
       }
-      if (!verdict.length) verdict.push(`KEEP: background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp`);
-      return text({ device: devKey, verdict, measured, rules: `background ≤ ${BG_MAX_FRAC * 100}% of the range; clipped ≤ ${CLIPPED_PCT}% of the frame; roundness ≥ ${ROUND_MIN}; FWHM ≤ ${SOFT_FACTOR}× this rig's usual${baseline ? '' : ' (no baseline yet: three sky/check cohorts make one)'}` });
+      if (!verdict.length) verdict.push(m ? `KEEP: ${subS}s ${Math.abs(m.subS - subS) <= 1e-6 ? 'is the measured best' : `scores within ${Math.round((1 - TIE) * 100)}% of the measured best (${m.subS}s, which the engine picks on a near-tie as the shorter): not worth a restart`} — ${engineLine}. Background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp; the swamp factor (${r2(swamp)}× of ${swampWanted}) is information, not a reason to lengthen` : `KEEP: background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp`);
+      return text({ device: devKey, verdict, measuredOnTarget: onTarget ?? undefined, measured, rules: `background ≤ ${BG_MAX_FRAC * 100}% of the range; clipped ≤ ${CLIPPED_PCT}% of the frame; roundness ≥ ${ROUND_MIN}; FWHM ≤ ${SOFT_FACTOR}× this rig's usual${baseline ? '' : ' (no baseline yet: three sky/check cohorts make one)'}` });
     },
   );
 
@@ -466,6 +571,17 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
             : offered !== null
               ? `${offered}s is the shortest offered sub that reaches ${wanted} (~${Math.round(res.minSubS)}s): acquisition_plan weighs it against trailing and the background`
               : `no offered sub reaches ${wanted} (~${Math.round(res.minSubS)}s needed, ${longest}s the longest): take the longest the mount holds and accept ×${r2(efficiencyOf(Math.sqrt(res.swamp * (longest / subS)), 1).extraIntegration)} integration`;
+      // on a target the quality engine measured, its sub is the one to collect with: this swamp
+      // figure is the read-noise side alone (no trailing, overhead or drops)
+      const onTarget = await measuredOnTarget(ctx, facts, await targetOfSubs(ctx, frames));
+      const m = onTarget?.settings;
+      const call = measuredCall(m, { filter: filter.name, gain, subS }, rig.gainSettable, onTarget?.top);
+      const measuredLine =
+        m && call !== 'setting'
+          ? `${call === 'keep' && Math.abs(m.subS - subS) > 1e-6 ? `${subS}s is within ${Math.round((1 - TIE) * 100)}% of the measured best ${m.subS}s: keep it. ` : ''}${m.subS}s — measured on ${onTarget!.target} by the quality engine (${onTarget!.status}: ${onTarget!.top.slice(0, 4).map((t) => `${t.subS}s ${t.relative}`).join(', ')} SNR/hour with the stars, overhead and drops counted). Collect with it; the swamp figures are the read-noise side alone and do not overrule it`
+          : m
+            ? `the quality engine measured ${onTarget!.target} at ${m.filter}${rig.gainSettable ? ` gain ${m.gain}` : ''} ${m.subS}s (${onTarget!.status}); this sub is ${filter.name}: collect with the measured settings`
+            : null;
       return text({
         device: devKey,
         method: 'Deep Sky Detail Sub Length Calculator v1.2.0 (ex-Gaussian MLE of the background, E1/E2 sky noise)',
@@ -494,7 +610,9 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
         swamp: { measured: r2(res.swamp), byLevel: r2(res.swampPoisson), wanted, minSubS: fmtS(res.minSubS), minSubByLevelS: fmtS(res.minSubPoissonS), offeredSubS: offered },
         efficiency: { pct: Math.round(res.efficiency * 1000) / 10, extraIntegration: r2(res.extraIntegration), verdict: efficiencyVerdict(res.efficiency), gapFactor: r2(res.gapFactor) },
         perFrame: results.length > 1 ? results.map((r) => ({ frame: r.frame, swamp: r2(r.swamp), efficiencyPct: Math.round(r.efficiency * 1000) / 10, skyNoiseAdu: r2(r.skyNoiseAdu) })) : undefined,
-        recommendation,
+        recommendation: measuredLine ?? recommendation,
+        swampAlone: measuredLine ? recommendation : undefined,
+        measuredOnTarget: onTarget ?? undefined,
         plan: {
           stored: `the plan scales its sky-noise term for ${filter.name} at gain ${gain}${skyNoiseScale !== null ? ` by ×${r2(skyNoiseScale)}` : ''} and quotes the swamp factor of its recommendation`,
           skyNoiseScale: skyNoiseScale !== null ? r2(skyNoiseScale) : null,
@@ -538,13 +656,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
       if (a.action === 'show') return text({ device: devKey, target: key, staleAfterDays: VALID_DAYS, samples: qualitySamples(devKey, key).slice(-40) });
       if (a.action === 'forget') return text({ forgot: forgetQuality(devKey, key) });
 
-      const info = targetInfo(name);
-      const program = findProgramTarget(name);
-      const win = await windowFor(ctx, name);
-      const site = ctx.site();
-      const conditions = await weather.conditionsAt(site, tz);
-      const solve = (): QualityResult =>
-        qualityFor({ facts, site, target: info, from: win.from, to: win.to, usableMin: win.usableMin, conditions, filterMode: program?.filter, journal: ctx.night?.journal, cloudFloor: loadSettings().weatherMinScore });
+      const { info, program, win, site, conditions, solve } = await qualityInputs(ctx, facts, name);
       const summary = (q: QualityResult) => ({
         target: info.displayName ?? info.name,
         window: `${hm(win.from)}–${hm(win.to)} (${win.why})`,
@@ -566,7 +678,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
         const { frames, bytes } = await loadFrames(ctx, { files: a.files, session: a.session, count: a.count ?? 2, newest: true });
         const c = await analyzeCohort(cohortSrc, frames, bytes, { swamp: config.plan.swampFactor, stars: true });
         recordSubLength(c.sample);
-        const eSky = Math.max(1e-9, c.res.background.ePerS - c.sensor.darkCurrentEPerS);
+        const eSky = Math.max(1e-9, c.skyEPerS);
         const h = conditions?.(c.at);
         const s: QualitySample = {
           id: `qs-${Date.now().toString(36)}`,

@@ -169,6 +169,16 @@ const SUBLENGTH_DAYS = 180;
 export const SITE_SKY_MIN_SAMPLES = 3;
 /** only the last this many days of sky samples stand for the site (seasons, new lights) */
 const SITE_SKY_DAYS = 120;
+/**
+ * A sky brightness outside this is a measurement fault, never a sky: the darkest natural sky is
+ * ~22.0 mag/arcsec² and a city's ~16. A background at or under the black level (a black level set
+ * too high, the dark current taken twice) turns into 40+ mag and once made it into the site's sky
+ * as "trusted" (S30 Pro, 2026-11-29).
+ */
+export const SKY_SQM_PLAUSIBLE: readonly [number, number] = [14, 23];
+
+/** Whether a sky brightness can be a real sky. */
+export const plausibleSqm = (sqm: number): boolean => Number.isFinite(sqm) && sqm >= SKY_SQM_PLAUSIBLE[0] && sqm <= SKY_SQM_PLAUSIBLE[1];
 
 const file = () => path.join(config.paths.data, 'acquisition.json');
 let memo: StoreFile | null = null;
@@ -218,11 +228,24 @@ export function recordSensor(id: string, serial: string | undefined, m: SensorMe
   return p;
 }
 
-export function recordSky(sample: SkySample): void {
+/** Keep a sky sample; one that cannot be a sky (nothing above the black, an impossible brightness) is refused with the reason. */
+export function recordSky(sample: SkySample): { recorded: boolean; why?: string } {
+  const why = !(sample.rateAduPerS > 0)
+    ? `the background is not above the black level (${sample.rateAduPerS} ADU/s): the black level is wrong for these subs`
+    : !plausibleSqm(sample.sqmThere)
+      ? `${sample.sqmThere} mag/arcsec² is not a sky (${SKY_SQM_PLAUSIBLE[0]}–${SKY_SQM_PLAUSIBLE[1]}): the black level or the conversion gain is wrong for these subs`
+      : sample.trusted && !plausibleSqm(sample.zenithSqm)
+        ? `the zenith sky it implies (${sample.zenithSqm}) is not a sky`
+        : undefined;
+  if (why) {
+    log.warn(`sky sample of ${sample.device} (${sample.filter} ${sample.subS}s) not kept: ${why}`);
+    return { recorded: false, why };
+  }
   const s = load();
   s.sky.push(sample);
   if (s.sky.length > KEEP_SKY) s.sky.splice(0, s.sky.length - KEEP_SKY);
   save();
+  return { recorded: true };
 }
 
 export function recordSeeing(sample: SeeingSample): void {
@@ -280,7 +303,8 @@ export function subLengthSamples(device: string): SubLengthSample[] {
 
 /** The site's measured zenith sky (median of the trusted samples of the last months), or null with too few. */
 export function siteSky(now = Date.now()): { sqm: number; samples: number; spread: number } | null {
-  const recent = load().sky.filter((x) => x.trusted && now - x.at < SITE_SKY_DAYS * 86400e3).map((x) => x.zenithSqm);
+  // a stored sample that cannot be a sky (kept before recordSky refused them) never stands for the site
+  const recent = load().sky.filter((x) => x.trusted && now - x.at < SITE_SKY_DAYS * 86400e3 && plausibleSqm(x.zenithSqm)).map((x) => x.zenithSqm);
   if (recent.length < SITE_SKY_MIN_SAMPLES) return null;
   const m = median(recent);
   return { sqm: m, samples: recent.length, spread: median(recent.map((x) => Math.abs(x - m))) };
