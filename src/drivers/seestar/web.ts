@@ -191,8 +191,11 @@ const flag = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null)
  * power), the indicator light (light_brightness 0 or 100), auto power-off and the beep.
  */
 export function seestarSwitches(scope: Pick<Seestar, 'state' | 'settings' | 'setSetting' | 'setHeater' | 'setLightBrightness'>): DeviceSwitches {
-  const table: Array<{ id: string; label: string; hint: string; read(s: Settings): boolean | null; set(on: boolean): Promise<unknown> }> = [
-    { id: 'lens_defog', label: 'Dew heater', hint: 'Heats the lens against dew', read: (s) => flag(s.heater_enable), set: (on) => scope.setHeater(on) },
+  // heater_enable is the setting the last pi_output_set2 left, not the heater's output: it stays true
+  // while the heater itself is off (the Seestar drops it while nothing is connected, 2026-11-29). There is no
+  // readback of the heater (pi_output_get2 lists only the four DC ports), so it is unverified.
+  const table: Array<{ id: string; label: string; hint: string; unverified?: boolean; read(s: Settings): boolean | null; set(on: boolean): Promise<unknown> }> = [
+    { id: 'lens_defog', label: 'Dew heater', hint: 'Heats the lens against dew', unverified: true, read: (s) => flag(s.heater_enable), set: (on) => scope.setHeater(on) },
     { id: 'indicator_light', label: 'Indicator light', hint: 'The status light on the arm: turn it off for astro', read: (s) => (typeof s.light_brightness === 'number' ? s.light_brightness > 0 : null), set: (on) => scope.setLightBrightness(on ? 100 : 0) },
     { id: 'auto_shutdown', label: 'Auto power-off', hint: 'Power off when idle', read: (s) => flag(s.auto_power_off), set: (on) => scope.setSetting({ auto_power_off: on }) },
     { id: 'power_sound', label: 'Beep', hint: 'The sounds the Seestar makes', read: (s) => (typeof s.beep_volume === 'string' ? s.beep_volume !== 'off' : null), set: (on) => scope.setSetting({ beep_volume: on ? 'backyard' : 'off' }) },
@@ -200,7 +203,7 @@ export function seestarSwitches(scope: Pick<Seestar, 'state' | 'settings' | 'set
   const list = async (): Promise<SwitchView[]> => {
     // offline: the switches are there, their states unknown
     const s = scope.state.connected ? (((await scope.settings().catch(() => null)) ?? {}) as Settings) : {};
-    return table.map(({ id, label, hint, read }) => ({ id, label, hint, on: read(s) }));
+    return table.map(({ id, label, hint, unverified, read }) => ({ id, label, hint, on: read(s), ...(unverified ? { unverified } : {}) }));
   };
   return {
     list,

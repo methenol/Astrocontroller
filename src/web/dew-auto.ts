@@ -8,6 +8,9 @@
  *    risk it leaves the heater as it is: a heater on and not needed is cheap, one off and needed
  *    loses the night, so the forecast never turns it off. A forecast that cannot be read counts as
  *    a risk.
+ * A heater whose reported state is only a stored setting (SwitchView.unverified: the Seestar's) is
+ * sent its hold again once after every connect: the Seestar turns the heater off while nothing is
+ * connected to it, yet its setting still reads on.
  * While Auto holds the heater one way, the web UI's switch the other way is refused (turn Auto off
  * first). It runs in the server, like the Rain Guard, so a closed phone does not leave the lens to fog.
  */
@@ -78,11 +81,14 @@ export class DewAuto extends EventEmitter {
   private timer: NodeJS.Timeout | null = null;
   private inFlight: Promise<DewAutoStatus> | null = null;
   private wasConnected = false;
+  /** a connect since the heater was last sent its hold: an unverified state is not trusted */
+  private resend = true;
   private readonly now: () => number;
   private readonly onState = (s: { connected?: boolean } | undefined) => {
     const c = !!s?.connected;
     const parked = this.parkedNow();
     // a telescope that has just connected may have come up with its heater off; parking turns it off, unparking may turn it on
+    if (c && !this.wasConnected) this.resend = true;
     if ((c && !this.wasConnected) || parked !== this.lastParked) void this.check();
     this.wasConnected = c;
   };
@@ -194,11 +200,26 @@ export class DewAuto extends EventEmitter {
     // nothing to do now; the next check (or the reconnect) tries again
     if (!sw || !scope.state.connected || scope.state.released || estop.engaged) return true;
     const heater = (await sw.list()).find((s) => s.id === DEW_SWITCH);
-    // an unknown state counts as the wrong one
-    if (!heater || heater.on === on) return true;
+    if (!heater) return true;
     const word = on ? 'on' : 'off';
+    // an unknown state counts as the wrong one. A state that is only a stored setting (the Seestar's)
+    // is sent again after a connect: the heater went off while nothing was connected, the setting did not
+    if (heater.on === on) {
+      if (!heater.unverified || !this.resend) return true;
+      try {
+        await sw.set(DEW_SWITCH, on);
+        this.resend = false;
+        log.info(`dew heater Auto: re-sent ${word} after the connect (${reason}): the reported state is only a setting`);
+        return true;
+      } catch (err) {
+        this.lastError = `could not turn the dew heater ${word}: ${errMsg(err)}`;
+        log.warn(`dew heater Auto: ${this.lastError}`);
+        return false;
+      }
+    }
     try {
       const r = await sw.set(DEW_SWITCH, on);
+      this.resend = false;
       if (on) this.lastTurnedOn = this.now();
       else this.lastTurnedOff = this.now();
       log.info(`dew heater Auto: turned the heater ${word} (${reason}): ${r.result}`);

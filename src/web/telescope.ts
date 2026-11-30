@@ -71,6 +71,12 @@ export interface SwitchView {
   /** what it does, for the tooltip */
   hint: string;
   on: boolean | null;
+  /**
+   * `on` is a stored setting, not a readback of the hardware: the device can drop the switch and
+   * still report it set (the Seestar's heater_enable after a park and disconnect). Whoever must hold
+   * it (dew-auto.ts) sends it again rather than trusting `on`.
+   */
+  unverified?: boolean;
 }
 
 /** The on/off switches the telescope has (each driver its own: the Dwarf's ring light, the Seestar's dew heater…). */

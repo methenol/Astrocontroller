@@ -66,6 +66,8 @@ class StubScope extends EventEmitter {
   capabilities = { switches: true } as WebTelescope['capabilities'];
   label = 'Test scope';
   heater: boolean | null = false;
+  /** the heater's state is a stored setting (the Seestar's heater_enable) */
+  unverified = false;
   sets: boolean[] = [];
   fail = false;
   /** a Starfront roof: undefined = none; null = mode on, status unknown */
@@ -94,7 +96,7 @@ class StubScope extends EventEmitter {
     this.roofState = open;
     for (const fn of this.roofFns) fn();
   }
-  private view = (): SwitchView[] => [{ id: 'lens_defog', label: 'Dew heater', hint: '', on: this.heater }];
+  private view = (): SwitchView[] => [{ id: 'lens_defog', label: 'Dew heater', hint: '', on: this.heater, ...(this.unverified ? { unverified: true } : {}) }];
   switches = {
     list: async () => this.view(),
     set: async (_id: string, on: boolean) => {
@@ -149,6 +151,28 @@ describe('dew heater Auto', () => {
     b.dew.close();
     assert.equal(s.hold, null);
     assert.deepEqual(b.scope.sets, []);
+  });
+
+  test('a heater reported on only by its stored setting is sent on again after each connect, quietly', async () => {
+    const events: string[] = [];
+    const { scope, dew } = make({ roof: true, events });
+    scope.heater = true;
+    scope.unverified = true;
+    dew.start();
+    const s = await dew.check();
+    await dew.check();
+    // the Seestar's heater_enable stays true while the heater went off with nothing connected
+    assert.deepEqual(scope.sets, [true]);
+    scope.state.connected = false;
+    scope.emit('state', scope.state);
+    scope.state.connected = true;
+    scope.emit('state', scope.state);
+    await dew.check();
+    await dew.check();
+    dew.close();
+    assert.deepEqual(scope.sets, [true, true]);
+    assert.deepEqual(events, []);
+    assert.equal(s.lastTurnedOn, null);
   });
 
   test('an unknown heater state counts as off', async () => {
