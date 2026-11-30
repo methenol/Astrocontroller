@@ -1,6 +1,6 @@
 # Astrocontroller
 
-An agentic harness for smart telescope operation and planning.
+An agentic harness for smart telescope operation and planning that can now be operated by a human. This project was created because I love good astro data almost as much as I need to sleep at night and wanted more measurements, visibility, and control than the first-party applications offer. 
 
 Astrocontroller puts a large language model on duty at your telescope. The model does not drive the mount or guess at exposures by itself: it is given a set of **deterministic tools** (an MCP server that controls the scope, measures frames, solves the night, reads the forecast and manages the data) and a web UI you share with it. You tell it what you want collected and how much it matters, and it runs the night: it points, focuses, stacks, watches the subs, reacts when something goes wrong, moves the data off the scope and hands it to processing. You can chat with it at any time, or ignore it and drive the scope by hand from the same page.
 
@@ -257,6 +257,16 @@ The tunnel runs as a second container (`COMPOSE_PROFILES=seestar`). It stays idl
 
 `node dist/tools/smoke.js` lists the tools from a shell and `node dist/tools/smoke.js <tool> '<json>'` calls one.
 
+## Mosaics and target cropping
+
+Both are off by default and switched on globally (Plan tab, **Settings → Mosaics & cropping**) or per target (a program target's **Edit**: on, off, or *as the settings*). A target's own choice wins.
+
+**Mosaics.** A program target too big for the frame (catalog size plus a margin, against the connected scope's field) becomes a fixed grid of panels, kept in `DATA_DIR/plan/mosaics.json`. It stays one target to the scheduler: its goal is per panel, so 2 h on four panels is 8 h. Each panel is shot under its own name (`NGC 7000 P2`), so the journal and the library count its accepted integration across nights and restarts. AstroPhoto Studio's report feeds back the frames its grading refused and any panel that left a hole in the coverage. The agent's tools are `plan_mosaic`, `get_mosaic_progress`, `get_next_mosaic_panel`, `start_native_mosaic` and `process_mosaic`.
+
+Panels are planned as squares of the frame's short side unless the scope is in EQ mode and `mosaicCameraAngleDeg` is set (a rectangle only holds its place when its orientation is known); in alt-az the overlap is widened too. Panel-by-panel GoTo is the default on both scopes. `mosaicAllowNative` lets the firmware's own mosaic run when the target fits inside it (Dwarf 3: 1.8 × 1.8 frames, EQ only; Seestar: `mosaic` of `iscope_start_view`); their scale units are not confirmed on hardware, see `devices/README.md`.
+
+**Cropping.** When a target spans at most `roiCropMaxFillPct` of the frame, the processing request carries `roi_crop_percent`: the percentage of the frame's width and height to keep, from the catalog size plus `roiCropMarginPct`, so there is room to frame it tighter afterwards. AstroPhoto Studio does the crop.
+
 ## Validation status
 
 **Dwarf 3** (firmware 1.5.3): connection, notifications and time/location sync; motors, joystick mapping and stop; both live streams and full-resolution grabs; every camera parameter read back from the device; photo, burst, video, autofocus, single-step and infinity focus; object tracking; album, FITS viewing and analysis, session listing and transfer with calibration frames; live stacking with the preview stream; weather, planning and lookup; the agent end to end with tool calls and vision. Plate-solve GoTo, real stacking captures, astro autofocus, EQ polar alignment, sentry mode, Sun/Moon tracking, timelapse and the star-focus pair are implemented from the protocol and tested against synthetic star fields and a simulated focuser; they had not all been exercised under a real sky when this was written.
@@ -286,14 +296,3 @@ Issues, questions, and pull requests are welcome, especially from people with ha
 ## License
 
 MIT for Astrocontroller's own code (see `package.json`). Vendored components keep their own licences, listed above.
-
-## Mosaics and target cropping
-
-Both are off by default and switched on globally (Plan tab, **Settings → Mosaics & cropping**) or per target (a program target's **Edit**: on, off, or *as the settings*). A target's own choice wins.
-
-**Mosaics.** A program target too big for the frame (catalog size plus a margin, against the connected scope's field) becomes a fixed grid of panels, kept in `DATA_DIR/plan/mosaics.json`. It stays one target to the scheduler: its goal is per panel, so 2 h on four panels is 8 h. Each panel is shot under its own name (`NGC 7000 P2`), so the journal and the library count its accepted integration across nights and restarts. AstroPhoto Studio's report feeds back the frames its grading refused and any panel that left a hole in the coverage. The agent's tools are `plan_mosaic`, `get_mosaic_progress`, `get_next_mosaic_panel`, `start_native_mosaic` and `process_mosaic`.
-
-Panels are planned as squares of the frame's short side unless the scope is in EQ mode and `mosaicCameraAngleDeg` is set (a rectangle only holds its place when its orientation is known); in alt-az the overlap is widened too. Panel-by-panel GoTo is the default on both scopes. `mosaicAllowNative` lets the firmware's own mosaic run when the target fits inside it (Dwarf 3: 1.8 × 1.8 frames, EQ only; Seestar: `mosaic` of `iscope_start_view`); their scale units are not confirmed on hardware, see `devices/README.md`.
-
-**Cropping.** When a target spans at most `roiCropMaxFillPct` of the frame, the processing request carries `roi_crop_percent`: the percentage of the frame's width and height to keep, from the catalog size plus `roiCropMarginPct`, so there is room to frame it tighter afterwards. AstroPhoto Studio does the crop.
-
