@@ -2,6 +2,7 @@
  * Weather: is it safe to leave the telescope out tonight?
  *  - the Rain Guard, which the server runs (it keeps watching with no page open); this page shows
  *    it and, on a device that listens, sounds its alarm;
+ *  - the next few nights in a word each (the outlook strip);
  *  - the night safety report, hour by hour from sunset to sunrise;
  *  - radar and infrared satellite imagery around the site.
  *
@@ -14,6 +15,7 @@ import { on } from './bus.js';
 import { state, isPanelActive } from './state.js';
 import { showScreen } from './shell.js';
 import { WxMap } from './wxmap.js';
+import { outlookHtml } from './outlook.js';
 import { temp, delta, speed, speedN, speedUnit, precip, imperial, settingUnit, settingToView, settingFromView } from './units.js';
 
 const DEVICE_KEY = 'guardDevice';
@@ -380,6 +382,21 @@ async function loadSafety() {
   }
 }
 
+// ---------------------------------------------------------------- the next few nights
+let outlookSeq = 0;
+
+async function loadOutlook() {
+  const el = $('#outlook');
+  const mine = ++outlookSeq;
+  try {
+    const r = await api('weather/outlook');
+    if (mine !== outlookSeq) return;
+    el.innerHTML = outlookHtml(r);
+  } catch (e) {
+    if (mine === outlookSeq) el.innerHTML = `<span class="muted small">Night outlook: ${esc(e.message)}</span>`;
+  }
+}
+
 // ---------------------------------------------------------------- imagery
 const radar = new WxMap($('#map-radar'), { minZoom: 4, maxZoom: 7, zoom: 7 });
 const sat = new WxMap($('#map-sat'), { minZoom: 3, maxZoom: 6, zoom: 5 });
@@ -459,11 +476,13 @@ $('#btn-wx-play').onclick = (e) => {
 $('#btn-wx-reload').onclick = () => {
   loadImagery(true);
   loadSafety();
+  loadOutlook();
 };
 
 // ---------------------------------------------------------------- tab life
 on('tab', (name) => {
   if (name !== 'weather') return;
+  loadOutlook();
   loadSafety();
   loadImagery();
   if (!guard) api('guard').then(renderGuardState, (e) => ($('#guard-text').textContent = e.message));
@@ -483,6 +502,7 @@ export function startGuardWatch() {
   setInterval(watchdog, WATCHDOG_MS);
   setInterval(() => {
     if (isPanelActive('weather')) {
+      loadOutlook();
       loadSafety();
       loadImagery();
     }

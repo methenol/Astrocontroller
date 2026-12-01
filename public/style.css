@@ -535,6 +535,18 @@ label.file { cursor: pointer; border: 1px solid var(--line); border-radius: 9px;
 .chip-guard.watch { color: var(--warn); }
 .chip-guard.alarm, .chip-guard.fault { color: #fff; background: #7f1d1d; border-color: var(--err); }
 
+/* the next few nights in a word each (Weather tab) */
+.outlook-card { padding: 10px 12px; }
+.outlook { display: flex; gap: 6px; overflow-x: auto; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+.outlook-n { flex: 1 0 10.5em; scroll-snap-align: start; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 10px; }
+.outlook-n + .outlook-n { border-left: 1px solid var(--line); border-radius: 0; }
+.outlook-n svg { flex: none; width: 40px; height: 40px; color: var(--text); }
+.outlook-n .ol-day { font-size: 12px; color: var(--muted); line-height: 1.2; }
+.outlook-n .ol-cond { font-size: 15px; font-weight: 650; line-height: 1.25; }
+.outlook-n .ol-sub { font-size: 11px; color: var(--muted); line-height: 1.2; margin-top: 2px; white-space: nowrap; }
+.outlook-n.good .ol-cond { color: var(--ok); }
+.outlook-n.bad .ol-cond { color: var(--warn); }
+.outlook-n.danger .ol-cond { color: var(--err); }
 .safety-verdict { font-size: 14px; font-weight: 600; margin: 4px 0; }
 .safety-verdict.safe { color: var(--ok); }
 .safety-verdict.caution { color: var(--warn); }

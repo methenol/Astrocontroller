@@ -17,9 +17,19 @@ const DEFAULT_NIGHT_MS = 10 * 3600e3;
 const CLEAR_SCORE = 60;
 
 const service = new WeatherService({ units: config.units });
+/**
+ * The Weather tab's outlook of the next few nights reads further ahead than tonight's work needs:
+ * its own fetch and cache, so the Rain Guard, the planner and the duty loop keep their 3 days.
+ */
+const OUTLOOK_DAYS = 6;
+const outlookService = new WeatherService({ units: config.units, days: OUTLOOK_DAYS });
 
 export function forecast(site: Site, tz: string): Promise<Forecast> {
   return service.forecast(site, tz);
+}
+
+export function outlookForecast(site: Site, tz: string): Promise<Forecast> {
+  return outlookService.forecast(site, tz);
 }
 
 export interface Window {

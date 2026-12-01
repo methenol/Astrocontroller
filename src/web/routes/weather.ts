@@ -3,6 +3,7 @@ import express, { type Router } from 'express';
 import { config } from '../../config.js';
 import * as weather from '../../astro/weather.js';
 import { nightSafety } from '../../astro/weather/safety.js';
+import { nightOutlook } from '../../astro/weather/outlook.js';
 import { GuardSettingsSchema, type RainGuard } from '../../astro/weather/guard.js';
 import { route, body } from '../http.js';
 import { unitFormat } from '../../util/units.js';
@@ -17,6 +18,14 @@ export function weatherRoutes({ scope }: WebContext, guard: RainGuard): Router {
     route(async () => {
       const site = requireSite(scope);
       return nightSafety(await weather.forecast(site, tz()), site, tz(), guard.settings, new Date(), unitFormat(config.units));
+    }),
+  );
+
+  api.get(
+    '/weather/outlook',
+    route(async () => {
+      const f = await weather.outlookForecast(requireSite(scope), tz());
+      return { nights: nightOutlook(f.hours, tz()), fetchedAt: f.fetchedAt, ageMin: f.ageMin, stale: f.stale, staleError: f.staleError };
     }),
   );
 

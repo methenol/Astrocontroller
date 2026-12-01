@@ -125,14 +125,14 @@ export function cloudMedians(raw: unknown): CloudMedians {
   return out;
 }
 
-async function fetchCloudMedians(site: Site, urls: ProviderUrls, f?: Fetch): Promise<CloudMedians> {
+async function fetchCloudMedians(site: Site, urls: ProviderUrls, f?: Fetch, days = 3): Promise<CloudMedians> {
   const q = new URLSearchParams({
     latitude: String(site.lat),
     longitude: String(site.lon),
     hourly: CLOUD_VARS.join(','),
     models: CLOUD_MODELS.join(','),
     timezone: 'UTC',
-    forecast_days: '3',
+    forecast_days: String(days),
     past_hours: '2',
   });
   return cloudMedians(await getJson(`${urls.openMeteo}?${q}`, { fetch: f }));
@@ -152,18 +152,19 @@ function applyMedians(om: OpenMeteo, med: CloudMedians): void {
   if (om.current && now != null) om.current.cloud_cover = now;
 }
 
-export async function fetchOpenMeteo(site: Site, urls: ProviderUrls, f?: Fetch): Promise<OpenMeteo> {
+/** `days`: how far ahead (3 for tonight's work; the Weather tab's outlook asks for more). */
+export async function fetchOpenMeteo(site: Site, urls: ProviderUrls, f?: Fetch, days = 3): Promise<OpenMeteo> {
   const q = new URLSearchParams({
     latitude: String(site.lat),
     longitude: String(site.lon),
     hourly: HOURLY.join(','),
     current: CURRENT.join(','),
     timezone: 'UTC',
-    forecast_days: '3',
+    forecast_days: String(days),
     past_hours: '2',
   });
   // the cloud medians are asked for alongside; when they cannot be had, the default model's clouds stand
-  const medP = fetchCloudMedians(site, urls, f).catch((err: unknown) => {
+  const medP = fetchCloudMedians(site, urls, f, days).catch((err: unknown) => {
     log.warn(`cloud cover from several models unavailable (${errMsg(err)}); using Open-Meteo's default model`);
     return null;
   });

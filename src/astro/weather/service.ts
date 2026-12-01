@@ -65,6 +65,8 @@ export interface WeatherOptions {
   now?: () => number;
   /** how the hours' issues state amounts (metric by default) */
   units?: Units;
+  /** days of forecast fetched (3 by default) */
+  days?: number;
 }
 
 export class WeatherService {
@@ -156,7 +158,7 @@ export class WeatherService {
       log.debug(`7timer unavailable: ${errMsg(err)}`);
       return NO_SEEING;
     });
-    const om = await fetchOpenMeteo(site, this.urls, this.opts.fetch);
+    const om = await fetchOpenMeteo(site, this.urls, this.opts.fetch, this.opts.days ?? 3);
     let timer: NodeJS.Timeout | undefined;
     const giveUp = new Promise<AstroMap>((resolve) => {
       timer = setTimeout(() => resolve(NO_SEEING), SEEING_WAIT_MS);
