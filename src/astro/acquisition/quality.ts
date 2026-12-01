@@ -64,6 +64,13 @@ export const ROUND_MIN = 0.7;
 export const CLIPPED_PCT = 0.5;
 /** a point within this share of the best is a tie, settled for the shorter sub */
 export const TIE = 0.97;
+/**
+ * A running stack is restarted onto the measured best only when its own (tested) setting scores
+ * under this share of it: ~16% more integration for the same SNR. Between this and TIE the engine's
+ * pick drifts with the window and forecast (2026-11-30, S30 Pro on NGC 1499: 20 s scored 0.95 at
+ * 02:07 and 0.98 at 02:24): restarting on it would flip a stack back and forth for nothing.
+ */
+export const RESTART = 0.93;
 /** an untested sub must promise this much over the best tested one before it is worth a point */
 const EDGE_GAIN = 1.03;
 /** a cohort's sky this far from its filter's median (×) is cloud or haze */

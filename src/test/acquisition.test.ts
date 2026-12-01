@@ -535,4 +535,17 @@ describe('the measured sub outranks the swamp rule', () => {
   ];
   test('running 30 s within the tie of the measured 20 s: keep, no restart', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 20 }, { filter: 'IRCUT', gain: 200, subS: 30 }, false, table), 'keep'));
   test('running 60 s, 10% under the best: change', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 20 }, { filter: 'IRCUT', gain: 200, subS: 60 }, false, table), 'sub'));
+  // 2026-11-30, S30 Pro on NGC 1499: 20 s scored 0.95 at 02:07 (CHANGE to 30 s), 0.98 at 02:24
+  const drift = [
+    { filter: 'IRCUT', gain: 200, subS: 30, relative: 1, tested: true },
+    { filter: 'IRCUT', gain: 200, subS: 60, relative: 0.97, tested: true },
+    { filter: 'IRCUT', gain: 200, subS: 20, relative: 0.95, tested: true },
+    { filter: 'LP', gain: 200, subS: 30, relative: 0.72, tested: true },
+    { filter: 'IRCUT', gain: 200, subS: 10, relative: 0.7, tested: true },
+  ];
+  test('running 20 s at 0.95, past the tie but inside the restart margin: keep', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, running, false, drift), 'keep'));
+  test('running 10 s at 0.70: change the sub', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'IRCUT', gain: 200, subS: 10 }, false, drift), 'sub'));
+  test('running LP 30 s at 0.72: change the setting', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'LP', gain: 200, subS: 30 }, false, drift), 'setting'));
+  test('running an untested sub: change', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'IRCUT', gain: 200, subS: 5 }, false, drift), 'sub'));
+  test('another filter scoring inside the restart margin: keep', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'LP', gain: 200, subS: 30 }, false, [...drift, { filter: 'LP', gain: 200, subS: 30, relative: 0.95, tested: true }].filter((t) => t.relative !== 0.72)), 'keep'));
 });
