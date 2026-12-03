@@ -543,6 +543,27 @@ describe('night journal: the recorder', () => {
     assert.ok(st.altStart !== undefined && st.moonIllumPct !== undefined);
   });
 
+  test("the stack's filter is the one the device reads at its start, not the state's flag (LP logged as IRCUT, 2026-11-27 Soul Nebula)", async () => {
+    const journal = new Journal({ dir: dir() });
+    const probe = new FakeProbe() as FakeProbe & { stackFilter(): Promise<string | null> };
+    probe.stackFilter = async () => 'LP';
+    let t = t0;
+    const rec = new JournalRecorder({ journal, probe, site: () => SITE, now: () => t, settleMs: 0 });
+    rec.observe();
+    probe.set((x) => (x.goto = { state: 'running', target: 'IC 1848' }));
+    rec.observe();
+    t += 60e3;
+    probe.set((x) => (x.goto = { state: 'complete', target: 'IC 1848' }));
+    rec.observe();
+    t += 5e3;
+    probe.set((x) => (x.stack = { running: true, target: 'IC 1848', stacked: 0, rejected: 0, subS: 60, filter: 'IRCUT' }));
+    rec.observe();
+    await new Promise((r) => setImmediate(r));
+    const s = journal.night(night).sessions[0];
+    assert.equal(s.stats.filter, 'LP');
+    assert.equal(s.marks.find((m) => m.kind === 'stack-start')?.text, 'stacking 60 s subs, LP');
+  });
+
   test('a restart during a stack carries on with the open session: one session, the scope\'s frames counted once (2026-11-18 C 20)', () => {
     const d = dir();
     const probe = new FakeProbe();

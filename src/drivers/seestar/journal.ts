@@ -2,6 +2,7 @@
 import { analyze } from '../../media/images.js';
 import type { JournalProbe, OpState, ScopeSnapshot } from '../../night/recorder.js';
 import type { Seestar } from './device.js';
+import { canonicalFilter, knownFilter, seestarWheel } from './filters.js';
 import { isStacking, TERMINAL_STATES } from './model.js';
 
 function op(scope: Seestar, name: string): OpState {
@@ -35,7 +36,8 @@ export function seestarProbe(scope: Seestar): JournalProbe {
           rejected: st.stack.dropped,
           subS: subS(scope),
           gain: st.view.gain,
-          filter: st.view.lpFilter === undefined ? undefined : st.view.lpFilter ? 'LP' : 'IRCUT',
+          // the wheel's slot; the view's lp_filter flag only when the wheel was never read (it reads false with LP in)
+          filter: knownFilter(scope) ?? (st.view.lpFilter === undefined ? undefined : st.view.lpFilter ? 'LP' : 'IRCUT'),
           camera: 'tele',
           error: st.stack.lastError,
         },
@@ -44,6 +46,12 @@ export function seestarProbe(scope: Seestar): JournalProbe {
     },
     on: (e, f) => scope.on(e, f),
     off: (e, f) => scope.off(e, f),
+    async stackFilter() {
+      if (!scope.state.connected || scope.state.released) return null;
+      const w = await seestarWheel(scope);
+      const slot = w.position !== null ? w.slots[w.position] : undefined;
+      return slot !== undefined ? canonicalFilter(slot) : null;
+    },
     async assessStack() {
       if (!scope.state.connected) return null;
       const { image } = await scope.grabImage('tele', 'stacked');

@@ -20,9 +20,25 @@ export interface Wheel {
   slots: string[];
 }
 
+/**
+ * The wheel as last read or set, per scope: the filter actually in. The view's lp_filter flag is
+ * not it: a wheel put on LP by set_wheel_position, with a GoTo's lp_filter=true, still had the view
+ * report lp_filter false, and the journal wrote IRCUT for LP stacks (S50 Pro, Soul Nebula, 2026-11-22/27).
+ */
+const lastWheel = new WeakMap<Seestar, Wheel>();
+
 export async function seestarWheel(scope: Seestar): Promise<Wheel> {
   const [pos, names] = await Promise.all([scope.raw('get_wheel_position'), scope.raw('get_wheel_slot_name')]);
-  return { position: typeof pos.result === 'number' ? pos.result : null, slots: Array.isArray(names.result) ? (names.result as unknown[]).map(String) : [] };
+  const w = { position: typeof pos.result === 'number' ? pos.result : null, slots: Array.isArray(names.result) ? (names.result as unknown[]).map(String) : [] };
+  if (w.slots.length) lastWheel.set(scope, w);
+  return w;
+}
+
+/** The filter in the wheel as last read or set (IRCUT, LP, dark), or undefined when the wheel was never read. */
+export function knownFilter(scope: Seestar): string | undefined {
+  const w = lastWheel.get(scope);
+  const slot = w && w.position !== null ? w.slots[w.position] : undefined;
+  return slot !== undefined ? canonicalFilter(slot) : undefined;
 }
 
 /** The slot holding a filter, by its name or the app's name for it (IRCUT, LP, dark); -1 when none. */
@@ -66,6 +82,7 @@ export async function setSeestarFilter(scope: Seestar, filter: string, o: { keep
   const change = async () => {
     const r = await scope.raw('set_wheel_position', [i]);
     if (r.error) throw new Error(`set_wheel_position ${i}: ${typeof r.error === 'string' ? r.error : JSON.stringify(r.error)}`);
+    lastWheel.set(scope, { position: i, slots: w.slots });
   };
   const from = w.position !== null && w.slots[w.position] !== undefined ? canonicalFilter(w.slots[w.position]) : null;
   const to = canonicalFilter(w.slots[i]);

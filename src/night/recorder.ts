@@ -51,6 +51,8 @@ export interface JournalProbe {
   snapshot(): ScopeSnapshot;
   on(event: 'state', f: () => void): unknown;
   off(event: 'state', f: () => void): unknown;
+  /** the filter actually in, read from the device now (the snapshot's may be a stale or wrong flag); null when it cannot */
+  stackFilter?(): Promise<string | null>;
   /** measure the stack the scope holds (stars, HFR, background); null when it cannot */
   assessStack?(): Promise<Omit<StackQuality, 'at'> | null>;
 }
@@ -311,8 +313,26 @@ export class JournalRecorder {
     c.baseRejected = cur.stack.rejected ?? 0;
     Object.assign(st, { subS: cur.stack.subS ?? st.subS, gain: cur.stack.gain ?? st.gain, filter: cur.stack.filter ?? st.filter, camera: cur.stack.camera ?? st.camera });
     if (st.altStart === undefined) this.position(c.s, t, 'start');
-    this.mark({ at: t, kind: 'stack-start', text: `stacking${cur.stack.subS ? ` ${cur.stack.subS} s subs` : ''}${cur.stack.filter ? `, ${cur.stack.filter}` : ''}${prev === null ? ' (already running when the recorder started)' : ''}` });
+    const startText = (filter: string | undefined) => `stacking${cur.stack.subS ? ` ${cur.stack.subS} s subs` : ''}${filter ? `, ${filter}` : ''}${prev === null ? ' (already running when the recorder started)' : ''}`;
+    this.mark({ at: t, kind: 'stack-start', text: startText(cur.stack.filter) });
+    const mark = c.s.marks[c.s.marks.length - 1];
     void this.skyAt(c.s, t);
+    void this.confirmFilter(c.night, c.s, mark, startText);
+  }
+
+  /** The filter read from the device at the stack's start replaces the snapshot's when they differ (the session's and its stack-start mark's). */
+  private async confirmFilter(night: string, s: JournalSession, mark: JournalSession['marks'][number] | undefined, text: (f: string) => string): Promise<void> {
+    if (!this.d.probe.stackFilter) return;
+    try {
+      const f = await Promise.race([this.d.probe.stackFilter(), new Promise<null>((r) => setTimeout(() => r(null), ASSESS_TIMEOUT_MS).unref?.())]);
+      if (!f || f === s.stats.filter) return;
+      log.info(`${s.target}: the stack's filter is ${f} (the state said ${s.stats.filter ?? 'nothing'})`);
+      s.stats.filter = f;
+      if (mark?.kind === 'stack-start') mark.text = text(f);
+      this.d.journal.changed(night);
+    } catch (e) {
+      log.debug(`stack filter: ${errMsg(e)}`);
+    }
   }
 
   private stackStats(s: JournalSession, snap: ScopeSnapshot, t: number): void {
