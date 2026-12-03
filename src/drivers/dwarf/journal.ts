@@ -6,6 +6,7 @@ import { PARAMS_RANGE } from './wire/generated/params.generated.js';
 import { astroState } from './controller/util.js';
 import type { TelescopeState } from './controller/state.js';
 import type { Dwarf } from './device.js';
+import { filterOf } from '../../media/focus.js';
 
 const ACTIVE = new Set(['running', 'plate_solving', 'stopping']);
 /** A one-click GoTo's stage reads as ended about 40 ms before tracking is reported: not an end until this long has passed. */
@@ -68,6 +69,12 @@ export function dwarfProbe(dwarf: Dwarf, hub: StreamHub): JournalProbe {
     },
     on: (e, f) => dwarf.on(e, f),
     off: (e, f) => dwarf.off(e, f),
+    // the Dwarf's state carries no filter: read the tele camera's at the stack's start, by the short name the library uses (VIS, Astro, Duo-Band)
+    async stackFilter() {
+      if (!dwarf.state.connected || dwarf.state.released) return null;
+      const f = await filterOf(dwarf);
+      return f ? f.replace(/\s*\(.*\)\s*$/, '') : null;
+    },
     async assessStack() {
       if (!dwarf.state.connected) return null;
       const { img } = await loadImage('stack', hub);

@@ -236,7 +236,10 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
   try {
     // a driver's own reference (a dark shot the way its subs were) stands before the scope's darks
     const reference = shot.reference?.files.length ? shot.reference.files.map((f) => readRaw(fs.readFileSync(f), path.basename(f))) : undefined;
-    const c = await analyzeCohort({ ...r.cohort, refCache }, frames, bytes, { swamp: r.swamp, stars: true, durationS: p.subS, reference, referenceFrom: shot.reference?.from });
+    // the sky through the filter, never the target: DSD's narrowband reading (σ² + τ², level μ + τ) counts the
+    // nebula, gradients and star wings as sky, and charged every LP / Duo-Band cohort the target's own light as
+    // noise, so the broadband filter won the comparison on every profile (S30 Pro LP at 2.2× its Poisson noise)
+    const c = await analyzeCohort({ ...r.cohort, refCache }, frames, bytes, { swamp: r.swamp, stars: true, durationS: p.subS, reference, referenceFrom: shot.reference?.from, narrowband: false });
     recordSubLength(c.sample);
     const eSky = Math.max(1e-9, c.skyEPerS);
     let modelMoonless: number | null = null;

@@ -41,6 +41,7 @@ import { planWindow, nightKey, journalNight, hm, dur, type PlanWindow } from './
 import { buildCalendar, type CalendarOptions } from './calendar.js';
 import { solveNight, alternatesAt, rankCandidates, quadrantOf, SLOT_MIN, type Block, type BlockTarget, type Candidate, type Hold, type Quadrant, type Solved, type Alternate, type SolveInput, type TargetAdvice } from './solver.js';
 import { collected, learn, type Learned } from './progress.js';
+import { loadCollectingFilters, recordCollectingFilters } from './collecting-filter.js';
 import { qualityFor, targetInfo, type FactsSource, type LiveFacts } from '../astro/acquisition/index.js';
 import { pointsDurationS } from '../astro/acquisition/quality.js';
 import { qualityJob } from '../astro/acquisition/probe.js';
@@ -110,14 +111,24 @@ interface NightFile {
 
 /**
  * What each target has collected towards its goal: through the filter the owner set for it in the
- * program (an Astro night does not count towards a Duo-Band goal); a target on "auto", and a
- * filler, counts every filter.
+ * program (an Astro night does not count towards a Duo-Band goal); a target on "auto", through the
+ * filter the quality engine measured for it (collecting-filter.ts: subs through different filters
+ * do not stack together), every filter until it is measured; a filler counts every filter.
  */
+/** The filter a program target is collected through: the owner's, else the quality engine's measured one, else "auto" (not measured yet). */
+function collectingFilter(t: Pick<ProgramTarget, 'name' | 'filter'>, measured = loadCollectingFilters()): string | undefined {
+  if (t.filter && t.filter !== 'auto') return t.filter;
+  return measured[targetKey(t.name)]?.filter ?? t.filter;
+}
+
 function programProgress(journal: Journal | null, now: number): ReturnType<typeof collected> {
   const filters = new Map<string, string>();
+  const measured = loadCollectingFilters();
   for (const t of loadProgram()) {
     const key = targetKey(t.name);
-    if (t.filter && t.filter !== 'auto' && !filters.has(key)) filters.set(key, t.filter);
+    if (filters.has(key)) continue;
+    const f = collectingFilter(t, measured);
+    if (f && f !== 'auto') filters.set(key, f);
   }
   for (const [key, filter] of panelFilters()) filters.set(key, filter);
   return collected(journal, { filterOf: (key) => filters.get(key), tonight: journalNight(now) });
@@ -339,7 +350,6 @@ export class PlanService extends SafeEmitter {
     const defaults = planDefaults();
     const moonIllum = sky.moonState(site, new Date((w.start.getTime() + w.end.getTime()) / 2)).illuminationPercent / 100;
     const glassFilters = defaults.filter ? [defaults.filter] : defaults.filters.length ? defaults.filters : ['none'];
-    const progress = programProgress(this.d.journal, this.now());
     const list: Candidate[] = [];
     const excluded: NonNullable<SolveInput['excluded']> = [];
     const program = loadProgram();
@@ -347,7 +357,7 @@ export class PlanService extends SafeEmitter {
     const userRests = loadRest().filter((r) => r.role === 'snoozed' || r.role === 'done');
     const restDays = restSettings().restDays;
     // the collection quality engine's measured filter for the night (the target's own cohorts, any night within VALID_DAYS): it wins over the catalog's guess
-    const measuredFilter = (t: ProgramTarget): string | undefined => {
+    const measuredOf = (t: ProgramTarget): string | undefined => {
       if (!facts || (t.filter && t.filter !== 'auto')) return undefined;
       try {
         return qualityFor({ facts, site, target: targetInfo(t.name), from: w.start, to: w.end, conditions, filterMode: 'auto', journal: this.d.journal, cloudFloor: loadSettings().weatherMinScore, now: this.now() }).answer.settings?.filter;
@@ -355,6 +365,16 @@ export class PlanService extends SafeEmitter {
         return undefined;
       }
     };
+    // solved before the progress: a target's progress counts only the filter it is collected through
+    const measured = new Map<string, string>();
+    for (const t of program) {
+      if (!t.enabled) continue;
+      const f = measuredOf(t);
+      if (f) measured.set(targetKey(t.name), f);
+    }
+    recordCollectingFilters(measured, this.now());
+    const measuredFilter = (t: ProgramTarget) => measured.get(targetKey(t.name));
+    const progress = programProgress(this.d.journal, this.now());
     for (const target of program) {
       const key = targetKey(target.name);
       const prog = progress.get(key);
@@ -666,7 +686,7 @@ export class PlanService extends SafeEmitter {
     let changed = 0;
     for (const t of loadProgram()) {
       if (t.goalMode !== 'snr' || t.snrGoal === undefined) continue;
-      const g = goalForSnr(site, t, t.snrGoal, t.filter);
+      const g = goalForSnr(site, t, t.snrGoal, collectingFilter(t));
       if (g && g.goalMin !== t.goalMin) {
         setEstimatedGoal(t.id, g.goalMin);
         changed++;
@@ -685,7 +705,7 @@ export class PlanService extends SafeEmitter {
       return t;
     }
     noteRigFacts(this.lastFacts ?? (await this.facts()));
-    const g = goalForSnr(site, t, t.snrGoal, t.filter);
+    const g = goalForSnr(site, t, t.snrGoal, collectingFilter(t));
     return (g && setEstimatedGoal(t.id, g.goalMin)) || t;
   }
 
@@ -1233,7 +1253,7 @@ export class PlanService extends SafeEmitter {
       const collectedMin = mp ? Math.round(mp.acceptedS / 60) : (c?.totalMin ?? 0);
       // the SNR the integration reaches: per panel for a mosaic (each panel is its own stack)
       const panels = mp && project ? Math.max(1, project.panels.length) : 1;
-      const rate = site ? snrRate(site, target, target.filter) : null;
+      const rate = site ? snrRate(site, target, collectingFilter(target)) : null;
       const snr: ProgramSnr | null = rate
         ? { perSqrtMin: Math.round(rate.snrPerSqrtMin * 1000) / 1000, collected: snrAfter(rate, collectedMin / panels), atGoal: snrAfter(rate, t.goalMin / panels), level: snrLevel(target.goalMode === 'snr' && target.snrGoal !== undefined ? target.snrGoal : snrAfter(rate, t.goalMin / panels)), filter: rate.filter, basis: rate.basis }
         : null;

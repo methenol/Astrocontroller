@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { resolveRig } from '../astro/acquisition/devices.js';
-import { INITIAL_POINTS_MAX, VALID_DAYS, initialPoints, solveQuality, validate, type QualityInput } from '../astro/acquisition/quality.js';
+import { INITIAL_POINTS_MAX, VALID_DAYS, initialPoints, skyNoiseRate, solveQuality, validate, type QualityInput } from '../astro/acquisition/quality.js';
 import { forgetQuality, qualitySamples, recordQuality, resetStoreCache, type QualitySample } from '../astro/acquisition/store.js';
 import { probing, qualityJob, startQualityJob, whileProbing } from '../astro/acquisition/probe.js';
 import type { SkySlice, TargetInfo } from '../astro/acquisition/advise.js';
@@ -257,5 +257,26 @@ describe('collection quality: per target, out of the journal', () => {
     });
     const night = sky.localDate(w.sunset!, config.observer.timezone);
     assert.equal(journal.night(night).sessions.length, 0);
+  });
+});
+
+describe('quality: the sky noise a cohort stands for', () => {
+  const g = 0.0254510410528073;
+  test('a scatter in line with its level is the sky noise, the dark current taken off', () => {
+    // the Soul Nebula's IRCUT cohort, 2026-11-30: 392 ADU²/s scatter, 12.4 ADU/s level
+    const n = skyNoiseRate({ skyVarAduPerS: 392.3521, skyAduPerS: 12.4375, ePerAdu: g }, 0.09);
+    assert.ok(Math.abs(n - (392.3521 * g * g - 0.09)) < 1e-9);
+  });
+  test('a scatter no wider than the read noise is not a black sky: the level stands (S50 Pro M 42, 2026-11-18)', () => {
+    const s = { skyVarAduPerS: 0, skyAduPerS: 3.2, ePerAdu: g };
+    assert.ok(Math.abs(skyNoiseRate(s, 0.09) - 3.2 * g) < 1e-9);
+  });
+  test('a scatter many times the level (a moonlit gradient) is not the sky either', () => {
+    // the Soul Nebula under a 99% Moon, 2026-11-23: 4.7× its Poisson rate
+    const s = { skyVarAduPerS: 71999.7475, skyAduPerS: 361.9285, ePerAdu: 0.023857435179156863 };
+    assert.ok(Math.abs(skyNoiseRate(s, 0.09) - 361.9285 * 0.023857435179156863) < 1e-9);
+  });
+  test('without a level above the reference the scatter is all there is', () => {
+    assert.equal(skyNoiseRate({ skyVarAduPerS: 0, skyAduPerS: -2, ePerAdu: g }, 0.09), 1e-6);
   });
 });

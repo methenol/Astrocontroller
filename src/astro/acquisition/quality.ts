@@ -340,6 +340,25 @@ function interpAt(pts: Array<{ t: number; v: number }>, t: number): { v: number;
   return { v: last.v, beyond: null };
 }
 
+/** a cohort's sky noise from its scatter is trusted within this range of the Poisson rate its level implies */
+export const NOISE_TO_LEVEL_RANGE: readonly [number, number] = [0.25, 4];
+
+/**
+ * A cohort's sky noise rate, e⁻/px/s without the dark current: from its scatter, unless the scatter
+ * cannot say. A scatter no wider than the read noise (read noise over-estimated from a 5-frame
+ * master) or under the dark current left nothing, and the old floor of 1e-6 took the sky for black
+ * (22 S50 Pro cohorts: M 42, M 81, M 31, LBN 733…); a scatter widened by a moonlit gradient read 4-12×
+ * the sky (Soul Nebula, M 42, Sh2-206 under a full Moon). Out of NOISE_TO_LEVEL_RANGE of the level's
+ * Poisson rate, the level stands: the sky above the reference, which already left the dark out.
+ */
+export function skyNoiseRate(s: Pick<QualitySample, 'skyVarAduPerS' | 'skyAduPerS' | 'ePerAdu'>, darkE: number): number {
+  const fromScatter = s.skyVarAduPerS * s.ePerAdu ** 2 - darkE;
+  const fromLevel = Math.max(0, s.skyAduPerS) * s.ePerAdu;
+  if (!(fromLevel > 0)) return Math.max(1e-6, fromScatter);
+  const r = fromScatter / fromLevel;
+  return r >= NOISE_TO_LEVEL_RANGE[0] && r <= NOISE_TO_LEVEL_RANGE[1] ? fromScatter : fromLevel;
+}
+
 /** The solve: groups by filter and gain, every offered sub scored over the block, and what more would settle it. */
 export function solveQuality(i: QualityInput): QualityAnswer {
   const { rig, target, site, zenithSqm } = i;
@@ -386,7 +405,7 @@ export function solveQuality(i: QualityInput): QualityAnswer {
       if (!gs.length) continue;
       const sensor = rig.sensorAt(gain);
       const darkE = sensor.darkCurrentEPerS;
-      const noiseE = (s: QualitySample) => Math.max(1e-6, s.skyVarAduPerS * s.ePerAdu ** 2 - darkE);
+      const noiseE = (s: QualitySample) => skyNoiseRate(s, darkE);
       const models = (s: QualitySample) => modelSky(rig, f, zenithSqm, { altDeg: s.cond.altDeg, moon: condMoon(s.cond), transparencyIdx: s.cond.transparencyIdx });
       const hist = history.filter((s) => filterName(rig, s.filter) === f.name && (!rig.gainSettable || s.gain === gain));
       const dark = hist.filter((s) => { const m = models(s); return m.moon < 0.1 * m.moonless; });
