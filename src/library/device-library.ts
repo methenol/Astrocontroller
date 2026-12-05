@@ -20,6 +20,8 @@ export interface DeviceLibrary {
   readonly label: string;
   /** The capture sessions on the telescope, newest first. */
   listSessions(withCounts: boolean): Promise<{ sessions: DeviceSessionEntry[]; otherFolders: string[] }>;
+  /** Whether two session folders are the same session named differently (a Seestar names it after the earliest sub a listing saw); absent: only the same name is. */
+  sameSession?(a: string, b: string): boolean;
   /** A session by its folder name (or a path ending in one), or the newest for "latest". */
   resolveSession(folderOrLatest: string): Promise<DeviceSession>;
   /** Copy one session (and optionally the camera's calibration masters) into its library folder. */

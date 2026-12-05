@@ -22,6 +22,16 @@ describe('the filter an auto target is collected through', () => {
     fs.rmSync(file, { force: true });
   });
 
+  test('a target whose choice is not settled any more is forgotten: its progress counts every filter again', () => {
+    fs.rmSync(file, { force: true });
+    recordCollectingFilters(new Map([['ic 1805', 'Duo-Band'], ['b 33', 'Astro']]), 1000);
+    // the Duo-Band cohorts were struck out: only Astro is measured on IC 1805 now
+    recordCollectingFilters(new Map(), 2000, ['ic 1805']);
+    assert.equal(loadCollectingFilters()['ic 1805'], undefined);
+    assert.equal(loadCollectingFilters()['b 33'].filter, 'Astro');
+    fs.rmSync(file, { force: true });
+  });
+
   test('a damaged file reads as nothing measured', () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{not json');

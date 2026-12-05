@@ -564,6 +564,25 @@ describe('night journal: the recorder', () => {
     assert.equal(s.marks.find((m) => m.kind === 'stack-start')?.text, 'stacking 60 s subs, LP');
   });
 
+  test("a wheel still in the dark slot at the stack's start is read again until it is out (S50 Pro logged \"dark\", 2026-12-03)", async () => {
+    const journal = new Journal({ dir: dir() });
+    const probe = new FakeProbe() as FakeProbe & { stackFilter(): Promise<string | null> };
+    const reads = ['dark', 'dark', 'IRCUT'];
+    probe.stackFilter = async () => reads.shift() ?? 'IRCUT';
+    let t = t0;
+    const rec = new JournalRecorder({ journal, probe, site: () => SITE, now: () => t, settleMs: 0, filterRetryMs: 5 });
+    rec.observe();
+    probe.set((x) => (x.goto = { state: 'complete', target: 'IC 1848' }));
+    rec.observe();
+    t += 5e3;
+    probe.set((x) => (x.stack = { running: true, target: 'IC 1848', stacked: 0, rejected: 0, subS: 60 }));
+    rec.observe();
+    await new Promise((r) => setTimeout(r, 60));
+    const s = journal.night(night).sessions[0];
+    assert.equal(s.stats.filter, 'IRCUT');
+    assert.equal(s.marks.find((m) => m.kind === 'stack-start')?.text, 'stacking 60 s subs, IRCUT');
+  });
+
   test('a restart during a stack carries on with the open session: one session, the scope\'s frames counted once (2026-11-18 C 20)', () => {
     const d = dir();
     const probe = new FakeProbe();

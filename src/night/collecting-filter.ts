@@ -37,11 +37,20 @@ export function loadCollectingFilters(): Record<string, CollectingFilter> {
   }
 }
 
-/** Record the measured filters of a plan's solve (target key → filter); written only when one changed. */
-export function recordCollectingFilters(chosen: Map<string, string>, now = Date.now()): void {
-  if (!chosen.size) return;
+/**
+ * Record the measured filters of a plan's solve (target key → filter), and forget those whose choice
+ * is not settled any more (a filter of the target left unmeasured: progress counts every filter
+ * meanwhile, not the one filter that happens to be measured); written only when something changed.
+ */
+export function recordCollectingFilters(chosen: Map<string, string>, now = Date.now(), unsettled: Iterable<string> = []): void {
   const all = loadCollectingFilters();
   let changed = false;
+  for (const key of unsettled) {
+    if (!all[key] || chosen.has(key)) continue;
+    log.info(`${key}: its filter is not settled (a filter is left to measure); its progress counts every filter until it is`);
+    delete all[key];
+    changed = true;
+  }
   for (const [key, filter] of chosen) {
     if (all[key]?.filter === filter) continue;
     if (all[key]) log.info(`${key}: now collected through ${filter} (was ${all[key].filter}); its progress counts ${filter} only`);

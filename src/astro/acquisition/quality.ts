@@ -115,6 +115,8 @@ export interface QualityAnswer {
   /** what was solved from: every sitting within VALID_DAYS (at: the newest cohort) */
   set: { at: number; points: number; valid: number; invalid: Array<{ filter: string; gain: number; subS: number; why: string }>; sittings?: number } | null;
   budget: { used: number; max: number };
+  /** filters the target may be shot through that no valid cohort measured yet: the filter choice is not settled while any is left */
+  unmeasuredFilters?: string[];
 }
 
 export interface QualityInput {
@@ -601,7 +603,8 @@ export function solveQuality(i: QualityInput): QualityAnswer {
   } else if (budgetLeft <= 0 && (beyondUp || beyondDown) && !best.tested) {
     why.push('the point budget is spent: the best is extrapolated');
   }
-  return { status, settings: { filter: best.g.filter.name, gain: best.g.gain, subS: best.t }, points, refreshPoints, why, table: table.slice(0, 12), moon, set: setInfo, budget: { used, max: status === 'refresh' ? used + REFRESH_POINTS_MAX : maxPoints } };
+  const unmeasuredFilters = wantedFilters.filter((fName) => !valid.some((s) => filterName(rig, s.filter) === fName));
+  return { status, settings: { filter: best.g.filter.name, gain: best.g.gain, subS: best.t }, points, refreshPoints, why, table: table.slice(0, 12), moon, set: setInfo, budget: { used, max: status === 'refresh' ? used + REFRESH_POINTS_MAX : maxPoints }, unmeasuredFilters };
 }
 
 /** Seconds a list of points takes to shoot, roughly: their subs, the per-sub overhead, and a settings change each. */

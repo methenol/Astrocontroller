@@ -4,7 +4,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { config } from '../config.js';
 import { encodeHeader, frameImage, framePixels, IMG_TYPE, parseHeader } from '../drivers/seestar/frames.js';
-import { nightOf, parseFitsHeader, parseLight, parseStack, seestarStorage, zonedEpochS, type SeestarEntry, type SeestarFiles } from '../drivers/seestar/storage.js';
+import { nightOf, parseFitsHeader, seestarSessionKey, parseLight, parseStack, seestarStorage, zonedEpochS, type SeestarEntry, type SeestarFiles } from '../drivers/seestar/storage.js';
 import { bayerFits } from '../drivers/seestar/capture.js';
 import { superviseStack } from '../drivers/seestar/duty.js';
 import { initialState } from '../drivers/seestar/model.js';
@@ -273,5 +273,25 @@ describe('Seestar stack supervisor', () => {
     off();
     assert.ok(events.some((e) => /recovered/.test(e)));
     assert.equal(stops(), 0);
+  });
+});
+
+describe('Seestar storage: one session, two names', () => {
+  test('folders named from different first subs of one night are the same session (S30 Pro LBN 249, 2026-12-02)', () => {
+    const a = seestarSessionKey('SEESTAR_RAW_TELE_LBN 249_EXP_20_GAIN_200_2026-12-02-20-04-20_IRCUT');
+    assert.ok(a);
+    assert.equal(seestarSessionKey('SEESTAR_RAW_TELE_LBN 249_EXP_20_GAIN_200_2026-12-02-20-04-40_IRCUT'), a);
+    // past midnight is still that night
+    assert.equal(seestarSessionKey('SEESTAR_RAW_TELE_LBN 249_EXP_20_GAIN_200_2026-12-03-01-10-00_IRCUT'), a);
+  });
+  test('another sub length, filter, camera or night is another session', () => {
+    const a = seestarSessionKey('SEESTAR_RAW_TELE_LBN 249_EXP_20_GAIN_200_2026-12-02-20-04-20_IRCUT');
+    for (const b of [
+      'SEESTAR_RAW_TELE_LBN 249_EXP_10_GAIN_200_2026-12-02-21-23-38_IRCUT',
+      'SEESTAR_RAW_TELE_LBN 249_EXP_20_GAIN_200_2026-12-02-20-04-20_LP',
+      'SEESTAR_RAW_WIDE_LBN 249_EXP_20_GAIN_200_2026-12-02-20-04-20_IRCUT',
+      'SEESTAR_RAW_TELE_LBN 249_EXP_20_GAIN_200_2026-12-03-19-35-08_IRCUT',
+    ]) assert.notEqual(seestarSessionKey(b), a, b);
+    assert.equal(seestarSessionKey('DWARF_RAW_TELE_M 42_EXP_15_GAIN_60_2026-11-27-01-04-52-795'), null);
   });
 });

@@ -18,7 +18,7 @@
 import { pickDevice } from '../astro/acquisition/devices.js';
 import { driverSteps } from './procedure.js';
 import { refocusDue } from '../astro/focus-model/index.js';
-import { existingProject, ensureProject, isMosaicOn, mosaicProgress, panelFilters, parentKey, type MosaicProject } from './mosaics.js';
+import { existingProject, ensureProject, isMosaicOn, loadProjects, mosaicProgress, panelFilters, parentKey, type MosaicProject } from './mosaics.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, planDefaults } from '../config.js';
@@ -131,6 +131,11 @@ function programProgress(journal: Journal | null, now: number): ReturnType<typeo
     if (f && f !== 'auto') filters.set(key, f);
   }
   for (const [key, filter] of panelFilters()) filters.set(key, filter);
+  // a mosaic on "auto" collects its panels through its target's settled filter: panels do not stack across filters either
+  for (const p of loadProjects()) {
+    const f = p.filter === 'auto' ? measured[p.targetKey]?.filter : undefined;
+    if (f) for (const x of p.panels) filters.set(targetKey(x.name), f);
+  }
   return collected(journal, { filterOf: (key) => filters.get(key), tonight: journalNight(now) });
 }
 
@@ -357,22 +362,30 @@ export class PlanService extends SafeEmitter {
     const userRests = loadRest().filter((r) => r.role === 'snoozed' || r.role === 'done');
     const restDays = restSettings().restDays;
     // the collection quality engine's measured filter for the night (the target's own cohorts, any night within VALID_DAYS): it wins over the catalog's guess
-    const measuredOf = (t: ProgramTarget): string | undefined => {
+    const measuredOf = (t: ProgramTarget): { filter: string; settled: boolean } | undefined => {
       if (!facts || (t.filter && t.filter !== 'auto')) return undefined;
       try {
-        return qualityFor({ facts, site, target: targetInfo(t.name), from: w.start, to: w.end, conditions, filterMode: 'auto', journal: this.d.journal, cloudFloor: loadSettings().weatherMinScore, now: this.now() }).answer.settings?.filter;
+        const a = qualityFor({ facts, site, target: targetInfo(t.name), from: w.start, to: w.end, conditions, filterMode: 'auto', journal: this.d.journal, cloudFloor: loadSettings().weatherMinScore, now: this.now() }).answer;
+        return a.settings ? { filter: a.settings.filter, settled: !a.unmeasuredFilters?.length } : undefined;
       } catch {
         return undefined;
       }
     };
-    // solved before the progress: a target's progress counts only the filter it is collected through
+    // solved before the progress: a target's progress counts only the filter it is collected through, once
+    // every filter it may use is measured (the plan still shoots with the measured answer meanwhile)
     const measured = new Map<string, string>();
+    const settledFilters = new Map<string, string>();
+    const unsettled: string[] = [];
     for (const t of program) {
       if (!t.enabled) continue;
-      const f = measuredOf(t);
-      if (f) measured.set(targetKey(t.name), f);
+      const m = measuredOf(t);
+      if (!m) continue;
+      const key = targetKey(t.name);
+      measured.set(key, m.filter);
+      if (m.settled) settledFilters.set(key, m.filter);
+      else unsettled.push(key);
     }
-    recordCollectingFilters(measured, this.now());
+    recordCollectingFilters(settledFilters, this.now(), unsettled);
     const measuredFilter = (t: ProgramTarget) => measured.get(targetKey(t.name));
     const progress = programProgress(this.d.journal, this.now());
     for (const target of program) {

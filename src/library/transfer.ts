@@ -72,10 +72,28 @@ function queueProcessing(s: DeviceSession, failed: FailedFile[], opts: TransferO
   }
 }
 
+/**
+ * The session with the library folder it already has: the scope can name one session twice (a
+ * listing that missed its first subs), and a second folder split it or, its subs already copied and
+ * deleted, stayed empty (S30 Pro LBN 249, 2026-12-02). The copy skips what the folder holds.
+ */
+function libraryFolderOf(s: DeviceSession): DeviceSession {
+  const lib = deviceLibrary();
+  if (!lib.sameSession || fs.existsSync(sessionLocalDir(s))) return s;
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(config.paths.library);
+  } catch {
+    return s;
+  }
+  const have = names.find((n) => n !== s.folder && lib.sameSession!(n, s.folder));
+  return have ? { ...s, folder: have, path: have } : s;
+}
+
 /** Copy one session (and optionally the camera's calibration masters) into the library. */
 export async function transferSession(folderOrLatest: string, opts: TransferOptions): Promise<Job> {
   estop.assertClear();
-  const s = await resolveSession(folderOrLatest);
+  const s = libraryFolderOf(await resolveSession(folderOrLatest));
   const dest = sessionLocalDir(s);
   return startJob(
     'transfer_session',

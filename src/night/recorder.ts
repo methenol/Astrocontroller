@@ -68,6 +68,8 @@ export interface RecorderDeps {
   now?: () => number;
   /** settle the state this long before diffing (a burst of state events is one change) */
   settleMs?: number;
+  /** between reads of the stack's filter while the wheel is in the dark slot (tests shorten it) */
+  filterRetryMs?: number;
 }
 
 /** An idle session (its stack ended) closes after this long. */
@@ -78,6 +80,9 @@ const REJECT_BURST_MS = 120_000;
 const SAMPLE_MS = 5 * 60_000;
 const TICK_MS = 30_000;
 const ASSESS_TIMEOUT_MS = 45_000;
+/** reads of the stack's filter while the wheel sits in the dark slot, FILTER_RETRY_MS apart (15 min) */
+const FILTER_READS = 30;
+const FILTER_RETRY_MS = 30_000;
 
 const norm = (s: string | undefined) => (s ?? '').trim().toLowerCase();
 
@@ -87,10 +92,12 @@ export class JournalRecorder {
   private timer: NodeJS.Timeout | null = null;
   private settle: NodeJS.Timeout | null = null;
   private readonly now: () => number;
+  private readonly filterRetryMs: number;
   private readonly onState = () => this.schedule();
 
   constructor(private readonly d: RecorderDeps) {
     this.now = d.now ?? Date.now;
+    this.filterRetryMs = d.filterRetryMs ?? FILTER_RETRY_MS;
   }
 
   start(): void {
@@ -324,7 +331,16 @@ export class JournalRecorder {
   private async confirmFilter(night: string, s: JournalSession, mark: JournalSession['marks'][number] | undefined, text: (f: string) => string): Promise<void> {
     if (!this.d.probe.stackFilter) return;
     try {
-      const f = await Promise.race([this.d.probe.stackFilter(), new Promise<null>((r) => setTimeout(() => r(null), ASSESS_TIMEOUT_MS).unref?.())]);
+      // lights are never shot through the dark slot: a Seestar building its dark library at the stack's start
+      // holds the wheel there for minutes (S50 Pro, Soul Nebula 2026-12-03 was logged "dark"), so read again until it is out
+      let f: string | null = null;
+      for (let i = 0; i < FILTER_READS; i++) {
+        if (i) await new Promise((r) => setTimeout(r, this.filterRetryMs).unref?.());
+        if (s.status !== 'active') return;
+        f = await Promise.race([this.d.probe.stackFilter(), new Promise<null>((r) => setTimeout(() => r(null), ASSESS_TIMEOUT_MS).unref?.())]);
+        if (f && !/^dark$/i.test(f)) break;
+        f = null;
+      }
       if (!f || f === s.stats.filter) return;
       log.info(`${s.target}: the stack's filter is ${f} (the state said ${s.stats.filter ?? 'nothing'})`);
       s.stats.filter = f;

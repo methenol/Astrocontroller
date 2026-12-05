@@ -18,6 +18,9 @@ function subS(scope: Seestar): number | undefined {
   return typeof v === 'number' && v > 0 ? v / 1000 : undefined;
 }
 
+/** the dark slot is the scope's own darks, never a stack's filter */
+const lightFilter = (f: string | undefined) => (f && f !== 'dark' ? f : undefined);
+
 export function seestarProbe(scope: Seestar): JournalProbe {
   return {
     snapshot(): ScopeSnapshot {
@@ -37,7 +40,7 @@ export function seestarProbe(scope: Seestar): JournalProbe {
           subS: subS(scope),
           gain: st.view.gain,
           // the wheel's slot; the view's lp_filter flag only when the wheel was never read (it reads false with LP in)
-          filter: knownFilter(scope) ?? (st.view.lpFilter === undefined ? undefined : st.view.lpFilter ? 'LP' : 'IRCUT'),
+          filter: lightFilter(knownFilter(scope)) ?? (st.view.lpFilter === undefined ? undefined : st.view.lpFilter ? 'LP' : 'IRCUT'),
           camera: 'tele',
           error: st.stack.lastError,
         },

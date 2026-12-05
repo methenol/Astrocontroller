@@ -438,6 +438,14 @@ export function parseStack(name: string): StackFile | null {
 const bare = ({ fitsCount: _f, sizeMB: _m, transferred: _t, ...s }: DeviceSessionEntry) => s;
 const sessionKey = (target: string, exp: string, filter: string, night: string) => `${target}|${Number(exp)}|${filter}|${night}`;
 
+const SESSION_FOLDER_RE = /^SEESTAR_RAW_(TELE|WIDE)_(.+)_EXP_([\d.]+)_GAIN_\d+_(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})_([A-Za-z][\w-]*)$/;
+
+/** What a Seestar session folder is, whatever sub its name was taken from: camera, target, sub length, filter and night (null: not a session folder). */
+export function seestarSessionKey(folder: string): string | null {
+  const m = SESSION_FOLDER_RE.exec(folder);
+  return m ? `${m[1]}|${sessionKey(m[2]!, m[3]!, m[5]!, nightOf(m[4]!))}` : null;
+}
+
 export type SeestarStorage = DeviceLibrary & {
   /** a session's subs as storage paths, in time order */
   sessionSubs(folder: string): Promise<string[]>;
@@ -537,10 +545,22 @@ export function seestarStorage(files: SeestarFiles): SeestarStorage {
     return cache;
   }
 
-  async function find(folder: string): Promise<SessionInfo> {
-    for (const force of [false, true]) {
-      const hit = (await scan(force)).infos.find((i) => i.session.folder === folder);
-      if (hit) return hit;
+  /**
+   * A session on the scope by its folder, else by what it is (camera, target, sub length, filter, night):
+   * the folder is named after the earliest sub a listing saw, and a listing that missed the first subs
+   * named the same session twice (S30 Pro LBN 249, 2026-12-02: …20-04-20 and …20-04-40; the second
+   * transfer ran on a stale listing after the first had copied and deleted the subs, and 404'd on all 141).
+   * `fresh` lists the scope again first, for a copy or a delete, which must act on what is there now.
+   */
+  async function find(folder: string, fresh = false): Promise<SessionInfo> {
+    const want = seestarSessionKey(folder);
+    for (const force of fresh ? [true] : [false, true]) {
+      const infos = (await scan(force)).infos;
+      const hit = infos.find((i) => i.session.folder === folder) ?? (want ? infos.find((i) => seestarSessionKey(i.session.folder) === want) : undefined);
+      if (hit) {
+        if (hit.session.folder !== folder) log.info(`${folder} is on the Seestar as ${hit.session.folder} (the same session, named from another listing)`);
+        return hit;
+      }
     }
     throw new Error(`no session ${folder} on the Seestar`);
   }
@@ -695,6 +715,10 @@ export function seestarStorage(files: SeestarFiles): SeestarStorage {
       });
       return { sessions, otherFolders: other };
     },
+    sameSession(a, b) {
+      const ka = seestarSessionKey(a);
+      return a === b || (ka !== null && ka === seestarSessionKey(b));
+    },
     async resolveSession(folderOrLatest) {
       if (folderOrLatest === 'latest') {
         const first = (await scan(true)).infos[0];
@@ -706,7 +730,7 @@ export function seestarStorage(files: SeestarFiles): SeestarStorage {
       return bare((await find(folder)).session);
     },
     async copySession(s, o, onProgress, signal) {
-      const info = await find(s.folder);
+      const info = await find(s.folder, true);
       const dest = path.join(config.paths.library, s.folder);
       const plan: Array<{ remote: string; local: string; size: number }> = [];
       if (o.includeSubframes) for (const f of info.subs) plan.push({ remote: `${info.subDir}/${f.name}`, local: path.join(dest, f.name), size: f.size });
@@ -722,7 +746,7 @@ export function seestarStorage(files: SeestarFiles): SeestarStorage {
     },
     isSessionLight: (_s, remote) => remote.includes('_sub/') && !!parseLight(path.posix.basename(remote)),
     async deleteSession(s) {
-      const info = await find(s.folder);
+      const info = await find(s.folder, true);
       const stacks = await stacksOf(info);
       const doomed = [...info.subs.map((f) => `${info.subDir}/${f.name}`), ...stacks.map((f) => `${info.stackDir}/${f.name}`)];
       // only the stacks have thumbnails: ask for the ones that are there, not one per sub
