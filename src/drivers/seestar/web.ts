@@ -207,6 +207,13 @@ export function seestarSwitches(scope: Pick<Seestar, 'state' | 'settings' | 'set
   };
   return {
     list,
+    levels: ['lens_defog'],
+    async setLevel(id, pct) {
+      if (id !== 'lens_defog') throw new Error(`"${id}" has no power level`);
+      const p = Math.max(0, Math.min(100, Math.round(pct)));
+      await scope.setHeater(p > 0, p);
+      return { result: p > 0 ? `Dew heater on at ${p}% sent` : 'Dew heater off sent', switches: await list() };
+    },
     async set(id, on) {
       const sw = table.find((t) => t.id === id);
       if (!sw) throw new Error(`no switch "${id}"`);
@@ -495,7 +502,7 @@ export function seestarWeb(scope: Seestar, { hub, capture, survey, liveFrame }: 
     switches: seestarSwitches(scope),
     // the arm closed (the Seestar reports it)
     parked: () => (scope.state.connected ? (scope.state.mount.parked ?? null) : null),
-    // Starfront's autonomous nights: the roof decides the dew heater (only while the mode is on)
+    // Starfront's autonomous nights: a closed roof holds the dew heater off (only while the mode is on)
     roof: nights
       ? {
           open: () => (nights.enabled ? nights.roofOpen() : null),

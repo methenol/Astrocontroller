@@ -83,7 +83,7 @@ export function registerCameraTools(tool: ToolFn, { dwarf, hub }: ToolContext): 
       crop: cropArg,
       full_resolution: z.boolean().optional(),
       max_size: z.number().int().min(256).max(2048).optional().describe('longest edge of the returned image (default 1280)'),
-      stretch: z.boolean().optional().describe('auto-stretch faint data'),
+      stretch: z.boolean().optional().describe('source=stack only: auto-stretch the faint stack preview. A tele or wide image is the camera\'s own photo and is shown as shot'),
       exposure_s: z
         .number()
         .positive()
@@ -94,7 +94,10 @@ export function registerCameraTools(tool: ToolFn, { dwarf, hub }: ToolContext): 
     async ({ source, crop, full_resolution, max_size, stretch, exposure_s }) => {
       let { img } = await loadImage(source, hub, { fullRes: full_resolution, exposureS: source === 'stack' ? undefined : exposure_s });
       if (crop) img = cropImage(img, crop);
-      return imageResult(img, /\bstill\b/.test(img.source) ? img.source : `${source} live`, { stretch, maxSize: max_size });
+      // a tele or wide frame is the camera's own finished JPEG: shown as shot, never stretched (a stretch
+      // turned the Dwarf 3's bright wide stills into a black ellipse and white, 2026-12-05); linear data only
+      const asShot = source !== 'stack' && !img.linear;
+      return imageResult(img, /\bstill\b/.test(img.source) ? img.source : `${source} live`, { stretch: asShot ? false : stretch, maxSize: max_size });
     },
   );
 }

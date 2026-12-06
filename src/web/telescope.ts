@@ -85,6 +85,13 @@ export interface DeviceSwitches {
   list(): Promise<SwitchView[]>;
   /** set one; `result` says what happened (whether the telescope confirmed it, where it can) */
   set(id: string, on: boolean): Promise<{ result: string; switches: SwitchView[] }>;
+  /**
+   * Turn a switch on at a power (percent), where the device has one (the Seestar's dew heater). The
+   * dew heater's Auto (dew-auto.ts) runs it low when the dew risk is moderate or the battery is short.
+   */
+  setLevel?(id: string, pct: number): Promise<{ result: string; switches: SwitchView[] }>;
+  /** the switches setLevel takes */
+  levels?: readonly string[];
 }
 
 /** A GoTo the shared routes have resolved and checked (altitude, the Sun). */
@@ -126,8 +133,8 @@ export interface WebTelescope {
   /** the device switches, where the driver has any (capabilities.switches) */
   switches?: DeviceSwitches;
   /**
-   * An observatory roof over the telescope (Starfront's autonomous nights), which decides the dew
-   * heater's Auto (dew-auto.ts): open → on, closed → off. open() is null outside that mode or while
+   * An observatory roof over the telescope (Starfront's autonomous nights): closed, the dew heater's
+   * Auto (dew-auto.ts) holds the heater off; open, the forecast decides. open() is null outside that mode or while
    * the roof status is unknown; onChange is told on every roof report and returns its unsubscribe.
    */
   roof?: { open(): boolean | null; onChange(fn: () => void): () => void };

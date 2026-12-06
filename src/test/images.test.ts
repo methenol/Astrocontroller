@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from '../config.js';
 import { readFits, superpixel } from '../media/fits.js';
-import { analyze, autoStretch, crop, decode, devicePath, guessCamera, resolveLocalPath, type FloatImage } from '../media/images.js';
+import { analyze, autoStretch, brightness, crop, decode, devicePath, guessCamera, resolveLocalPath, type FloatImage } from '../media/images.js';
 
 /** A FITS file: header cards padded to 2880, big-endian 16-bit data with BZERO 32768. */
 function fits(width: number, height: number, values: number[], extra: Record<string, string> = {}): Buffer {
@@ -134,6 +134,37 @@ describe('pixel operations', () => {
       const s = autoStretch(img);
       assert.ok([...s.data].every(Number.isFinite), `fill ${fill}`);
     }
+  });
+
+  test('a saturated frame is not thresholded into black and white: a bright frame is left as shot (the Dwarf 3 wide, 2026-12-05)', () => {
+    // nearly all clipped, with a slightly darker ellipse in the middle (the sensor's saturated centre)
+    const w = 40, h = 20;
+    const data = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const inside = ((x - 20) / 10) ** 2 + ((y - 10) / 6) ** 2 < 1;
+      for (let c = 0; c < 3; c++) data[(y * w + x) * 3 + c] = inside ? 0.9 : 1;
+    }
+    const img: FloatImage = { width: w, height: h, channels: 3, data, linear: false, source: 'wide still' };
+    const s = autoStretch(img);
+    assert.ok(Math.abs(Math.min(...s.data) - 0.9) < 1e-6, 'the ellipse stays grey, not black');
+    assert.ok(brightness(img).clippedPct > 70);
+  });
+
+  test('a dark 8-bit still, mostly one level, is lifted, not left black (the Dwarf mini wide at gain 60, 2026-12-05)', () => {
+    const data = new Float32Array(1000);
+    // the sky at 1/255 nearly everywhere, a few stars
+    for (let i = 0; i < data.length; i++) data[i] = i % 97 === 0 ? 0.6 : i % 5 === 0 ? 2 / 255 : 1 / 255;
+    const img: FloatImage = { width: 40, height: 25, channels: 1, data, linear: false, source: 'wide still' };
+    const s = autoStretch(img).data;
+    assert.ok(s[1] > 0.1, `the background is lifted (${s[1]})`);
+    assert.ok(s[0] > s[1], 'stars stay brighter than the sky');
+  });
+
+  test('a dark night frame is still stretched', () => {
+    const data = new Float32Array(400);
+    for (let i = 0; i < data.length; i++) data[i] = 0.05 + (i % 7) * 0.01;
+    const img: FloatImage = { width: 20, height: 20, channels: 1, data, linear: false, source: 'sky' };
+    assert.ok(autoStretch(img).data[0] !== data[0]);
   });
 
   test('a stretch strength the midtone solve cannot use is clamped, not turned into a white or black frame', () => {

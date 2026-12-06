@@ -45,8 +45,38 @@ export function luminance(img: FloatImage): Float32Array {
   return l;
 }
 
-/** Auto-stretch (midtones transfer, per channel, PixInsight-style STF). */
+/**
+ * A frame at least this bright (luminance median) is not stretched. The stretch puts the background
+ * at 0.2, so on a bright frame it can only darken; on a clipped one (median at 1, no spread) its
+ * shadow point lands at the clip and it becomes a threshold: everything not clipped goes black,
+ * colour fringes at the edge (the Dwarf 3's saturated wide stills, 2026-12-05).
+ */
+export const STRETCH_MAX_MEDIAN = 0.5;
+/** The least noise spread the stretch assumes: about one 8-bit level. */
+const MIN_MAD = 1 / 255;
+/** A pixel at or above this luminance counts as clipped. */
+const CLIP_LEVEL = 0.98;
+
+/** How bright a frame is: its luminance median and the percentage of it clipped (sampled). */
+export function brightness(img: FloatImage): { median: number; clippedPct: number } {
+  const n = img.width * img.height;
+  if (!n) return { median: 0, clippedPct: 0 };
+  const step = Math.max(1, Math.floor(n / STRETCH_SAMPLES));
+  const ch = img.channels;
+  const l = new Float32Array(Math.ceil(n / step));
+  let clipped = 0;
+  for (let i = 0, j = 0; i < n; i += step, j++) {
+    const v = ch === 1 ? img.data[i] : 0.2126 * img.data[i * 3] + 0.7152 * img.data[i * 3 + 1] + 0.0722 * img.data[i * 3 + 2];
+    l[j] = v;
+    if (v >= CLIP_LEVEL) clipped++;
+  }
+  l.sort();
+  return { median: percentile(l, 0.5), clippedPct: (100 * clipped) / l.length };
+}
+
+/** Auto-stretch (midtones transfer, per channel, PixInsight-style STF). A frame already bright (STRETCH_MAX_MEDIAN) is left as it is. */
 export function autoStretch(img: FloatImage, strength = 1): FloatImage {
+  if (brightness(img).median >= STRETCH_MAX_MEDIAN) return { ...img, linear: false };
   const ch = img.channels;
   const n = img.width * img.height;
   const out = new Float32Array(img.data.length);
@@ -61,7 +91,10 @@ export function autoStretch(img: FloatImage, strength = 1): FloatImage {
     const dev = new Float32Array(plane.length);
     for (let i = 0; i < plane.length; i++) dev[i] = Math.abs(plane[i] - med);
     dev.sort();
-    const mad = percentile(dev, 0.5) * 1.4826;
+    // an 8-bit frame that is mostly one or two levels (a dark JPEG still) has a MAD of 0: the shadow
+    // point would land on the median and the background go to black, unstretched (the Dwarf mini's wide
+    // at gain 60, 2026-12-05). Its spread is at least about one level.
+    const mad = Math.max(percentile(dev, 0.5) * 1.4826, MIN_MAD);
     // a saturated plane (median at 1) would otherwise divide by zero
     const shadows = Math.min(0.999, Math.max(0, med - 2.8 * mad));
     const span = 1 - shadows;

@@ -19,7 +19,6 @@ import type { StreamHub } from '../media/streams.js';
 import { learn } from '../night/progress.js';
 import { journalNight, nightOfStamp, planWindow } from '../night/clock.js';
 import { PlanService } from '../night/service.js';
-import { sightingsFor } from '../astro/sightings.js';
 
 const SITE = { lat: 31.5475, lon: -99.3817, elev: 454 };
 const NOON = new Date('2026-11-01T18:00:00Z');
@@ -1015,9 +1014,10 @@ describe('night plan: obstruction holds follow the sky', () => {
     assert.equal(skyH.until, now + 15 * 60e3, 'agent sky hold capped');
     const owner = await svc.obscured('M 42', { cause: 'cloud', minutes: 90, by: 'user' });
     assert.equal(owner.hold.until, now + 90 * 60e3, "the owner's hold is theirs");
-    assert.equal(sightingsFor(site, new Date(now)).length, 0, 'nothing filed for the horizon');
-    await svc.obscured('NGC 7000', { cause: 'obstruction', by: 'user' });
-    assert.equal(sightingsFor(site, new Date(now)).length, 1, 'only the obstruction is');
+    const wall = await svc.obscured('NGC 7000', { cause: 'obstruction', by: 'user' });
+    assert.equal(wall.hold.cause, 'obstruction');
+    // an obstruction holds its target only: nothing is recorded for the site (2026-12-05)
+    assert.equal(fs.existsSync(path.join(config.paths.data, 'blocked-sightings.json')), false, 'no obstruction record written');
   });
 });
 

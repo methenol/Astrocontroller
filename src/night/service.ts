@@ -32,7 +32,7 @@ import { planNight, chooseGlass, framing } from '../astro/planner.js';
 import { subPlan } from '../astro/exposure.js';
 import { classifyFilter, moonlitKeep, detectFor, seeingSensitivity } from '../astro/detect.js';
 import { horizonFor, type Horizon } from '../astro/horizon.js';
-import { recordBlocked, clearsAt } from '../astro/sightings.js';
+import { clearsAt } from '../astro/sightings.js';
 import { targetKey, loadRest, restSettings, restState } from '../astro/rest.js';
 import type { HourConditions } from '../astro/weather.js';
 import { addTarget, loadProgram, loadSettings, setEstimatedGoal, type PlanSettings, type ProgramTarget } from './program.js';
@@ -995,9 +995,9 @@ export class PlanService extends SafeEmitter {
   /**
    * A target is obscured now. How long it stays out depends on what is in the way:
    *
-   * - an obstruction (a tree, a roofline) stands still while the sky turns. It is filed as a blocked
-   *   view (sightings.ts), so the horizon learns it for every target passing there tonight, and the
-   *   target is held until its own path takes it clear: a target low in the east rises out of it, one
+   * - an obstruction (a tree, a roofline) stands still while the sky turns. Nothing is recorded for the
+   *   site (its obstructions are the obstruction map's): the target is held until its own path takes
+   *   it clear of the patch it was blocked in: a target low in the east rises out of it, one
    *   in the west sinks further behind it (out for the night), one low in the north slides along
    *   it and clears when it has moved past. The hold also ends as soon as the target is seen clear.
    * - a cloud drifts with the wind, not with the sky: nothing is learned about the site, and the
@@ -1010,13 +1010,12 @@ export class PlanService extends SafeEmitter {
     const now = this.now();
     const end = this.currentNight().window.end;
     const aa = sky.altAz(site, t.raHours, t.decDeg, new Date(now));
-    // only something on the ground teaches the site's horizon: a cause not given is held for a while, like a cloud
+    // a cause not given is held for a while, like a cloud
     const cause = o.cause ?? 'other';
     const given = o.until ?? (o.minutes ? now + o.minutes * 60e3 : null);
     let until: number | null = given;
     let note: string;
     if (cause === 'obstruction') {
-      recordBlocked(site, t.name, aa.azimuth, aa.altitude, o.reason ?? 'obscured (night plan)', new Date(now));
       const horizon = this.obstructionHorizon(site, aa.azimuth, aa.altitude);
       const clear = clearsAt(site, t.raHours, t.decDeg, loadSettings().minAltitude, horizon, new Date(now + 5 * 60e3), end);
       const soon = sky.altAz(site, t.raHours, t.decDeg, new Date(now + 20 * 60e3));

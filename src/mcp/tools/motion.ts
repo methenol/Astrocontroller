@@ -8,7 +8,7 @@ import { config } from '../../config.js';
 import type { Site } from '../../astro/sky.js';
 import { findObject } from '../../astro/catalog.js';
 import { horizonFor } from '../../astro/horizon.js';
-import { clearsAt, raisedBy, recordBlocked } from '../../astro/sightings.js';
+import { clearsAt, raisedBy } from '../../astro/sightings.js';
 import { altAz, fmtTime, nightWindow } from '../../astro/sky.js';
 import { capturedLine, cropArg, displayJpeg, saveCapture, text, withImage, type ToolContext, type ToolFn } from './common.js';
 
@@ -28,16 +28,17 @@ const VISIBLE_GAIN = 80;
 export const NOT_VISIBLE_NEXT =
   'not visible now: do not focus or stack here. Check the sky (sky_check), then night_plan action=obscured with the cause: cause=cloud (held, tried again later; the horizon is not touched) or cause=obstruction (a tree, a roof, a building: held until its path takes it clear)';
 /**
- * File a blocked verdict as the patch of sky it was seen in, now, and say when the target comes
- * clear of it as the sky turns. Without a resolvable target there is no position to file.
+ * The patch of sky a target was found blocked in, now, and when it comes clear of it as the sky
+ * turns. Nothing is recorded (the site's obstructions are its obstruction map's). Without a
+ * resolvable target there is no position.
  */
-export function blockedAt(site: Site, target: string | undefined, reason: string): { blockedAt: Record<string, unknown> | string; clearsAt: string | null } {
+export function blockedAt(site: Site, target: string | undefined): { blockedAt: Record<string, unknown> | string; clearsAt: string | null } {
   const o = target ? findObject(target) : undefined;
-  if (!o) return { blockedAt: `not recorded: ${target ? `"${target}" is not in the catalog` : 'no GoTo target known'}, so its position is unknown (pass target=)`, clearsAt: null };
+  if (!o) return { blockedAt: `unknown: ${target ? `"${target}" is not in the catalog` : 'no GoTo target known'}, so its position is unknown (pass target=)`, clearsAt: null };
   const tz = config.observer.timezone;
   const now = new Date();
   const { azimuth, altitude } = altAz(site, o.raHours, o.decDeg, now);
-  const seen = recordBlocked(site, o.id, azimuth, altitude, reason, now);
+  const seen = { target: o.id, azimuth, altitude };
   const w = nightWindow(site, now);
   const until = w.astroDawn && w.astroDawn > now ? w.astroDawn : new Date(now.getTime() + 12 * 3600e3);
   const clear = clearsAt(site, o.raHours, o.decDeg, config.observer.minAltitudeDeg, raisedBy(horizonFor(site), [seen]), now, until);
@@ -175,9 +176,9 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext, f
 
   tool(
     'mark_blocked',
-    "Record that the owner says the tele's view is blocked here (a tree, a roof, the house): the patch of sky the target is in right now (azimuth, altitude) at this time. Returns when this target clears it as the sky turns (null = not tonight). It does not change the planner's horizon (the site's obstruction map); on the night plan use night_plan action=obscured cause=obstruction instead, which holds the target until then.",
+    "The owner says the tele's view is blocked here (a tree, a roof, the house): returns the patch of sky the target is in right now (azimuth, altitude) and when this target clears it as the sky turns (null = not tonight). Nothing is recorded: the site's obstructions are its obstruction map's. On the night plan use night_plan action=obscured cause=obstruction instead, which holds the target until then.",
     { target: z.string().optional().describe('the target the scope is pointing at; default the last GoTo target') },
-    async (a) => text(blockedAt(dwarf.requireLocation(), a.target ?? dwarf.state.goto.target ?? dwarf.state.tracking.target, 'the owner said the view is blocked')),
+    async (a) => text(blockedAt(dwarf.requireLocation(), a.target ?? dwarf.state.goto.target ?? dwarf.state.tracking.target)),
   );
 
   tool(

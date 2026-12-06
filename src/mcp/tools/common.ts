@@ -16,7 +16,7 @@ import type { Dwarf } from '../../drivers/dwarf/device.js';
 import * as http from '../../drivers/dwarf/http.js';
 import { DwarfCommandError } from '../../drivers/dwarf/link.js';
 import type { StreamHub } from '../../media/streams.js';
-import { autoStretch, toJpeg, type FloatImage } from '../../media/images.js';
+import { autoStretch, brightness, toJpeg, type FloatImage } from '../../media/images.js';
 import type { NightServices } from '../../night/index.js';
 import type { DutyLoop } from '../../agent/duty.js';
 import { writeFileAtomic } from '../../util/fs.js';
@@ -115,9 +115,20 @@ export async function imageResult(img: FloatImage, label: string, opts: { stretc
   const jpeg = await displayJpeg(img, opts.maxSize ?? 1280, opts.stretch);
   const saved = saveCapture(jpeg, label);
   const lines = [`${label}: ${img.width}×${img.height}${img.linear ? ' (linear data, auto-stretched for display)' : ''}`, capturedLine(img), `saved as captures/${saved}`].filter(Boolean);
+  const over = overexposedNote(img);
+  if (over) lines.push(over);
   if (opts.note) lines.push(opts.note);
   if (!config.llm.vision) lines.push('(vision disabled: use analyze_image for numbers)');
   return withImage(jpeg, lines.join('\n'));
+}
+
+/** A frame this clipped is overexposed: said with the image, so a white or grey-blotched frame is not read as cloud, fog or an obstruction. */
+const OVEREXPOSED_PCT = 25;
+
+export function overexposedNote(img: FloatImage): string {
+  const b = brightness(img);
+  if (b.clippedPct < OVEREXPOSED_PCT && b.median < 0.9) return '';
+  return `OVEREXPOSED: ${Math.round(b.clippedPct)}% of the frame is clipped (median ${b.median.toFixed(2)}), shown as shot without a stretch. Shapes in it (a grey or dark ellipse, flat white) are the sensor saturating, not the sky: judge nothing from it; take it again shorter (a wide look at night: sky_check, 2.5 s at gain 60).`;
 }
 
 export function capturedLine(img: FloatImage): string {

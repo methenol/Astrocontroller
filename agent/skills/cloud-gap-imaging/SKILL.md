@@ -14,7 +14,7 @@ Goal: collect clean subs in the clear gaps without filling the stack with cloudy
 ## Is the sky clear right now?
 - **`sky_check`** (one call: wide still at 2.5 s / gain 60, camera settings restored afterwards) → verdict, star count, background, image. Point above ~60° altitude (pitch > 150) first. This is the clear-sky meter; don't hand-set wide exposure/gain for it.
   - Many stars, roundness fine → clear. Stars dropping toward 0 with a brighter, flatter background → cloud. Few stars everywhere with a dark background → dew on the lens or wrong exposure.
-- `view_camera source=wide stretch=true` to see cloud structure and which way it's moving.
+- `view_camera source=wide` to see cloud structure and which way it's moving.
 
 ## Loop
 1. When clear: run the full target procedure (system prompt P2: GoTo, `tele_visibility`, `focus_model action=apply` — and the sweep it gives only when it says SWEEP —, `live_stacking action=start`). In a short gap the model's one-frame check is the focus: do not spend the gap sweeping. A sweep that comes back `NOT recorded` (cloud through it) with a confident model: `focus_model action=apply`, not another sweep. Calibration needs stars, so the GoTo is only attempted in a gap.

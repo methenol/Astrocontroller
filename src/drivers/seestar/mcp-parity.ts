@@ -190,9 +190,9 @@ export function registerSeestarParityTools(tool: ToolFn, scope: Seestar, media: 
 
   tool(
     'mark_blocked',
-    "Record that the owner says the tele's view is blocked here (a wall, the roof, a tree): the patch of sky the target is in right now. Returns when this target clears it as the sky turns (null = not tonight). It does not change the planner's horizon (the site's obstruction map); on the night plan use night_plan action=obscured cause=obstruction instead.",
+    "The owner says the tele's view is blocked here (a wall, the roof, a tree): returns the patch of sky the target is in right now and when this target clears it as the sky turns (null = not tonight). Nothing is recorded: the site's obstructions are its obstruction map's. On the night plan use night_plan action=obscured cause=obstruction instead.",
     { target: z.string().optional().describe('the target the scope is pointing at; default the current view target') },
-    async (a) => text(blockedAt(scope.requireLocation(), a.target ?? scope.state.view.target, 'the owner said the view is blocked')),
+    async (a) => text(blockedAt(scope.requireLocation(), a.target ?? scope.state.view.target)),
   );
 
   // ---- astro -----------------------------------------------------------------

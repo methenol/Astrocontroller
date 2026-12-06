@@ -5,10 +5,10 @@
  * has not reported shows neither On nor Off pressed.
  *
  * The dew heater has an Auto toggle (on by default; the server's dew-auto.ts): while it is on the
- * server holds the heater on when the forecast gives any chance of dew this hour or next, off while
- * the scope is parked, and on Starfront's autonomous nights to the roof (open on, closed off,
- * parked or not). The button against the hold is
- * disabled until Auto is turned off.
+ * server runs the heater from the dew forecast (low power for a moderate risk, full for a high one,
+ * off once the air is dry), off while the scope is parked or a Starfront roof is closed, and caps
+ * its power so the battery ends the night above 10%. The button against the hold is disabled until
+ * Auto is turned off.
  */
 import { $, esc, toast } from './dom.js';
 import { api } from './api.js';
@@ -35,8 +35,13 @@ function dewHint() {
   if (!dew.auto) return '<p class="small muted sw-note">Auto is off: the dew heater stays as you set it.</p>';
   const why = dew.reason ? esc(dew.reason) : 'checking the forecast…';
   const err = dew.lastError ? ` <span class="err">${esc(dew.lastError)}</span>` : '';
-  const lead = dew.hold === true ? 'Auto keeps it on: ' : dew.hold === false ? 'Auto keeps it off: ' : 'Auto: ';
-  return `<p class="small muted sw-note">${lead}${why}${err}</p>`;
+  // a power below full is the Seestar's low setting (a heater with no power level is always held at full)
+  const at = dew.hold === true && dew.power != null && dew.power < 90 ? ` at ${dew.power}%` : '';
+  const lead = dew.hold === true ? `Auto keeps it on${at}: ` : dew.hold === false ? 'Auto keeps it off: ' : 'Auto: ';
+  const b = dew.battery;
+  const batt = b?.drainPctPerH != null ? ` Battery ${b.pct}%, ${b.drainPctPerH >= 0 ? 'losing' : 'gaining'} ${Math.abs(b.drainPctPerH)}%/h${b.projectedPct != null ? `, about ${b.projectedPct}% at dawn` : ''}.` : '';
+  const ran = dew.onTonightMin ? ` On ${dew.onTonightMin >= 60 ? `${Math.floor(dew.onTonightMin / 60)} h ${dew.onTonightMin % 60} min` : `${dew.onTonightMin} min`} tonight.` : '';
+  return `<p class="small muted sw-note">${lead}${why}${err}${esc(batt + ran)}</p>`;
 }
 
 function render(next) {
@@ -57,7 +62,7 @@ function render(next) {
       const onDis = dis || lock(true);
       const offDis = dis || lock(false);
       const auto = isDew
-        ? `<button type="button" class="sw-auto" data-dew-auto aria-pressed="${!!dew.auto}" title="Turn the dew heater on automatically when the forecast gives any chance of dew this hour or next ; off while parked (on Starfront nights: on with the roof open, off with it closed)"${dewBusy ? ' disabled' : ''}>Auto</button>`
+        ? `<button type="button" class="sw-auto" data-dew-auto aria-pressed="${!!dew.auto}" title="Run the dew heater from the dew forecast: low power for a moderate risk this hour or next, full power for a high one, off once the air is dry; off while parked or with a Starfront roof closed; held lower or off so the battery ends the night above 10%"${dewBusy ? ' disabled' : ''}>Auto</button>`
         : '';
       return `<div class="switch-row" data-sw="${esc(s.id)}">
         <span class="sw-label" title="${esc(s.hint)}">${esc(s.label)}${unknown}</span>
