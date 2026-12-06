@@ -227,6 +227,11 @@ export class StackingControl {
   }
 
   /** A normal stop finishes the final stack first; a fast stop discards it. The stacking state is the proof either way. */
+  /** Finish this camera's ended stacking session (go live), if it has one: the firmware then closes it and lists it in the album. */
+  async finish(camera: CameraName, before: string): Promise<void> {
+    await finishEndedSession(this.core, camera, before);
+  }
+
   async stop(camera: CameraName, fast = false): Promise<void> {
     const cmd = fast ? STOP_CMD[camera].fast : STOP_CMD[camera].normal;
     this.stackControl[camera].stopRequestedAt = Date.now();

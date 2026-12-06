@@ -694,6 +694,11 @@ export class Dwarf extends SafeEmitter implements TelescopeDevice {
     return this.stacking.stop(camera, fast);
   }
 
+  /** Finish the camera's ended stack session (the official app's Finish: go live) before what `before` names. */
+  finishStackSession(camera: CameraName, before: string): Promise<void> {
+    return this.stacking.finish(camera, before);
+  }
+
   // ---- darks ---------------------------------------------------------------
 
   get darkTiming() {
