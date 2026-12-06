@@ -18,7 +18,7 @@ description: End-to-end deep-sky capture with live stacking — choosing setting
 
 ## 2. Point
 - `goto_target name=<target>` (one-click = calibrate + GoTo; 1–5 min). If it fails with plate-solving errors: check `view_camera source=wide` for clouds, obstructions, or dew, then retry once.
-- Verify: `view_camera source=tele` (stretch=true). The target must be centred: an off-centre target is unusable collection.
+- Verify: `view_camera source=tele`. The target must be centred: an off-centre target is unusable collection.
 - **Stuck calibration (firmware quirk):** a `calibrate` plate-solve attempt can hang forever (`calibration.state: running`, `busyWith: calibration`, "1 plate solve"). Everything astro then dies: one-click and plain GoTo time out without moving (GoTo state stays idle), `set_shooting_mode` is not acknowledged, `sky_check`/`raw_command` probes time out, the control link flaps lost/back in cycles. `stop_goto` and repeated `telescope_reconnect` do NOT clear it — and **`power action=reboot` may not either** (the command can be handled by the wedged service: "reboot sent" but nothing happens; only HTTP port 8082 keeps answering). **A physical power-cycle recovers it** (user long-presses the power button). Diagnose: `busyWith: calibration` + motors idle + every astro command unacknowledged.
 
 ## 3. Focus — on every target (P2 steps 3–7)

@@ -161,7 +161,7 @@ export function registerSeestarParityTools(tool: ToolFn, scope: Seestar, media: 
 
   tool(
     'tele_visibility',
-    `Is the target really in view of the tele after a GoTo? Measures the stars on one full-resolution tele frame: VISIBLE = at least ${VISIBLE_MIN_STARS} measurable stars with a median HFR at most ${VISIBLE_MAX_HFR_PX} px; anything else is BLOCKED (a wall, the roof, cloud or dew). The frame cannot tell those apart, so a BLOCKED verdict is not filed as a blocked view: check the sky and report it with night_plan action=obscured — cause=cloud holds the target, cause=obstruction holds it until its path takes it clear.`,
+    `Is the target really in view of the tele after a GoTo? Measures the stars on one full-resolution tele frame: VISIBLE = at least ${VISIBLE_MIN_STARS} measurable stars with a median HFR at most ${VISIBLE_MAX_HFR_PX} px; anything else is BLOCKED (a wall, the roof, cloud or dew). The verdict is a measurement and can be wrong: look at the frame it returns — stars across it mean the target is in view, whatever the verdict. A blocked frame is not filed as a blocked view: find the cause and report it with night_plan action=obscured — cause=cloud holds the target, cause=obstruction holds it until its path takes it clear.`,
     { target: z.string().optional().describe('the target the scope is pointing at; default the current view target') },
     async (a) => {
       const { img, sharp } = await measureSeestar(scope);

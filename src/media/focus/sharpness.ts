@@ -39,6 +39,13 @@ const MAX_SEEDS = 900;
 /** Aperture radii the measurement can work with: below, no disc fits; above, the annulus leaves most frames. */
 const MIN_APERTURE_PX = 3;
 const MAX_APERTURE_PX = 64;
+/** Where the aperture search starts, and the widest it opens to for a far-defocused frame. */
+const APERTURE_START_PX = 5;
+const APERTURE_SEARCH_MAX_PX = 32;
+/** Steps the aperture search may take from the start to the widest. */
+const APERTURE_PASSES = 6;
+/** A pixel this many σ above its local sky counts toward a star's shape. */
+const SHAPE_SIGMA = 2;
 
 /** Options outside what the measurement can work with are refused, not silently turned into nonsense. */
 function checkOptions(o: StarSharpnessOptions): void {
@@ -219,7 +226,12 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
     const j = px * 3;
     return 0.2126 * lin8(im.data[j]) + 0.7152 * lin8(im.data[j + 1]) + 0.0722 * lin8(im.data[j + 2]);
   };
-  const R0 = Math.round(o.aperturePx ?? Math.max(8, Math.min(16, Math.round(Math.min(W, H) / 34))));
+  // the aperture starts small and opens after the stars (below): started at a sixteenth of the frame,
+  // a bright noisy frame's sharp stars were measured in a 16 px aperture whose sky error and sharpening
+  // halo swamped their light, and it then opened to 32 px (the Dwarf mini, 2026-12-05: 1–2 px stars read 19 px)
+  const R0 = Math.round(o.aperturePx ?? APERTURE_START_PX);
+  // the detection margin fits the starting aperture; a star too near the edge for a wider one is
+  // dropped by its measurement (a margin for the widest left a small binned frame nothing to detect in)
   const margin = Math.max(4, Math.ceil(R0 * 2.2));
   let seeds: Array<{ x: number; y: number; above: number }> = [];
   for (let y = margin; y < H - margin; y++) {
@@ -270,8 +282,13 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
       }
     }
     if (ring.length < 12) return null;
-    const local = median(ring);
-    const ringSigma = Math.max(1e-7, scatter(ring, local));
+    const ringMedian = median(ring);
+    const ringSigma = Math.max(1e-7, scatter(ring, ringMedian));
+    // the sky level the flux is measured against: the ring's mean once stars and hot pixels are
+    // clipped. Its median sits below the mean in linear light (the gamma stretches the noise's bright
+    // side), and a sum measured against the median gathers that difference over every pixel.
+    const near = ring.filter((v) => Math.abs(v - ringMedian) <= 3 * ringSigma);
+    const local = near.length ? near.reduce((a, v) => a + v, 0) / near.length : ringMedian;
     // Flux-weighted centroid inside the aperture, refined up to CENTROID_PASSES times.
     let cx = 0;
     let cy = 0;
@@ -304,6 +321,7 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
     let wxx = 0;
     let wyy = 0;
     let wxy = 0;
+    let shapeFlux = 0;
     let core = 0;
     let peak = 0;
     for (let dy = -R; dy <= R; dy++) {
@@ -313,23 +331,32 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
         const r2 = dx0 * dx0 + dy0 * dy0;
         if (r2 > R * R) continue;
         const v = linAt((y + dy) * W + x + dx);
+        // signed: the sky's noise cancels over the aperture. Counting only the pixels above the sky
+        // turned half the noise into flux spread evenly over the disc, its radius about 2/3 of the
+        // aperture's, and the aperture then widened after it: sharp stars in the Dwarf mini's noisy
+        // tele stills read 19 px and BLOCKED (2026-12-05)
         const f = v - local;
-        if (f <= 0) continue;
         const r = Math.sqrt(r2);
         flux += f;
         wr += r * f;
-        wxx += dx0 * dx0 * f;
-        wyy += dy0 * dy0 * f;
-        wxy += dx0 * dy0 * f;
+        // the shape (FWHM, roundness) from the star's own pixels only: second moments weight the
+        // signed noise at the aperture's edge by r², which reads round stars as elongated
+        if (f > SHAPE_SIGMA * ringSigma) {
+          shapeFlux += f;
+          wxx += dx0 * dx0 * f;
+          wyy += dy0 * dy0 * f;
+          wxy += dx0 * dy0 * f;
+        }
         if (r <= 1.5) core += f;
         if (f > peak) peak = f;
       }
     }
     if (flux <= 0) return null;
-    const mxx = wxx / flux;
-    const myy = wyy / flux;
-    const mxy = wxy / flux;
-    const trace = mxx + myy;
+    const sf = Math.max(1e-12, shapeFlux);
+    const mxx = wxx / sf;
+    const myy = wyy / sf;
+    const mxy = wxy / sf;
+    const trace = Math.max(0, mxx + myy);
     const spread = Math.sqrt(Math.max(0, (mxx - myy) ** 2 + 4 * mxy * mxy));
     const major = Math.max(1e-6, (trace + spread) / 2);
     const minor = Math.max(1e-6, (trace - spread) / 2);
@@ -391,8 +418,8 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
   // re-measure. A rule based on the frame size would give a different number at 640 px than at
   // 3840 px, or in a crop of the same sky, and would bury a sharp frame's disc in sky and noise; this
   // still opens to 32 px when the scope is nowhere near focus.
-  for (let pass = 0; pass < 3; pass++) {
-    const want = Math.max(5, Math.min(32, Math.ceil(2.6 * median(kept.map((s) => s.hfr)))));
+  for (let pass = 0; pass < (o.aperturePx ? 0 : APERTURE_PASSES); pass++) {
+    const want = Math.max(APERTURE_START_PX, Math.min(APERTURE_SEARCH_MAX_PX, Math.ceil(2.6 * median(kept.map((s) => s.hfr)))));
     if (Math.abs(want - R) <= 1.5) break;
     // the aperture reported is the one the kept stars were measured with
     const again = pick(want);

@@ -63,12 +63,12 @@ const DWARF_FOCUS = 'focus_model action=apply (FOCUSED: go straight on; SWEEP: r
 const SEESTAR_FOCUS = 'focus_model action=apply (FOCUSED: go straight on; SWEEP: run exactly the calls it gives — autofocus only when it names it, star_focus centred where it says, range=10 step=1)';
 
 const DWARF: DriverSteps = {
-  target: (n, o) => `run P2 on it: goto_target name=${n} one_click=true, the wide look (view_camera source=wide exposure_s=2 stretch=true: look at it yourself — cloud or something on the ground over the centre goes to P3 with that cause, nothing else run on it), tele_visibility, ${DWARF_FOCUS}, ${measureStep(o)}${darkFirst(o)}live_stacking action=start${o?.subS ? ` exposure=${o.subS}` : ''}${o?.gain !== undefined && !o.gainFixed ? ` gain=${o.gain}` : ''}${o?.filter ? ` filter=${o.filter}` : ''} (every step, in order)`,
+  target: (n, o) => `run P2 on it: goto_target name=${n} one_click=true, the wide look (view_camera source=wide exposure_s=2: look at it yourself — cloud or something on the ground over the centre goes to P3 with that cause, nothing else run on it), tele_visibility, ${DWARF_FOCUS}, ${measureStep(o)}${darkFirst(o)}live_stacking action=start${o?.subS ? ` exposure=${o.subS}` : ''}${o?.gain !== undefined && !o.gainFixed ? ` gain=${o.gain}` : ''}${o?.filter ? ` filter=${o.filter}` : ''} (every step, in order)`,
   stop: 'live_stacking action=stop',
   refocus: `live_stacking action=stop, ${DWARF_FOCUS}, live_stacking action=start`,
-  blockedBy: 'the wide look shows cloud or something on the ground over the centre, tele_visibility says BLOCKED, or the owner says so',
+  blockedBy: 'the wide look shows cloud or something on the ground over the centre, the tele_visibility frame shows no stars (looked at yourself, not the verdict alone), or the owner says so',
   end: 'live_stacking action=stop, park (move_motors pitch_deg=2.5), and transfer the night\'s sessions that are not in the library yet',
-  calibrate: (f) => `live_stacking action=stop if a stack runs, then goto_target name=${f} one_click=true, the wide look (view_camera source=wide exposure_s=2 stretch=true, looked at yourself), tele_visibility, autofocus mode=astro, star_focus, then ${CAL_TAIL(f)}`,
+  calibrate: (f) => `live_stacking action=stop if a stack runs, then goto_target name=${f} one_click=true, the wide look (view_camera source=wide exposure_s=2, looked at yourself), tele_visibility, autofocus mode=astro, star_focus, then ${CAL_TAIL(f)}`,
 };
 
 const SEESTAR: DriverSteps = {
@@ -78,7 +78,7 @@ const SEESTAR: DriverSteps = {
   },
   stop: 'stop_stacking',
   refocus: `stop_stacking, ${SEESTAR_FOCUS}, start_stacking (the same stack continues)`,
-  blockedBy: 'the wide look or a sub shows cloud or something on the ground, tele_visibility says BLOCKED, or the owner says so',
+  blockedBy: 'the wide look or a sub shows cloud or something on the ground, the tele_visibility frame shows no stars (looked at yourself, not the verdict alone), or the owner says so',
   end: "stop_stacking, park, and transfer the night's sessions that are not in the library yet",
   calibrate: (f) => `stop_stacking if a stack runs, then goto_target name=${f} lp_filter=false, the wide look (view_image source=wide stretch=true, looked at yourself), autofocus, star_focus, then ${CAL_TAIL(f)}`,
 };
