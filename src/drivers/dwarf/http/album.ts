@@ -87,10 +87,54 @@ function assertDeletable(filePath: string, opts: { folderOk?: boolean } = {}): v
   if (!inSession) throw new Error(`refused to delete ${filePath}: only a file inside an Astronomy/DWARF_RAW_… session folder can be deleted (its album entry, e.g. …/<session>/stacked.jpg); Astronomy itself and CALI_FRAME never. Nothing was deleted.`);
 }
 
+/** The media type a card path's folder holds (the Dwarf 3's /DWARF3/<folder>/…); undefined for any other. */
+export function mediaTypeOfPath(filePath: string): number | undefined {
+  const parts = filePath.split('/').filter(Boolean);
+  if (astroSessionOf(filePath) || parts.includes('Astronomy')) return ASTRO_MEDIA;
+  if (parts.includes('Videos')) return 2;
+  if (parts.includes('Burst')) return 3;
+  if (parts.includes('Panoramas')) return 5;
+  if (parts.includes('Photos')) return PHOTO_MEDIA;
+  return undefined;
+}
+
+/** pages of one media type's listing read to find an entry (the types other than astro hold tens) */
+const FIND_PAGE_SIZE = 50;
+const FIND_MAX_PAGES = 40;
+
+/** One media type's album entries by path, read once per delete request. */
+type Listings = Map<number, Promise<Map<string, MediaItem>>>;
+function listingOf(type: number, cache: Listings): Promise<Map<string, MediaItem>> {
+  let hit = cache.get(type);
+  if (!hit) {
+    hit = (async () => {
+      const out = new Map<string, MediaItem>();
+      for (let page = 0; page < FIND_MAX_PAGES; page++) {
+        const items = await listMedia(type, page, FIND_PAGE_SIZE);
+        for (const i of items ?? []) if (i?.filePath) out.set(i.filePath, i);
+        if (!items || items.length < FIND_PAGE_SIZE) break;
+      }
+      return out;
+    })();
+    cache.set(type, hit);
+  }
+  return hit;
+}
+
 /** The delete entry for one path: from its album entry where the device has one. */
-async function deleteEntry(item: { filePath: string; mediaType?: number }): Promise<{ entry: DeleteEntry; note?: string }> {
-  const info = await call<MediaItem | null>('POST', '/album/getMediaInfoByFilePath', { filePath: item.filePath }).catch(() => null);
+async function deleteEntry(item: { filePath: string; mediaType?: number }, listings: Listings): Promise<{ entry: DeleteEntry; note?: string }> {
   const session = astroSessionOf(item.filePath);
+  let info = await call<MediaItem | null>('POST', '/album/getMediaInfoByFilePath', { filePath: item.filePath }).catch(() => null);
+  // the lookup by path answers null for videos, bursts and panoramas (2026-12-08) as for astro
+  // sessions; their entry is then found in the listing of their type. Sent as a photo under the file's
+  // own name, the device refuses them: a video's entry is named "Videos", a burst's or panorama's after
+  // its folder, and only that entry deletes.
+  const listedType = item.mediaType ?? mediaTypeOfPath(item.filePath);
+  if (!info && !session && listedType !== undefined && listedType !== ASTRO_MEDIA) {
+    const listed = (await listingOf(listedType, listings).catch(() => null))?.get(item.filePath);
+    // a listed entry's astroSubType is noise outside astro (-2131134808 on a video); 0 is what deletes
+    if (listed) info = { ...listed, astroSubType: 0, subType: 0 };
+  }
   const mediaType = num(info?.mediaType) ?? item.mediaType ?? (session ? ASTRO_MEDIA : PHOTO_MEDIA);
   if (mediaType === ASTRO_MEDIA && !session) throw new Error(`refused to delete ${item.filePath} as an astro session: the path is not in a DWARF_RAW_… session folder. Nothing was deleted.`);
   const parts = item.filePath.split('/').filter(Boolean);
@@ -123,16 +167,28 @@ export async function deleteMedia(items: Array<{ filePath: string; mediaType?: n
   if (items.length === 0) return [];
   // every path is checked before anything is sent: one refused path stops the whole request
   for (const i of items) assertDeletable(i.filePath, { folderOk: true });
+  const listings: Listings = new Map();
   const prepared: Array<{ entry: DeleteEntry; note?: string }> = [];
-  for (const i of items) prepared.push(await deleteEntry(i));
+  for (const i of items) prepared.push(await deleteEntry(i, listings));
   const datas = prepared.map((p) => p.entry);
   const answer = await call<Array<{ filePath?: unknown; isSuccess?: unknown }> | null>('POST', '/album/delete', { datas });
   const byPath = new Map<string, boolean>();
   for (const r of Array.isArray(answer) ? answer : []) {
     if (r && typeof r.filePath === 'string') byPath.set(r.filePath, r.isSuccess === true);
   }
+  // a video answers isSuccess false and is gone all the same (2026-12-08): a path not confirmed,
+  // outside astro, is checked against its type's listing read again — absent from it is deleted
+  const recheck: Listings = new Map();
+  const confirmed = await Promise.all(
+    items.map(async (i, k) => {
+      const ok = byPath.get(datas[k].filePath) ?? byPath.get(i.filePath);
+      if (ok === true || datas[k].mediaType === ASTRO_MEDIA || !listings.has(datas[k].mediaType)) return ok;
+      const still = await listingOf(datas[k].mediaType, recheck).then((m) => m.has(datas[k].filePath)).catch(() => null);
+      return still === false ? true : ok;
+    }),
+  );
   const out = items.map((i, k): DeleteOutcome => {
-    const ok = byPath.get(datas[k].filePath) ?? byPath.get(i.filePath);
+    const ok = confirmed[k];
     const note = [ok === undefined ? 'the telescope did not confirm this path' : ok ? '' : 'the telescope refused to delete it', prepared[k].note ?? ''].filter(Boolean).join('; ');
     return { filePath: i.filePath, deleted: ok === true, ...(note ? { note } : {}) };
   });

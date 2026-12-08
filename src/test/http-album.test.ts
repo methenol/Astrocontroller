@@ -96,6 +96,43 @@ describe('album delete against the fake HTTP API', () => {
     );
   });
 
+  test('a video, burst or panorama the path lookup does not know is sent as its listed entry, and a video gone from the listing is deleted whatever isSuccess says', async () => {
+    const video = '/DWARF3/Videos/DWARF3_TELE_2026-11-28-13-16-29-653.mp4';
+    const burst = '/DWARF3/Burst/DWARF3_WIDE_BURST_2026-10-19-19-54-21-106/0.jpg';
+    const pano = '/DWARF3/Panoramas/DWARF_PANORAMA_2026-11-01-13-17-39-239/00_00.jpg';
+    const card = new Map<number, Array<Record<string, unknown>>>([
+      [2, [{ filePath: video, fileName: 'Videos', mediaType: 2, astroSubType: -2131134808 }]],
+      [3, [{ filePath: burst, fileName: 'DWARF3_WIDE_BURST_2026-10-19-19-54-21-106', mediaType: 3, astroSubType: -2131134808 }]],
+      [5, [{ filePath: pano, fileName: 'DWARF_PANORAMA_2026-11-01-13-17-39-239', mediaType: 5, astroSubType: 0 }]],
+    ]);
+    api.route('POST /album/getMediaInfoByFilePath', () => ({ data: null }));
+    api.route('POST /album/list/mediaInfos', (r) => ({ data: card.get((r.body as { mediaType: number }).mediaType) ?? [] }));
+    api.route('POST /album/delete', (r) => {
+      const datas = (r.body as { datas: Array<{ filePath: string; mediaType: number; fileName: string }> }).datas;
+      // as the Dwarf 3 does: the listed entry deletes; a video answers false all the same
+      return {
+        data: datas.map((d) => {
+          const list = card.get(d.mediaType) ?? [];
+          const at = list.findIndex((e) => e.filePath === d.filePath && e.fileName === d.fileName);
+          if (at >= 0) list.splice(at, 1);
+          return { filePath: d.filePath, isSuccess: at >= 0 && d.mediaType !== 2 };
+        }),
+      };
+    });
+    const out = await deleteMedia([{ filePath: video }, { filePath: burst }, { filePath: pano }]);
+    const datas = (api.requestsFor('/album/delete')[0].body as { datas: Array<{ mediaType: number; fileName: string; subType: number }> }).datas;
+    assert.deepEqual(datas.map((d) => [d.mediaType, d.fileName, d.subType]), [[2, 'Videos', 0], [3, 'DWARF3_WIDE_BURST_2026-10-19-19-54-21-106', 0], [5, 'DWARF_PANORAMA_2026-11-01-13-17-39-239', 0]]);
+    assert.deepEqual(out.map((o) => o.deleted), [true, true, true]);
+  });
+
+  test('a video still listed after the delete is reported refused', async () => {
+    const video = '/DWARF3/Videos/DWARF3_WIDE_2026-10-02-15-35-19-829.mp4';
+    api.route('POST /album/getMediaInfoByFilePath', () => ({ data: null }));
+    api.route('POST /album/list/mediaInfos', () => ({ data: [{ filePath: video, fileName: 'Videos', mediaType: 2 }] }));
+    api.route('POST /album/delete', (r) => ({ data: (r.body as { datas: Array<{ filePath: string }> }).datas.map((d) => ({ filePath: d.filePath, isSuccess: false })) }));
+    await assert.rejects(deleteMedia([{ filePath: video }]), /refused/);
+  });
+
   test('a device API error code is an error', async () => {
     api.route('POST /album/getMediaInfoByFilePath', () => ({ data: null }));
     api.route('POST /album/delete', () => ({ code: -1 }));
