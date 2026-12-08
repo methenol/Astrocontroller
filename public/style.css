@@ -472,6 +472,9 @@ label.file { cursor: pointer; border: 1px solid var(--line); border-radius: 9px;
 .tile .cap { padding: 6px; min-width: 0; }
 .tile .cap b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile button { min-height: 34px; font-size: 11.5px; padding: 0 8px; margin: 4px 4px 0 0; }
+.tile .pick { position: relative; display: block; }
+.tile .pick input[type=checkbox] { position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; min-height: 0; margin: 0; padding: 0; z-index: 1; accent-color: var(--warn); cursor: pointer; }
+.tile.selected { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
 .job { padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
 .job:last-child { border-bottom: none; }
 .job button { min-height: 32px; padding: 0 8px; font-size: 12px; }

@@ -863,7 +863,11 @@
         <select id="sel-album" aria-label="Media type"><option value="0">all</option><option value="4">astro</option><option value="1">photos</option><option value="2">videos</option><option value="3">burst</option><option value="5">panorama</option></select>
         <span id="album-counts" class="muted small"></span>
       </div>
-      <div class="row-head">
+      <div class="row-head album-select">
+        <button class="ghost" id="album-all" title="Select every item on this page">All</button>
+        <button class="ghost" id="album-none" title="Clear the selection (every page)">None</button>
+        <span id="album-sel" class="muted small" aria-live="polite">none selected</span>
+        <button class="ghost warn" id="album-del-sel" disabled title="Delete the selected items from the telescope's SD card">Delete selected</button>
         <span class="spacer"></span>
         <button class="ghost" id="album-prev" aria-label="Previous page">‹</button><span id="album-page">1</span><button class="ghost" id="album-next" aria-label="Next page">›</button>
       </div>
