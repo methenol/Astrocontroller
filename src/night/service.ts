@@ -1113,10 +1113,19 @@ export class PlanService extends SafeEmitter {
       const measure = q && (q.status === 'needed' || q.status === 'more' || q.status === 'refresh') ? q.status : undefined;
       return driverSteps().target(b.target!.gotoName, { filter: b.target!.filter, subS: acq?.subS, gain: acq?.gain, gainFixed: config.telescope.driver === 'seestar', measure, name: b.target!.name, dark: acq?.dark ?? undefined });
     };
+    // a focus calibration still to come before the next target: it is the agent's next job, not the target
+    const nextCal = blocks.find((b) => b.kind === 'calibration' && b.calibration && !b.past && b.start > at && (!next || b.start <= next.start)) ?? null;
+    const calNote = (b: Block) => `the focus calibration (${hm(b.start)}–${hm(b.end)}) on ${b.calibration!.field.displayName} near the zenith — this telescope's filter focus offsets still need measuring; placed in ${b.calibration!.why}`;
     let instruction: string;
     if (phase === 'before') {
-      const first = blocks.find((b) => b.kind === 'target' && !b.past && b.end > at);
-      instruction = `The plan starts at ${hm(plan.window.start)} with ${first?.target ? `${first.target.displayName} (${hm(first.start)}–${hm(first.end)})` : 'no target'}. Nothing is stacked before then; get ready (connect, open the arm).`;
+      const first = blocks.find((b) => (b.kind === 'target' || (b.kind === 'calibration' && b.calibration)) && !b.past && b.end > at);
+      if (first?.kind === 'calibration') {
+        const after = blocks.find((b) => b.kind === 'target' && !b.past && b.start >= first.end);
+        instruction = `The plan starts at ${hm(plan.window.start)} with ${calNote(first)}. At ${hm(first.start)}: ${driverSteps().calibrate(first.calibration!.field.gotoName)}. Then ${after?.target ? `${after.target.displayName} at ${hm(after.start)}` : 'no target'}. Nothing is stacked before then; get ready (connect, open the arm).`;
+      } else {
+        const cal = blocks.find((b) => b.kind === 'calibration' && b.calibration && !b.past && b.end > at);
+        instruction = `The plan starts at ${hm(plan.window.start)} with ${first?.target ? `${first.target.displayName} (${hm(first.start)}–${hm(first.end)})` : 'no target'}${cal ? `; ${calNote(cal)}` : ''}. Nothing is stacked before then; get ready (connect, open the arm).`;
+      }
     } else if (phase === 'after') instruction = "The plan's night has ended.";
     else if (block?.kind === 'calibration' && block.calibration) {
       const c = block.calibration;
@@ -1127,10 +1136,9 @@ export class PlanService extends SafeEmitter {
     } else if (!block || block.kind !== 'target') {
       // 'weather' blocks come only from plans solved before the forecast floor became advisory
       const why = block?.kind === 'weather' ? 'the forecast is below the floor' : 'no target is usable';
-      instruction = `${why} until ${block ? hm(block.end) : '?'}${next?.target ? `; then ${next.target.displayName} at ${hm(next.start)}` : ''}. Check the sky (sky_check) and, if part of it is clear, night_plan action=alternates.`;
+      instruction = `${why} until ${block ? hm(block.end) : '?'}${nextCal ? `; then ${calNote(nextCal)}` : ''}${next?.target ? `; then ${next.target.displayName} at ${hm(next.start)}` : ''}. Check the sky (sky_check) and, if part of it is clear, night_plan action=alternates.`;
     } else if (onPlan) {
-      const cal = blocks.find((b) => b.kind === 'calibration' && b.start >= block.end && (!next || b.start <= next.start));
-      instruction = `On plan: ${block.target!.displayName} until ${hm(block.end)} (${dur(minutesLeft ?? 0)} left)${cal ? `; then the focus calibration at ${hm(cal.start)}` : ''}${next?.target ? `; next ${next.target.displayName} at ${hm(next.start)}` : ''}.`;
+      instruction = `On plan: ${block.target!.displayName} until ${hm(block.end)} (${dur(minutesLeft ?? 0)} left)${nextCal ? `; then the focus calibration at ${hm(nextCal.start)}` : ''}${next?.target ? `; next ${next.target.displayName} at ${hm(next.start)}` : ''}.`;
     } else if (scopeOn) {
       instruction = `The scope is on ${scopeOn} but the plan says ${block.target!.displayName} since ${hm(block.start)} (until ${hm(block.end)}): ${driverSteps().stop}, then ${go(block)}. If ${block.target!.displayName} is clouded: night_plan action=obscured target=${block.target!.gotoName} cause=cloud; blocked by something on the ground: cause=obstruction.`;
     } else {

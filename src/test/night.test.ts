@@ -983,6 +983,37 @@ describe('night plan: the target being worked', () => {
   });
 });
 
+describe('night plan: the focus calibration in the instruction', () => {
+  const hour = 3600e3;
+  const t0 = Date.parse('2026-11-02T00:00:00Z');
+  const svc = new PlanService({ site: () => SITE, fovArcmin: () => ({ w: 83, h: 147 }), journal: new Journal({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cal-j-')) }), now: () => t0, conditions: async () => null, forecastStamp: async () => null, dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cal-p-')) });
+  const field = { name: 'NGC 7243', displayName: 'C 16', gotoName: 'C 16', raHours: 22.25, decDeg: 49.9, altDeg: 64 };
+  const cal = { id: 'c', kind: 'calibration', start: t0, end: t0 + 40 * 60e3, overheadMin: 0, expectedMin: 0, sky: 70, merit: 0, reason: '', alternates: [], calibration: { field, minutes: 40, why: "the night's first clear stretch" } } as unknown as Block;
+  const tgt = { id: 't', kind: 'target', start: t0 + 40 * 60e3, end: t0 + 4 * hour, overheadMin: 7, expectedMin: 200, sky: 70, merit: 1, reason: '', alternates: [], target: { key: 'ngc 253', name: 'NGC 253', displayName: 'C 65', gotoName: 'C 65', raHours: 0.79, decDeg: -25.3, source: 'program' } } as unknown as Block;
+  const plan = (blocks: Block[]) => ({ night: '2026-11-01', window: { start: t0, end: t0 + 10 * hour }, blocks }) as never;
+
+  test('before dark, a calibration opening the night is what the agent is told to do first', () => {
+    const v = svc.viewOf(plan([cal, tgt]), t0 - 30 * 60e3);
+    assert.equal(v.phase, 'before');
+    assert.match(v.instruction, /starts at \S+ with the focus calibration/);
+    assert.match(v.instruction, /goto_target name=C 16/);
+    assert.match(v.instruction, /focus_offsets action=calibrate field=C 16/);
+    assert.match(v.instruction, /Then C 65 at/);
+  });
+
+  test('no calibration block: the first target, and nothing about a calibration', () => {
+    const v = svc.viewOf(plan([{ ...tgt, start: t0 } as Block]), t0 - 30 * 60e3);
+    assert.match(v.instruction, /starts at \S+ with C 65/);
+    assert.doesNotMatch(v.instruction, /calibration/);
+  });
+
+  test('a gap before the calibration names it before the target after it', () => {
+    const gap = { id: 'g', kind: 'gap', start: t0, end: t0 + 20 * 60e3, overheadMin: 0, expectedMin: 0, sky: 0, merit: 0, reason: '', alternates: [] } as unknown as Block;
+    const v = svc.viewOf(plan([gap, { ...cal, start: t0 + 20 * 60e3, end: t0 + 60 * 60e3 } as Block, { ...tgt, start: t0 + 60 * 60e3 } as Block]), t0 + 5 * 60e3);
+    assert.match(v.instruction, /then the focus calibration .*then C 65/);
+  });
+});
+
 describe('night plan: obstruction holds follow the sky', () => {
   test('rising in the east: held until it clears; setting in the west: out for the night; cloud: for a while', async () => {
     const now = Date.parse('2026-11-02T03:30:00Z');
