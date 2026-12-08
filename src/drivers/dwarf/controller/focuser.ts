@@ -33,7 +33,7 @@ const STEP_MISMATCH_FRACTION = 0.2;
 /** the first wait for notifications, and the poll while they keep coming */
 const SETTLE_FIRST_MS = 400;
 const SETTLE_POLL_MS = 200;
-/** an astro AF that moved the focuser by no more than this did not focus */
+/** an astro AF that moved the focuser by no more than this left the focus where it was */
 const AF_UNMOVED_UNITS = 3;
 /** autofocus aims at the centre of the 1920×1080 live view unless told otherwise */
 const AF_CENTER = { x: 960, y: 540 };
@@ -173,9 +173,10 @@ export class Focuser {
   /**
    * Autofocus. Done = the telescope's AF state reporting the end (fw 1.5.3 does not always answer
    * the start); the focuser position is read back before and after, since the position
-   * notifications lag and arrive in bursts. fw 1.5.3, 2026-10-12: every astro AF ended after ~24 s
-   * in state "stopped" without moving the focuser; that was once taken for a focused scope. It is a
-   * failure. An AF that never reports its end is stopped and reported as unverified.
+   * notifications lag and arrive in bursts. An astro AF that ends where it started is not an error:
+   * it does that when the focus is already at its sharpest (the Dwarf mini, 2026-12-05: 570 → 572)
+   * as well as when it could not judge (fw 1.5.3, 2026-10-12: too few stars, ~24 s): the answer says
+   * so and to measure it. An AF that never reports its end is stopped and reported as unverified.
    */
   async autofocus(kind: 'normal' | 'astro', x = AF_CENTER.x, y = AF_CENTER.y): Promise<string> {
     return this.core.guards.exclusive('autofocus', () => this.serial(() => this.autofocusNow(kind, x, y)));
@@ -220,9 +221,7 @@ export class Focuser {
       throw new AutofocusExposureError(`autofocus (normal) refused: ${errorText(code)} (focus position ${before ?? '?'} → ${after ?? '?'})`);
     }
     if (astro && before !== undefined && after !== undefined && Math.abs(after - before) <= AF_UNMOVED_UNITS) {
-      throw new Error(
-        `astro autofocus FAILED: it ended after ${secs} s WITHOUT MOVING THE FOCUSER (position ${before} before, ${after} after). The telescope gave up; the focus is unchanged and not verified. Measure it (star_sharpness); if the stars are soft or ring-shaped, run star_focus (a sweep with measured positions). Common causes: no or too few stars in the tele view (cloud, wrong exposure), or the stars too far out of focus to detect — start from focus_position action=infinity.`,
-      );
+      return `autofocus (astro) finished in ${secs} s and left the focuser where it was (position ${before} → ${after}): it found no sharper position. That is the usual answer when the focus is already at its sharpest; it is also what it gives when it cannot see enough stars to judge. Check it with star_sharpness (and look at its image): sharp stars = done; soft stars, or too few to measure = run star_focus around this position (from focus_position action=infinity if the stars are too soft to detect).`;
     }
     const warned = code < 0 ? ` — WARNING: the telescope reported ${errorText(code)}, so this position is not verified. Measure it (star_sharpness) or run star_focus before relying on it.` : '';
     return `autofocus (${kind}) finished in ${secs} s: focus position ${before ?? '?'} → ${after ?? '?'}${warned}`;

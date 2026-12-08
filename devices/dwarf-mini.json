@@ -34,7 +34,7 @@
   "mount": { "eqCapable": true },
   "filters": [
     { "name": "Astro", "aliases": ["astro"], "band": "broadband", "passband": "broadband (passes Hα)" },
-    { "name": "Duo-Band", "aliases": ["duo-band", "duo band", "dual-band", "duoband"], "band": "duo_wide", "passband": "OIII 500.7 + Hα 656.3 nm" }
+    { "name": "Duo-Band", "aliases": ["duo-band", "duo band", "dual-band", "duoband", "HO", "Ha/OIII", "HaOIII"], "band": "duo_wide", "passband": "OIII 500.7 + Hα 656.3 nm" }
   ],
   "sources": [
     "optics and sensor: digitalcameraworld.com, astrobackyard.com and skyatnightmagazine.com reviews (30 mm f/5, 150 mm, IMX662 1080p 2.9 µm; exposures up to 90 s per launch reviews, 120 s in EQ per the owner (2026-11-26); Astro, Duo-Band and dark filters)",

@@ -106,6 +106,64 @@ describe('star sharpness', () => {
     assert.ok(r.starsDetected < 3, `${r.starsDetected} detections`);
   });
 
+  test("a sky clipped to black with blotchy JPEG noise: the stars are measured, not the noise", () => {
+    // the Dwarf mini's tele stills (2026-12-06): 58 % of the sky at code 0, a one-sided tail of noise
+    // blotches, ~15–25 real stars. The noise blobs passed as stars; the median HFR followed them, and
+    // the aperture either stayed on the noise (~2.7 px, whatever the focus) or ran away to 32 px (20 px)
+    const miniFrame = (seed: number, starSigma: number): FloatImage => {
+      const W = 1920;
+      const H = 1080;
+      let s = seed;
+      const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+      const gw = Math.ceil(W / 3);
+      const g = new Float32Array(gw * Math.ceil(H / 3)).map(() => gauss());
+      const v = new Float32Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) v[y * W + x] = (-1 + 3 * g[((y / 3) | 0) * gw + ((x / 3) | 0)] + gauss()) / 255;
+      for (let k = 0; k < 16; k++) {
+        const cx = 80 + ((k * 397) % (W - 160));
+        const cy = 80 + ((k * 211) % (H - 160));
+        const amp = 0.08 + 0.6 * rnd();
+        for (let dy = -12; dy <= 12; dy++) for (let dx = -12; dx <= 12; dx++) v[(cy + dy) * W + cx + dx] += amp * Math.exp(-(dx * dx + dy * dy) / (2 * starSigma * starSigma));
+      }
+      const data = new Float32Array(W * H * 3);
+      for (let i = 0; i < W * H; i++) data[3 * i] = data[3 * i + 1] = data[3 * i + 2] = Math.max(0, Math.min(1, Math.round(v[i] * 255) / 255));
+      return { width: W, height: H, channels: 3, data, linear: false, source: 'synthetic mini' };
+    };
+    for (const seed of [3, 5, 9]) {
+      const sharp = starSharpness(miniFrame(seed, 1.0));
+      const soft = starSharpness(miniFrame(seed, 1.6));
+      assert.ok(sharp.ok && soft.ok, `${sharp.blocking ?? ''} ${soft.blocking ?? ''}`);
+      assert.ok(sharp.starsUsed <= 16 && soft.starsUsed <= 16, `seed ${seed}: ${sharp.starsUsed}/${soft.starsUsed} "stars" from 16`);
+      assert.ok(sharp.aperturePx < 10, `seed ${seed}: aperture ${sharp.aperturePx}px`);
+      assert.ok(soft.hfrPx > 1.4 * sharp.hfrPx, `seed ${seed}: softer stars must read softer (${sharp.hfrPx} vs ${soft.hfrPx} px)`);
+    }
+  });
+
+  test('light spread evenly over the widest aperture is no reading, not stars at 2/3 of it', () => {
+    // a frame of noise that the aperture search opens to its widest on: a flat disc reads 0.67 R
+    const W = 600;
+    const H = 400;
+    const data = new Float32Array(W * H);
+    let s = 21;
+    const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    for (let i = 0; i < data.length; i++) data[i] = 0.05 + (rnd() - 0.5) * 0.002;
+    // broad flat discs, wider than the widest aperture: no star discs to measure
+    for (let k = 0; k < 6; k++) {
+      const cx = 100 + k * 80;
+      const cy = 200;
+      for (let dy = -45; dy <= 45; dy++) for (let dx = -45; dx <= 45; dx++) if (dx * dx + dy * dy <= 45 * 45) data[(cy + dy) * W + cx + dx] += 0.002 + 0.0005 * rnd();
+    }
+    const r = starSharpness({ width: W, height: H, channels: 1, data, linear: true, source: 'flat discs' }, { aperturePx: 20 });
+    assert.equal(r.ok, false, `read HFR ${r.hfrPx}px in a ${r.aperturePx}px aperture`);
+  });
+
+  test('stars far out of focus but inside the widest aperture are still measured', () => {
+    const r = starSharpness(starField(6, { w: 900, h: 700, stars: 12 }));
+    assert.ok(r.ok, r.blocking);
+    assert.ok(Math.abs(r.hfrPx - 6 * 1.2533) < 1.5, `hfr ${r.hfrPx}`);
+  });
+
   test('8-bit frames with out-of-range values do not break the lookup', () => {
     const img = starField(1.5);
     const rgb: FloatImage = { ...img, channels: 3, linear: false, data: new Float32Array(img.data.length * 3) };

@@ -20,6 +20,7 @@ import { config } from '../../config.js';
 import { errMsg, logger } from '../../log.js';
 import { writeFileAtomic } from '../../util/fs.js';
 import { median } from '../../util/stats.js';
+import { sameFilter } from './devices.js';
 
 const log = logger('acquisition');
 
@@ -191,8 +192,38 @@ function load(): StoreFile {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log.warn(`acquisition.json unreadable, starting empty: ${errMsg(err)}`);
     memo = { sensors: {}, sky: [], seeing: [], subLength: [], quality: [] };
+    return memo;
   }
+  if (dropMisfiled(memo)) save();
   return memo;
+}
+
+/** The filter a Dwarf sub's name gives ("LBN 688_90s50_HO_20261205-213357127_32C.fits" → HO). */
+const nameFilter = (name: string): string | null => /_\d+(?:\.\d+)?s\d+_(.+?)_\d{8}-\d+/.exec(name)?.[1] ?? null;
+
+/**
+ * Drop the measurements of a shot filed under another filter than its own sub's name gives: its
+ * sky, sub length and quality were all computed through the wrong filter (the Dwarf mini's
+ * Duo-Band subs, named "HO", filed as Astro with a 22.5 mag sky, 2026-12-05). Its seeing stands.
+ */
+function dropMisfiled(s: StoreFile): boolean {
+  const bad = new Set<string>();
+  const key = (x: { device: string; at: number }) => `${x.device}|${x.at}`;
+  const check = (x: { device: string; at: number }, filter: string, frames: Array<string | undefined>) => {
+    for (const f of frames) {
+      const n = f ? nameFilter(f) : null;
+      if (n && filter && !sameFilter(n, filter)) bad.add(key(x));
+    }
+  };
+  for (const q of s.quality) check(q, q.filter, q.frames ?? []);
+  for (const l of s.subLength) check(l, l.filter, [(l as SubLengthSample & { frame?: string }).frame]);
+  if (!bad.size) return false;
+  const before = s.sky.length + s.subLength.length + s.quality.length;
+  s.sky = s.sky.filter((x) => !bad.has(key(x)));
+  s.subLength = s.subLength.filter((x) => !bad.has(key(x)));
+  s.quality = s.quality.filter((x) => !bad.has(key(x)));
+  log.warn(`acquisition.json: dropped ${before - s.sky.length - s.subLength.length - s.quality.length} measurements of ${bad.size} shot(s) filed under another filter than their subs' names give`);
+  return true;
 }
 
 function save(): void {

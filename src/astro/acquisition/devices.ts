@@ -458,7 +458,14 @@ export function resolveRig(facts: Partial<LiveFacts> & { driver: LiveFacts['driv
   };
 }
 
-/** A filter of the rig by name, else the first broadband one. */
+/**
+ * A filter of the rig by name; with no name, the first broadband one. A name the rig does not know
+ * is refused: taken for broadband, the Dwarf mini's Duo-Band subs (their header says "HO") were
+ * measured and filed as Astro with a sky no broadband filter shows (2026-12-05).
+ */
 export function rigFilter(rig: Rig, name: string | undefined): Rig['filters'][number] {
-  return findFilter(rig.filters, name) ?? rig.filters.find((f) => f.band === 'broadband') ?? rig.filters[0];
+  const named = findFilter(rig.filters, name);
+  if (named) return named;
+  if (name?.trim()) throw new Error(`the sub's filter "${name}" is none this scope's filters are known by (${rig.filters.map((f) => f.name).join(', ')}): not measured rather than filed under the wrong one`);
+  return rig.filters.find((f) => f.band === 'broadband') ?? rig.filters[0];
 }

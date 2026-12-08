@@ -52,6 +52,14 @@ describe('focus model: judging a sweep', () => {
   test('the peak on the edge is not a best focus', () => {
     assert.equal(judgeSweep(sweepOf(573, DWARF_GOOD, { edge: true })).accepted, false);
   });
+  test("the Dwarf mini's sweep of 2026-12-06, its stills measured again without the noise, is a curve", () => {
+    // measured then: 2 px up to 583 and "20 px" from 584 (noise read as stars) — set aside as a step.
+    // The same 21 stills measured on their stars (positions in the sweep's order):
+    const r = sweepOf(0, [[577, 1.43], [576, 1.54], [578, 1.52], [575, 1.44], [579, 1.57], [574, 1.4], [580, 1.67], [573, 1.37], [581, 1.78], [572, 1.36], [582, 1.99], [571, 1.39], [583, 2.1], [570, 1.56], [584, 2.71], [571, 1.38], [584, 2.67], [569, 1.77], [585, 2.85], [568, 1.98], [586, 3.32]], { stars: 22 });
+    const j = judgeSweep(r);
+    assert.equal(j.accepted, true, j.why);
+    assert.equal(j.position, 572);
+  });
   test('one spike between two agreeing frames is left out, not a reason to reject', () => {
     const spiky = DWARF_GOOD.map(([d, h]) => (d === -6 ? [d, h * 1.8] : [d, h]) as [number, number]);
     assert.equal(judgeSweep(sweepOf(573, spiky)).accepted, true);

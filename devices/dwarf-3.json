@@ -35,7 +35,7 @@
   "mount": { "eqCapable": true },
   "filters": [
     { "name": "Astro", "aliases": ["astro"], "band": "broadband", "passband": "440–690 nm (passes Hα)" },
-    { "name": "Duo-Band", "aliases": ["duo-band", "duo band", "dual-band", "duoband"], "band": "duo_wide", "passband": "OIII 500.7 + Hα 656.3 nm" },
+    { "name": "Duo-Band", "aliases": ["duo-band", "duo band", "dual-band", "duoband", "HO", "Ha/OIII", "HaOIII"], "band": "duo_wide", "passband": "OIII 500.7 + Hα 656.3 nm" },
     { "name": "VIS", "aliases": ["vis", "uv/ir cut"], "band": "broadband", "passband": "430–650 nm (UV/IR cut, cuts Hα)", "deepSky": false }
   ],
   "sources": [

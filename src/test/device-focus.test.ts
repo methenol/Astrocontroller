@@ -124,10 +124,13 @@ describe('Dwarf focus against a fake focuser', () => {
     });
   }
 
-  test('astro AF that ends without moving the focuser is a failure, not a success with a warning', async () => {
+  test('astro AF that ends without moving the focuser answers that it found nothing sharper, not an error', async () => {
     focuser = new FakeFocuser(fake, 412);
     astroAf();
-    await assert.rejects(dwarf.autofocus('astro'), /astro autofocus FAILED: .*WITHOUT MOVING THE FOCUSER \(position 412 before, 412 after\)/);
+    const r = await dwarf.autofocus('astro');
+    assert.match(r, /left the focuser where it was \(position 412 → 412\): it found no sharper position/);
+    assert.match(r, /star_sharpness/);
+    assert.doesNotMatch(r, /FAILED|gave up/);
   });
 
   test('astro AF that moves the focuser reports the read-back positions', async () => {

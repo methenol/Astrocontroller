@@ -18,6 +18,19 @@ export { median };
 /** Pixels sampled for the sky map and the global noise. */
 const SKY_SAMPLES = 200_000;
 const scatter = (a: number[], med: number): number => median(a.map((v) => Math.abs(v - med))) * 1.4826;
+/**
+ * The sky's noise σ: the MAD's, or the spread from the median to the 84th percentile when that is
+ * wider. Both are σ for a normal sky; on a sky the camera clips to black (the Dwarf mini's tele
+ * JPEGs, 2026-12-06: 58 % of the pixels at code 0) the MAD collapses toward zero, every noise blob
+ * then cleared the detection and the SNR cut by hundreds, and ~890 of them were measured as
+ * "stars" beside the ~15 real ones — the median HFR and the aperture followed the noise.
+ */
+function skySigma(a: number[], med: number): number {
+  if (!a.length) return 0;
+  const sorted = Float64Array.from(a).sort();
+  const p84 = sorted[Math.min(sorted.length - 1, Math.floor(0.8413 * (sorted.length - 1)))];
+  return Math.max(scatter(a, med), p84 - med);
+}
 export const round = (v: number, d = 3): number => +v.toFixed(d);
 
 /** Inverse sRGB EOTF as a lookup table: 8-bit frames arrive gamma-encoded and flux weighting needs linear light. */
@@ -44,6 +57,8 @@ const APERTURE_START_PX = 5;
 const APERTURE_SEARCH_MAX_PX = 32;
 /** Steps the aperture search may take from the start to the widest. */
 const APERTURE_PASSES = 6;
+/** A median HFR above this × the aperture radius is light filling the aperture evenly (a flat disc: 2/3), not star discs (~1/2.6). */
+const FILLED_APERTURE = 0.55;
 /** A pixel this many σ above its local sky counts toward a star's shape. */
 const SHAPE_SIGMA = 2;
 
@@ -176,7 +191,7 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
   const pct = (p: number) => resid[Math.min(resid.length - 1, Math.max(0, Math.floor(p * (resid.length - 1))))];
   // Detection runs on the gamma-encoded plane, where one code of an 8-bit frame is 1/255: with a
   // smaller floor every quantisation step of a frame whose sky sits on one code would be a detection.
-  const sigma = Math.max(im.linear ? 1e-6 : 1 / 255, scatter(resid, 0));
+  const sigma = Math.max(im.linear ? 1e-6 : 1 / 255, skySigma(resid, 0));
   const bg = pct(0.5);
   // A crop is pixels of the same sky, so the plate scale comes from the frame it was cut from, never
   // from the crop: the same sky must give the same arcsec reading whichever window you measure.
@@ -283,7 +298,7 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
     }
     if (ring.length < 12) return null;
     const ringMedian = median(ring);
-    const ringSigma = Math.max(1e-7, scatter(ring, ringMedian));
+    const ringSigma = Math.max(1e-7, skySigma(ring, ringMedian));
     // the sky level the flux is measured against: the ring's mean once stars and hot pixels are
     // clipped. Its median sits below the mean in linear light (the gamma stretches the noise's bright
     // side), and a sum measured against the median gathers that difference over every pixel.
@@ -375,13 +390,52 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
     };
   };
 
+  // The noise of an aperture's flux, measured on this frame: the same signed sum at a grid of fixed
+  // positions, mostly empty sky, and the robust spread of those sums. ringSigma·√(πR²) assumes
+  // independent pixels; a JPEG's noise comes in blotches and a clipped sky is one-sided, so on the
+  // Dwarf mini's stills (2026-12-06) noise blobs scored SNR 15–30 by it and filled the star list.
+  const apNoise = new Map<number, number>();
+  const apertureNoise = (R: number): number => {
+    const known = apNoise.get(R);
+    if (known !== undefined) return known;
+    const outer = Math.max(R + 2, Math.round(R * 2.1));
+    const sums: number[] = [];
+    const nx = 24;
+    const ny = 14;
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const x = Math.round(outer + ((i + 0.5) / nx) * (W - 2 * outer - 1));
+        const y = Math.round(outer + ((j + 0.5) / ny) * (H - 2 * outer - 1));
+        if (x < outer || y < outer || x >= W - outer || y >= H - outer) continue;
+        const ring: number[] = [];
+        for (let dy = -outer; dy <= outer; dy++) {
+          for (let dx = -outer; dx <= outer; dx++) {
+            const r = Math.hypot(dx, dy);
+            if (r >= R * 1.4 && r <= outer) ring.push(linAt((y + dy) * W + x + dx));
+          }
+        }
+        const rm = median(ring);
+        const rs = Math.max(1e-7, skySigma(ring, rm));
+        const near = ring.filter((v) => Math.abs(v - rm) <= 3 * rs);
+        const local = near.length ? near.reduce((a, v) => a + v, 0) / near.length : rm;
+        let sum = 0;
+        for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) if (dx * dx + dy * dy <= R * R) sum += linAt((y + dy) * W + x + dx) - local;
+        sums.push(sum);
+      }
+    }
+    const v = sums.length >= 20 ? skySigma(sums, median(sums)) : 0;
+    apNoise.set(R, v);
+    return v;
+  };
+
   const minSnr = o.minStarSnr ?? 8;
   const pick = (R: number) => {
+    const floor = apertureNoise(R);
     const measured: Star[] = [];
     for (const s of seeds) {
       const m = measureStar(s.x, s.y, R);
       if (!m) continue;
-      if (m.snr < minSnr) continue;
+      if (m.snr < minSnr || (floor > 0 && m.flux < minSnr * floor)) continue;
       if (m.hfr < 0.35) continue; // a hot pixel or a dead-line spike has no disc around it
       measured.push(m);
     }
@@ -428,6 +482,22 @@ export function starSharpness(img: FloatImage, o: StarSharpnessOptions = {}): St
     kept = again.kept;
     clipped = again.clipped;
     saturated = clipped.length;
+  }
+  // Light spread evenly over the aperture is not a star: a disc of noise has a flux-weighted radius
+  // of 2/3 of the aperture, so on a starless frame the search above runs away to its widest and
+  // "measures" every seed at ~0.65 R. A real star converges on ~R/2.6. The Dwarf mini, 2026-12-06:
+  // stills whose noise was taken for stars read 60 "stars" at HFR 20 px in a 32 px aperture, and the
+  // sweeps with them in were set aside as a 2 → 20 px step (the noise floor above keeps the noise out;
+  // this keeps a frame with nothing but noise from reading as a focus number).
+  // (a small aperture the search could not open past crowding neighbours is left alone)
+  const hfrNow = median(kept.map((s) => s.hfr));
+  if (hfrNow > FILLED_APERTURE * R && (o.aperturePx !== undefined || R >= 20)) {
+    return describe({
+      starsDetected: detected,
+      saturatedStars: saturated,
+      aperturePx: R,
+      blocking: `no star discs: the ${kept.length} detections spread their light evenly over the ${R}px aperture (HFR ${round(hfrNow, 1)} px) — noise in a frame without stars (cloud, too short an exposure) or stars defocused beyond the aperture; no focus reading`,
+    });
   }
   if (R >= 20) cautions.push(`the star discs are wide enough to need a ${R}px aperture: the scope is far from focus, so differences between samples are large`);
 

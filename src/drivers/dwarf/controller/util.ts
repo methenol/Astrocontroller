@@ -36,7 +36,8 @@ export function resolveFilter(v: unknown): number {
     const i = Number(s);
     if (i < FILTERS.length) return i;
   }
-  if (s.includes('duo') || s.includes('ha') || s.includes('narrow') || s.includes('dual')) return 2;
+  // the Dwarf mini's firmware names its Duo-Band subs "HO" (Hα/OIII; 2026-12-05, LBN 688_90s50_HO_…)
+  if (s.includes('duo') || s.includes('ha') || s.includes('narrow') || s.includes('dual') || s === 'ho' || s.includes('oiii')) return 2;
   if (s.includes('astro') || s.includes('ir pass') || s.includes('irpass')) return 1;
   if (s.includes('vis') || s.includes('none') || s.includes('normal') || s.includes('uv')) return 0;
   throw new Error(`unknown filter "${v}" (use VIS, Astro, or Duo-Band)`);

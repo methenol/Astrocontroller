@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { config, planDefaults } from '../../config.js';
 import { errMsg } from '../../log.js';
 import { round } from '../../drivers/dwarf/device.js';
-import { analyze, autoStretch, loadImage, toJpeg, type FloatImage } from '../../media/images.js';
+import { analyze, loadImage, type FloatImage } from '../../media/images.js';
 import { describe as describeObject, findObject, gotoLabel, searchObjects } from '../../astro/catalog.js';
 import { queryCatalog } from '../../astro/catalog-search.js';
 import { planNight } from '../../astro/planner.js';
@@ -13,7 +13,7 @@ import * as sky from '../../astro/sky.js';
 import * as weather from '../../astro/weather.js';
 import type { Dwarf } from '../../drivers/dwarf/device.js';
 import type { StreamHub } from '../../media/streams.js';
-import { capturedLine, except, localTime, saveCapture, text, withImage, type ToolFn } from './common.js';
+import { capturedLine, displayJpeg, except, localTime, saveCapture, text, withImage, type ToolFn } from './common.js';
 
 const PLANETS = ['Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'] as const;
 export const DEFAULT_TELE_FOV = { h: 2.95, v: 1.66 };
@@ -180,7 +180,9 @@ export function registerPlanningTools(all: ToolFn, o: PlanningContext): void {
         }
       })();
       const verdict = skyVerdict({ blank: a.assessment.some((x) => x.startsWith('FLAT')), background: bg, stars, sunAltDeg: sunAlt, altitudeDeg });
-      const jpeg = await toJpeg(autoStretch(img), 1024);
+      // the wide still is the camera's own JPEG: shown as shot. Stretched, its sky noise read as a
+      // bright, washed-out frame (2026-12-06); only linear data is stretched for display
+      const jpeg = await displayJpeg(img, 1024);
       const saved = saveCapture(jpeg, 'sky_check');
       const summary = {
         verdict,
