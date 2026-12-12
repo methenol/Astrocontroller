@@ -54,7 +54,11 @@ const PHOTO_FALLBACK_WAIT_MS = 1500;
 const ALBUM_CLOCK_SLACK_S = 2;
 const PHOTO_ALBUM_TRIES = 8;
 const ALBUM_POLL_MS = 1000;
-const ALBUM_RECENT = 10;
+const ALBUM_RECENT = 20;
+/** pages of ALBUM_RECENT read past future-dated entries before giving up */
+const ALBUM_MAX_PAGES = 10;
+/** an entry dated further ahead than this was stamped by a wrong clock, never by the shot just taken */
+const ALBUM_FUTURE_SLACK_S = 3600;
 /** a burst's end is awaited this long, plus per frame */
 const BURST_BASE_MS = 60_000;
 const BURST_PER_FRAME_MS = 5000;
@@ -585,10 +589,30 @@ export class CameraControl {
 
   async findNewMedia(mediaType: number, camera: CameraName | null, sinceEpochS: number, tries = 5): Promise<http.MediaItem | null> {
     for (let i = 0; i < tries; i++) {
-      const items = await http.listMedia(mediaType, 0, ALBUM_RECENT).catch(() => [] as http.MediaItem[]);
-      const hit = items.find((m) => m.modificationTime >= sinceEpochS && (camera === null || (m.camId ?? 0) === camId(camera)));
+      const hit = await this.newestSince(mediaType, camera, sinceEpochS);
       if (hit) return hit;
       if (i < tries - 1) await sleep(ALBUM_POLL_MS);
+    }
+    return null;
+  }
+
+  /**
+   * The album lists newest first, so entries the scope dated in the future sit above every real one.
+   * The mini's photos from a night its clock ran at its 2038 default (2026-12-06, 29 of them) filled
+   * the first page: every new wide still went "not found", and a tele still came back as one of those
+   * old 2038 frames (three stills 2026-12-07, one file). Those are skipped, and the listing is read
+   * past them until an entry older than the shot.
+   */
+  private async newestSince(mediaType: number, camera: CameraName | null, sinceEpochS: number): Promise<http.MediaItem | null> {
+    const latest = Math.floor(Date.now() / 1000) + ALBUM_FUTURE_SLACK_S;
+    for (let page = 0; page < ALBUM_MAX_PAGES; page++) {
+      const items = await http.listMedia(mediaType, page, ALBUM_RECENT).catch(() => [] as http.MediaItem[]);
+      for (const m of items) {
+        if (m.modificationTime > latest) continue;
+        if (m.modificationTime < sinceEpochS) return null;
+        if (camera === null || (m.camId ?? 0) === camId(camera)) return m;
+      }
+      if (items.length < ALBUM_RECENT) return null;
     }
     return null;
   }

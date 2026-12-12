@@ -12,7 +12,8 @@ import type { CameraName } from '../../drivers/dwarf/device.js';
 import { isFits } from '../fits.js';
 import type { CameraSource, StreamHub } from '../streams.js';
 import { decode, isFlatJpeg } from './decode.js';
-import { stillGainFloor } from '../focus/gain-floor.js';
+import { stillGainFloor, wideStillGain } from '../focus/gain-floor.js';
+import { dwarfModel } from '../../drivers/dwarf/controller/model.js';
 import type { FloatImage } from './types.js';
 
 /** Normal mode: the one shooting mode with tele video. */
@@ -122,12 +123,15 @@ async function stillAtExposure(hub: StreamHub, camera: CameraName, exposureS: nu
     cam.expectPause(exposureS * 1000 + STILL_PAUSE_EXTRA_MS);
     const before = await dwarf.exposureSeconds(camera).catch(() => null);
     // a low imaging gain left by a stack shoots black at a short exposure (the tele: 2026-11-09)
-    const reported = camera === 'tele' ? ((await dwarf.cameraSettings(camera).catch(() => null))?.settings.gain as { current?: unknown } | undefined)?.current : undefined;
-    const gainBefore = typeof reported === 'number' && reported < stillGainFloor(exposureS) ? reported : undefined;
+    // the wide is shot at its model's own gain: one left at 160 washed the Dwarf 3's 2 s stills out
+    // and a clear sky read as haze (2026-12-11); the JPEG itself is shown as shot, never stretched
+    const reported = ((await dwarf.cameraSettings(camera).catch(() => null))?.settings.gain as { current?: unknown } | undefined)?.current;
+    const stillGain = camera === 'wide' ? wideStillGain(dwarfModel(dwarf.state.device)) : stillGainFloor(exposureS);
+    const gainBefore = typeof reported === 'number' && (camera === 'wide' ? reported !== stillGain : reported < stillGain) ? reported : undefined;
     try {
       await dwarf.setSetting(camera, 'exposure', String(exposureS));
       if (gainBefore !== undefined) {
-        await dwarf.setSetting(camera, 'gain', stillGainFloor(exposureS));
+        await dwarf.setSetting(camera, 'gain', stillGain);
         await sleep(GAIN_SETTLE_MS);
       }
       return await still(hub, camera, `${exposureS}s`);

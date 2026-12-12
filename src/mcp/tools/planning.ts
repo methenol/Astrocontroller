@@ -13,6 +13,8 @@ import * as sky from '../../astro/sky.js';
 import * as weather from '../../astro/weather.js';
 import type { Dwarf } from '../../drivers/dwarf/device.js';
 import type { StreamHub } from '../../media/streams.js';
+import { wideStillGain } from '../../media/focus/gain-floor.js';
+import { dwarfModel } from '../../drivers/dwarf/controller/model.js';
 import { capturedLine, displayJpeg, except, localTime, saveCapture, text, withImage, type ToolFn } from './common.js';
 
 const PLANETS = ['Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'] as const;
@@ -21,7 +23,6 @@ export const DEFAULT_TELE_FOV = { h: 2.95, v: 1.66 };
 const DARK_SUN_ALT = -18;
 /** sky_check's still: night settings on the wide camera. */
 const SKY_CHECK_EXPOSURE_S = 2.5;
-const SKY_CHECK_GAIN = 60;
 /** sky_check's verdict: a background median above this is a bright sky; stars from these counts are clear / partly clear. */
 const BRIGHT_BACKGROUND = 0.6;
 const CLEAR_STARS = 40;
@@ -129,14 +130,15 @@ export function registerPlanningTools(all: ToolFn, o: PlanningContext): void {
 
   tool(
     'sky_check',
-    "One-call clear-sky check: points nowhere (uses the current pointing), takes a single wide-camera still at night settings (default 2.5 s, gain 60), restores the camera's previous exposure/gain, and returns the star count, background level, a verdict (clear / partly clear / cloudy / bright, or unknown with the reason when the Sun is up or the scope points below the horizon) and the image. Raise the scope above ~60° altitude first (pitch > 150). Use this instead of hand-setting exposure/gain + take_photo + analyze_image.",
+    "One-call clear-sky check: points nowhere (uses the current pointing), takes a single wide-camera still at night settings (default 2.5 s at the model's night gain: 60 on the Dwarf 3, 240 on the Dwarf mini), restores the camera's previous exposure/gain, and returns the star count, background level, a verdict (clear / partly clear / cloudy / bright, or unknown with the reason when the Sun is up or the scope points below the horizon) and the image. Raise the scope above ~60° altitude first (pitch > 150). Use this instead of hand-setting exposure/gain + take_photo + analyze_image.",
     {
       exposure_s: z.number().min(0.2).max(15).optional().describe('default 2.5'),
-      gain: z.number().min(0).max(240).optional().describe('default 60'),
+      gain: z.number().min(0).max(240).optional().describe("default: the model's night gain (Dwarf 3 60, Dwarf mini 240)"),
     },
     async ({ exposure_s, gain }) => {
       const exp = exposure_s ?? SKY_CHECK_EXPOSURE_S;
-      const g = gain ?? SKY_CHECK_GAIN;
+      // per model: gain 60 is right for the Dwarf 3's wide and black on the mini's (2026-12-11)
+      const g = gain ?? wideStillGain(dwarfModel(dwarf.state.device));
       // refused before the gain changes: the still inside would refuse only after it
       dwarf.assertCameraFree('wide', 'a sky check');
       // one operation: nothing else may change the wide camera between the gain change and its restore
