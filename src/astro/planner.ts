@@ -268,6 +268,22 @@ interface Sampled {
 }
 
 /**
+ * Whether the Moon is up at a time, remembered per time. Every target is sampled on the same grid
+ * (the window's start plus whole steps), and the Moon's position is the costliest thing on it: worked
+ * out per target, one plan computed it tens of thousands of times and held the server's event loop
+ * for ~30 s (every request, the telescope link and the live views stalled with it, 2026-12-11).
+ */
+function moonUpOn(site: Site): (d: Date) => boolean {
+  const memo = new Map<number, boolean>();
+  return (d) => {
+    const t = d.getTime();
+    let up = memo.get(t);
+    if (up === undefined) memo.set(t, (up = bodyAlt(site, 'Moon', d) >= MOON_HORIZON));
+    return up;
+  };
+}
+
+/**
  * One pass over the window: visibility, the weather alignment, and what the Moon and the mount
  * leave of the time. Each sample above the minimum altitude (and above the site's mapped
  * obstructions in its direction) is weighted by how well placed the target is then (its altitude
@@ -277,7 +293,7 @@ interface Sampled {
  * The Moon is not a penalty here: moonlit minutes are kept at `moonKeep` of their value, which
  * is why a narrowband target is still offered on a gibbous-Moon night and a faint galaxy is not.
  */
-function sample(site: Site, o: DsoObject, start: Date, end: Date, minAlt: number, moonKeep: number, conditions?: (t: Date) => HourConditions | undefined, mount: Rig['mount'] = 'alt-az', horizon?: Horizon): Sampled {
+function sample(site: Site, o: DsoObject, start: Date, end: Date, minAlt: number, moonKeep: number, conditions?: (t: Date) => HourConditions | undefined, mount: Rig['mount'] = 'alt-az', horizon?: Horizon, moonUpAt: (d: Date) => boolean = moonUpOn(site)): Sampled {
   // each sample stands for the step that follows it, up to the end of the window (the last stands for none);
   // `lim` is the altitude it must clear there: the minimum, or the site's obstruction in its direction when higher
   const pts: Array<{ t: Date; alt: number; lim: number; h: number; moonUp: boolean; c: HourConditions | undefined }> = [];
@@ -289,7 +305,7 @@ function sample(site: Site, o: DsoObject, start: Date, end: Date, minAlt: number
       alt: aa.altitude,
       lim: horizon ? Math.max(minAlt, horizon.limit(aa.azimuth)) : minAlt,
       h: Math.min(STEP_H, (end.getTime() - t) / 3600e3),
-      moonUp: bodyAlt(site, 'Moon', d) >= MOON_HORIZON,
+      moonUp: moonUpAt(d),
       c: conditions?.(d),
     });
   }
@@ -503,11 +519,12 @@ export function planNight(site: Site, opts: PlanOptions & { now?: Date }): Night
   const today = opts.today ?? localDate(now, opts.timezone);
   const restRecords: RestRecord[] = opts.applyRest === false ? [] : (opts.restRecords ?? [...captureRecords(today, (name) => generalGoalMin(site, name)), ...loadRest()]);
 
+  const moonUpAt = moonUpOn(site);
   const scored: Array<{ t: PlannedTarget; size: number; quality: number; code: string; constellation: string }> = [];
   for (const o of candidates) {
     const { filter: glassUsed, d } = chooseGlass(o, glass);
     const keep = moonlitKeep(d.bucket === 'UNKNOWN' ? { ...d, bucket: brightness(o) >= 0.55 ? 'EASY' : 'NEEDS_INTEG' } : d, moonStrength);
-    const vis = sample(site, o, start, end, opts.minAltitude, keep, opts.conditions, mount, opts.horizon);
+    const vis = sample(site, o, start, end, opts.minAltitude, keep, opts.conditions, mount, opts.horizon, moonUpAt);
     if (vis.hoursAboveMin < MIN_HOURS_UP) continue;
 
     const fr = framing(o, opts.fovArcmin);

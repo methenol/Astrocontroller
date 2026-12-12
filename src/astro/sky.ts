@@ -14,13 +14,80 @@ export interface Site {
 const observer = (s: Site) => new A.Observer(s.lat, s.lon, s.elev);
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
-export function altAz(site: Site, raHours: number, decDeg: number, when = new Date()) {
-  // Catalog coordinates are J2000; Horizon() wants equator-of-date.
+/**
+ * What altAz needs at one instant and place, whatever the object: the time, the J2000 → equator-of-date
+ * rotation, and the observer's zenith/north/west vectors turned by the sidereal time. These are the
+ * costly part of a position (precession, nutation, sidereal time) and the planner asks for tens of
+ * thousands of objects at the same few dozen instants, so they are kept per instant. Without this a
+ * plan held the server's event loop for seconds (2026-12-11).
+ */
+interface HorizonFrame {
+  lat: number;
+  lon: number;
+  elev: number;
+  t: A.AstroTime;
+  rot: A.RotationMatrix;
+  uz: number[];
+  un: number[];
+  uw: number[];
+}
+const FRAME_MEMO_MAX = 4096;
+const frames = new Map<number, HorizonFrame>();
+function horizonFrame(site: Site, when: Date): HorizonFrame {
+  const ms = when.getTime();
+  const hit = frames.get(ms);
+  if (hit && hit.lat === site.lat && hit.lon === site.lon && hit.elev === site.elev) return hit;
   const t = A.MakeTime(when);
-  const eqd = A.RotateVector(A.Rotation_EQJ_EQD(t), A.VectorFromSphere(new A.Spherical(decDeg, raHours * 15, 1), t));
+  // as astronomy-engine's Horizon() builds them (NOVAS equ2hor), so positions come out the same to the bit
+  const { DEG2RAD } = A;
+  const sinlat = Math.sin(site.lat * DEG2RAD);
+  const coslat = Math.cos(site.lat * DEG2RAD);
+  const sinlon = Math.sin(site.lon * DEG2RAD);
+  const coslon = Math.cos(site.lon * DEG2RAD);
+  const angr = -15 * A.SiderealTime(t) * DEG2RAD;
+  const c = Math.cos(angr);
+  const s = Math.sin(angr);
+  const spin = (p: number[]) => [c * p[0] + s * p[1], c * p[1] - s * p[0], p[2]];
+  const f: HorizonFrame = {
+    lat: site.lat,
+    lon: site.lon,
+    elev: site.elev,
+    t,
+    rot: A.Rotation_EQJ_EQD(t),
+    uz: spin([coslat * coslon, coslat * sinlon, sinlat]),
+    un: spin([-sinlat * coslon, -sinlat * sinlon, coslat]),
+    uw: spin([sinlon, -coslon, 0]),
+  };
+  if (frames.size >= FRAME_MEMO_MAX) frames.clear();
+  frames.set(ms, f);
+  return f;
+}
+
+export function altAz(site: Site, raHours: number, decDeg: number, when = new Date()) {
+  // Catalog coordinates are J2000; the horizon frame is equator-of-date.
+  const { t, rot, uz, un, uw } = horizonFrame(site, when);
+  const eqd = A.RotateVector(rot, A.VectorFromSphere(new A.Spherical(decDeg, raHours * 15, 1), t));
   const sph = A.SphereFromVector(eqd);
-  const h = A.Horizon(t, observer(site), sph.lon / 15, sph.lat, 'normal');
-  return { altitude: h.altitude, azimuth: h.azimuth };
+  // The rest of Horizon(t, observer, ra, dec, 'normal'), same arithmetic in the same order.
+  const { DEG2RAD, RAD2DEG, HOUR2RAD } = A;
+  const ra = sph.lon / 15;
+  const sindc = Math.sin(sph.lat * DEG2RAD);
+  const cosdc = Math.cos(sph.lat * DEG2RAD);
+  const sinra = Math.sin(ra * HOUR2RAD);
+  const cosra = Math.cos(ra * HOUR2RAD);
+  const p = [cosdc * cosra, cosdc * sinra, sindc];
+  const pz = p[0] * uz[0] + p[1] * uz[1] + p[2] * uz[2];
+  const pn = p[0] * un[0] + p[1] * un[1] + p[2] * un[2];
+  const pw = p[0] * uw[0] + p[1] * uw[1] + p[2] * uw[2];
+  const proj = Math.hypot(pn, pw);
+  let azimuth = 0;
+  if (proj > 0) {
+    azimuth = -RAD2DEG * Math.atan2(pw, pn);
+    if (azimuth < 0) azimuth += 360;
+  }
+  let zd = RAD2DEG * Math.atan2(proj, pz);
+  zd -= A.Refraction('normal', 90 - zd);
+  return { altitude: 90 - zd, azimuth };
 }
 
 /** The J2000 position at an azimuth and (apparent) altitude: what to GoTo to point there. */
@@ -265,9 +332,14 @@ export function visibility(site: Site, raHours: number, decDeg: number, start: D
   return { maxAlt: r1(maxAlt), maxAltAt: maxAt, hoursAboveMin: r1(minutesAbove / 60), firstAbove, lastAbove };
 }
 
+// toLocaleString with options builds a new Intl.DateTimeFormat on every call (~0.1 ms): a plan formats
+// several times per catalog row, so the formatter is made once per timezone and reused.
+const timeFormats = new Map<string, Intl.DateTimeFormat>();
 export function fmtTime(d: Date | null | undefined, tz: string): string | null {
   if (!d) return null;
-  return d.toLocaleString('en-US', { timeZone: tz, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  let f = timeFormats.get(tz);
+  if (!f) timeFormats.set(tz, (f = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })));
+  return f.format(d);
 }
 
 /** The observer's local calendar date as YYYY-MM-DD: what day-keyed memory is filed under. */
