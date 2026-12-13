@@ -572,7 +572,7 @@
           <summary>More filters</summary>
           <div class="db-filters">
             <input type="search" id="cal-q" enterkeyhint="search" placeholder="Search: M 31, Veil…" aria-label="Search targets">
-            <select id="cal-catalog" aria-label="Catalog"><option value="">all catalogs</option></select>
+            <multi-select id="cal-catalog" placeholder="all catalogs" noun="catalogs" aria-label="Catalogs"></multi-select>
             <select id="cal-con" aria-label="Constellation"><option value="">all constellations</option></select>
             <label>mag ≤ <input type="number" id="cal-maxmag" step="0.5" min="-2" max="20" inputmode="decimal" placeholder="any"></label>
             <label>size ≥ <input type="number" id="cal-minsize" step="1" min="0" inputmode="decimal" placeholder="0">′</label>
@@ -669,6 +669,7 @@
         <div class="duty-form-row">
           <label title="How much of the tele frame width the target's major axis covers">frame fill <select id="np-f-fov"><option value="0">any size</option><option value="10">≥10%</option><option value="25">≥25%</option><option value="50">≥50%</option><option value="75">≥75%</option><option value="100">fills the frame</option></select></label>
           <label>brighter than <select id="np-f-mag"><option value="">any magnitude</option><option value="7">mag 7</option><option value="8">mag 8</option><option value="9">mag 9</option><option value="10">mag 10</option><option value="11">mag 11</option><option value="12">mag 12</option><option value="13">mag 13</option></select></label>
+          <span class="ms-field">catalogs <multi-select id="np-f-catalogs" placeholder="all catalogs" noun="catalogs" aria-label="Filler catalogs"></multi-select></span>
           <label>size <input type="number" id="np-f-min" min="0" max="600" step="1" placeholder="min" aria-label="Minimum size, arcmin" inputmode="numeric">–<input type="number" id="np-f-max" min="0" max="1200" step="5" placeholder="max" aria-label="Maximum size, arcmin" inputmode="numeric">′</label>
         </div>
         <div id="np-suggest" class="np-suggest">–</div>
@@ -828,7 +829,7 @@
         <input type="search" id="db-q" enterkeyhint="search" placeholder="Search: M 31, Sh2-155, Veil, Vega, Arp 273…" aria-label="Search the object database">
         <div class="db-filters">
           <select id="db-type" aria-label="Object type"><option value="">all types</option></select>
-          <select id="db-catalog" aria-label="Catalog"><option value="">all catalogs</option></select>
+          <multi-select id="db-catalog" placeholder="all catalogs" noun="catalogs" aria-label="Catalogs"></multi-select>
           <select id="db-con" aria-label="Constellation"><option value="">all constellations</option></select>
           <select id="db-up" aria-label="Visibility">
             <option value="">any time</option><option value="now">up now</option><option value="tonight">up tonight</option>

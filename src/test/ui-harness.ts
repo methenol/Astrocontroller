@@ -140,6 +140,7 @@ export async function bootUi(opts: { wide?: boolean; storage?: Record<string, st
     location: w.location,
     localStorage: w.localStorage,
     HTMLElement: w.HTMLElement,
+    customElements: w.customElements,
     Element: w.Element,
     Node: w.Node,
     CSS: w.CSS,

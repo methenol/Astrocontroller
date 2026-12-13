@@ -10,6 +10,8 @@ import { on } from './bus.js';
 import { state, isPanelActive } from './state.js';
 import { draft } from './chat.js';
 import { imagingRequest } from './tonight.js';
+import { catalogOptions } from './database.js';
+import './multi-select.js';
 import { goalControlHtml, goalText, readGoal, setGoalDefaults, goalDefaults, snrHelpHtml, snrLevel, wireGoalControls } from './goal.js';
 
 const SLOT_MS = 10 * 60e3;
@@ -500,9 +502,21 @@ async function saveSetting(el) {
 
 // ---------------------------------------------------------------- finding targets: the fillers' filter, and suggestions to add
 
+/** The catalog choices, loaded once (the filter still works without them: what is saved stays chosen). */
+let catalogsLoad = null;
+function loadCatalogChoices() {
+  catalogsLoad ??= api('catalog/meta').then(
+    (m) => $('#np-f-catalogs').setOptions(catalogOptions(m)),
+    () => (catalogsLoad = null),
+  );
+}
+
 function renderFilter(s) {
+  loadCatalogChoices();
   $('#np-f-fillers').checked = !!s.fillers;
   for (const el of $('#np-f-types').querySelectorAll('input')) el.checked = (s.fillerTypes ?? []).includes(el.value);
+  // not while the owner is choosing: a save's reload would close the menu under them
+  if (!$('#np-f-catalogs').details?.open) $('#np-f-catalogs').value = s.fillerCatalogs ?? [];
   $('#np-f-fov').value = String(s.fillerMinFovPercent ?? 0);
   $('#np-f-mag').value = s.fillerMaxMagnitude == null ? '' : String(s.fillerMaxMagnitude);
   if (document.activeElement !== $('#np-f-min')) $('#np-f-min').value = s.fillerMinSizeArcmin ?? '';
@@ -514,6 +528,7 @@ function filterNow() {
   const n = (v) => (v === '' || v == null ? null : Number(v));
   return {
     fillerTypes: [...$('#np-f-types').querySelectorAll('input:checked')].map((el) => el.value),
+    fillerCatalogs: $('#np-f-catalogs').value.split(',').filter(Boolean),
     fillerMinFovPercent: Number($('#np-f-fov').value) || 0,
     fillerMaxMagnitude: n($('#np-f-mag').value),
     fillerMinSizeArcmin: n($('#np-f-min').value),
@@ -524,7 +539,7 @@ function filterNow() {
 let suggestSeq = 0;
 async function loadSuggestions() {
   const f = filterNow();
-  const p = new URLSearchParams({ limit: '20', types: f.fillerTypes.join(','), minFovPercent: String(f.fillerMinFovPercent) });
+  const p = new URLSearchParams({ limit: '20', types: f.fillerTypes.join(','), catalogs: f.fillerCatalogs.join(','), minFovPercent: String(f.fillerMinFovPercent) });
   if (f.fillerMaxMagnitude != null) p.set('maxMagnitude', String(f.fillerMaxMagnitude));
   if (f.fillerMinSizeArcmin != null) p.set('minSizeArcmin', String(f.fillerMinSizeArcmin));
   if (f.fillerMaxSizeArcmin != null) p.set('maxSizeArcmin', String(f.fillerMaxSizeArcmin));

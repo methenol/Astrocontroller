@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { errMsg, logger } from '../log.js';
 import { writeFileAtomic } from '../util/fs.js';
-import { findObject, displayName, gotoLabel } from '../astro/catalog.js';
+import { findObject, displayName, gotoLabel, catalogFilter } from '../astro/catalog.js';
 import { restSettings } from '../astro/rest.js';
 import { SNR_GOAL_MAX, SNR_GOAL_MIN, type GoalMode } from '../astro/acquisition/snr-goal.js';
 
@@ -103,6 +103,8 @@ export const PlanSettingsSchema = z.object({
   /** fill hours no program target can use with the catalog planner's best targets */
   fillers: z.boolean(),
   fillerTypes: z.array(z.string()),
+  /** the catalogs fillers are drawn from (messier, caldwell, sh2…: an object in any of them); empty = every catalog */
+  fillerCatalogs: z.array(z.string()),
   /** the catalog filter the fillers (and the Plan tab's suggestions) are drawn with: frame fill, magnitude, size */
   fillerMinFovPercent: z.number().min(0).max(100),
   fillerMaxMagnitude: z.number().min(0).max(20).nullable(),
@@ -148,6 +150,7 @@ export const PLAN_DEFAULTS: PlanSettings = {
   moonNarrowband: { distanceDeg: 45, widthDays: 6 },
   fillers: true,
   fillerTypes: [],
+  fillerCatalogs: [],
   fillerMinFovPercent: 10,
   fillerMaxMagnitude: null,
   fillerMinSizeArcmin: null,
@@ -231,6 +234,8 @@ export function loadSettings(): PlanSettings {
 }
 
 export function saveSettings(patch: Partial<PlanSettings>): PlanSettings {
+  // a misspelt catalog would quietly leave the fillers unfiltered: name it instead
+  if (patch.fillerCatalogs) catalogFilter(patch.fillerCatalogs, { strict: true });
   const next = PlanSettingsSchema.parse({ ...loadSettings(), ...patch });
   writeFileAtomic(settingsFile(), JSON.stringify(next, null, 1));
   return next;

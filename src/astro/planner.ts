@@ -19,7 +19,7 @@
  * Geometry is sampled every 15 minutes. Every catalog row that can reach the sky through the filters
  * asked for is ranked: no default filter and no shortlist decides what the plan may draw on.
  */
-import { catalog, displayName, gotoLabel, typeGroup, type DsoObject } from './catalog.js';
+import { catalog, catalogFilter, displayName, gotoLabel, typeGroup, type DsoObject } from './catalog.js';
 import { nightWindow, moonState, separationDeg, fmtTime, localDate, bodyAlt, type Site, altAz } from './sky.js';
 import { appealScore, conditionsPenalty, detectFor, emissionOf, moonlitKeep, sqmFor, classifyFilter, type BandClass, type Bucket, type Detectability, type Emission } from './detect.js';
 import { subPlan, type Rig } from './exposure.js';
@@ -34,6 +34,8 @@ export interface PlanOptions {
   end?: Date;
   minAltitude: number;
   types?: string[]; // group names or OpenNGC codes
+  /** catalog keys (messier, caldwell, sh2…): only objects in any of them; unknown keys are dropped */
+  catalogs?: string[];
   maxMagnitude?: number;
   minSizeArcmin?: number;
   maxSizeArcmin?: number;
@@ -488,6 +490,7 @@ export function planNight(site: Site, opts: PlanOptions & { now?: Date }): Night
 
   const types = new Set<string>();
   for (const t of opts.types ?? []) for (const code of typeGroup(t) ?? [t]) types.add(code);
+  const inCatalogs = catalogFilter(opts.catalogs);
   // only the filters asked for: the whole catalog is ranked, nothing is cut by a default
   const maxMag = opts.maxMagnitude;
   const minSize = Math.max(opts.minSizeArcmin ?? 0, ((opts.minFovPercent ?? 0) / 100) * opts.fovArcmin.w);
@@ -500,6 +503,7 @@ export function planNight(site: Site, opts: PlanOptions & { now?: Date }): Night
     if (Math.abs(site.lat - o.decDeg) > DEC_PREFILTER_MARGIN) return false;
     if (types.size && !types.has(o.type)) return false;
     if (ONLY_ON_REQUEST.includes(o.type) && !types.has(o.type)) return false;
+    if (inCatalogs && !inCatalogs(o)) return false;
     const famous = o.aliases.some((a) => FAMOUS.test(a));
     // Bright enough, when a magnitude limit is set: within it, or (nebulae have none) a bright or moderate class.
     if (maxMag !== undefined && !famous && !(o.mag !== undefined ? o.mag <= maxMag : o.brightClass !== undefined && o.brightClass <= 2)) return false;

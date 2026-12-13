@@ -142,6 +142,8 @@ function programProgress(journal: Journal | null, now: number): ReturnType<typeo
 /** The catalog filter of fillers and suggestions (unset fields: the plan settings'). */
 export interface TargetFilter {
   types?: string[];
+  /** catalog keys (messier, caldwell, sh2…): an object in any of them */
+  catalogs?: string[];
   minFovPercent?: number;
   maxMagnitude?: number;
   minSizeArcmin?: number;
@@ -497,12 +499,14 @@ export class PlanService extends SafeEmitter {
     const defaults = planDefaults();
     const f = o.filter ?? {};
     const types = f.types ?? settings.fillerTypes;
+    const catalogs = f.catalogs ?? settings.fillerCatalogs;
     return planNight(site, {
       start: w.start,
       end: w.end,
       now: new Date(this.now()),
       minAltitude: settings.minAltitude,
       types: types.length ? types : undefined,
+      catalogs: catalogs.length ? catalogs : undefined,
       minFovPercent: (f.minFovPercent ?? settings.fillerMinFovPercent) || undefined,
       maxMagnitude: f.maxMagnitude ?? settings.fillerMaxMagnitude ?? undefined,
       minSizeArcmin: f.minSizeArcmin ?? settings.fillerMinSizeArcmin ?? undefined,

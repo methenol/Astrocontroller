@@ -112,7 +112,7 @@ export function skyRoutes({ scope, night }: WebContext): Router {
         q: queryString(req, 'q'),
         types: list(queryString(req, 'types')),
         constellation: queryString(req, 'constellation'),
-        catalog: queryString(req, 'catalog'),
+        catalogs: list(queryString(req, 'catalogs') ?? queryString(req, 'catalog')),
         maxMag: queryNumber(req, 'maxMag'),
         minSize: queryNumber(req, 'minSize'),
         maxSize: queryNumber(req, 'maxSize'),

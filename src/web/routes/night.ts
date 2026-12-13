@@ -22,6 +22,8 @@ const HoldBody = z.object({
 });
 const NoteBody = z.object({ text: z.string().min(1).max(4000), target: z.string().max(120).optional() });
 const OrderBody = z.object({ ids: z.array(z.string()) });
+/** a comma-separated query value as a list (undefined when it is absent) */
+const csv = (s: string | undefined) => s?.split(',').map((x) => x.trim()).filter(Boolean);
 const NIGHT = /^\d{4}-\d{2}-\d{2}$/;
 
 export function nightRoutes({ night, duty, scope }: WebContext): Router {
@@ -75,8 +77,10 @@ export function nightRoutes({ night, duty, scope }: WebContext): Router {
         return v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined;
       };
       const types = queryString(req, 'types');
+      const catalogs = queryString(req, 'catalogs');
       return need().plan.suggestions({
-        types: types !== undefined ? types.split(',').map((x) => x.trim()).filter(Boolean) : undefined,
+        types: types !== undefined ? csv(types) : undefined,
+        catalogs: catalogs !== undefined ? csv(catalogs) : undefined,
         minFovPercent: num('minFovPercent'),
         maxMagnitude: num('maxMagnitude'),
         minSizeArcmin: num('minSizeArcmin'),
@@ -131,9 +135,9 @@ export function nightRoutes({ night, duty, scope }: WebContext): Router {
       return need().plan.calendar({
         filters: {
           q: queryString(req, 'q'),
-          types: types?.split(',').map((x) => x.trim()).filter(Boolean),
+          types: csv(types),
           constellation: queryString(req, 'constellation'),
-          catalog: queryString(req, 'catalog'),
+          catalogs: csv(queryString(req, 'catalogs') ?? queryString(req, 'catalog')),
           maxMag: queryNumber(req, 'maxMag'),
           minSize: queryNumber(req, 'minSize'),
           maxSize: queryNumber(req, 'maxSize'),

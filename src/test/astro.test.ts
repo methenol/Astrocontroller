@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseLocal, hoursToHms, degToDms, bodyInfo, nightWindow, visibility } from '../astro/sky.js';
 import { zonedWallTimeToInstant } from '../util/time.js';
-import { parseRow, findObject, searchObjects, catalog } from '../astro/catalog.js';
+import { parseRow, findObject, searchObjects, catalog, isMessier, isCaldwell } from '../astro/catalog.js';
 import { planNight } from '../astro/planner.js';
 import { queryCatalog } from '../astro/catalog-search.js';
 import { classifyFilter, detectFor, moonlitKeep, sqmFor } from '../astro/detect.js';
@@ -224,6 +224,23 @@ describe('planning', () => {
     assert.throws(() => queryCatalog({ minFovPercent: -5 }, null, LA, fov), /frame coverage/);
   });
 
+  test('queryCatalog: several catalogs at once are their union, and an unknown one is named', () => {
+    const count = (catalogs?: string[]) => queryCatalog({ catalogs, limit: 1 }, null, LA).total;
+    const messier = count(['messier']);
+    const caldwell = count(['caldwell']);
+    const both = count(['messier', 'caldwell']);
+    const overlap = catalog().filter((o) => isMessier(o) && isCaldwell(o)).length;
+    assert.ok(messier >= 100 && caldwell >= 100);
+    assert.equal(both, messier + caldwell - overlap);
+    assert.equal(count(['Messier', ' caldwell ', 'messier']), both, 'keys are trimmed, case-folded and deduplicated');
+    const sh2 = count(['sh2']);
+    const mixed = queryCatalog({ catalogs: ['messier', 'sh2'], limit: 200 }, null, LA);
+    assert.ok(mixed.total > Math.max(messier, sh2) && mixed.total <= messier + sh2);
+    for (const it of mixed.items) assert.ok(it.sources.includes('sh2') || isMessier(findObject(it.id)!), `${it.name} is in neither`);
+    assert.equal(count([]), count(), 'no catalog named: every catalog');
+    assert.throws(() => queryCatalog({ catalogs: ['messier', 'nope'] }, null, LA), /unknown catalog "nope"/);
+  });
+
   test('queryCatalog: sorting by altitude orders the matches without dropping the ones that never rise', () => {
     const plain = queryCatalog({ q: 'nebula' }, SITE, LA);
     const sorted = queryCatalog({ q: 'nebula', sort: 'altitude', limit: 200 }, SITE, LA);
@@ -234,6 +251,17 @@ describe('planning', () => {
     // the filter still drops what never reaches the minimum altitude
     const up = queryCatalog({ q: 'nebula', up: 'tonight', minHours: 0 }, SITE, LA);
     assert.ok(up.total <= plain.total);
+  });
+
+  test('the planner draws only from the catalogs asked for, and drops a catalog it does not know', () => {
+    const plan = planNight(SITE, { ...base, limit: 40, catalogs: ['messier', 'caldwell'] });
+    assert.ok(plan.targets.length > 0);
+    for (const t of plan.targets) {
+      const o = findObject(t.name)!;
+      assert.ok(isMessier(o) || isCaldwell(o), `${t.name} is in neither list`);
+    }
+    const stale = planNight(SITE, { ...base, catalogs: ['gone'] });
+    assert.deepEqual(stale.targets.map((t) => t.name), planNight(SITE, base).targets.map((t) => t.name));
   });
 
   test('a type with nothing shootable tonight is refused honestly, not quietly padded out', () => {

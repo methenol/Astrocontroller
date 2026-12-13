@@ -10,6 +10,7 @@ import { state } from './state.js';
 import { draft } from './chat.js';
 import { imagingRequest } from './tonight.js';
 import { findInProgram, programFormHtml, wireProgramForms } from './program-add.js';
+import './multi-select.js';
 
 export const GROUPS = [
   ['galaxy', 'galaxies'], ['nebula', 'nebulae'], ['emission', 'emission nebulae'], ['reflection', 'reflection nebulae'], ['dark', 'dark nebulae'],
@@ -17,7 +18,7 @@ export const GROUPS = [
   ['globular', 'globular clusters'], ['galaxy_cluster', 'galaxy groups & clusters'], ['star', 'stars'],
 ];
 const FIELDS = ['q', 'type', 'catalog', 'con', 'up', 'sort', 'maxmag', 'minsize', 'maxsize', 'minfov', 'minalt', 'named'];
-const SELECTS = ['type', 'catalog', 'con', 'up', 'sort'];
+const SELECTS = ['type', 'con', 'up', 'sort'];
 const MORE = ['maxmag', 'minsize', 'maxsize', 'minfov', 'minalt', 'named'];
 const PAGE = 50;
 const TYPING_MS = 300;
@@ -47,17 +48,21 @@ function restoreFilters() {
     if (field(f).type === 'checkbox') field(f).checked = saved[f] === '1';
     else field(f).value = saved[f];
   }
-  // a stale saved option (a catalog that no longer exists) falls back to the default
+  // a stale saved option falls back to the default (a catalog that no longer exists is dropped by the list itself)
   for (const f of SELECTS) if (field(f).selectedIndex < 0) field(f).selectedIndex = 0;
   if (MORE.some((f) => value(f))) field('more-filters').open = true;
 }
+
+/** The catalog filter's choices from catalog/meta: the Messier and Caldwell lists, then each source (with counts when asked). */
+export const catalogOptions = (m, counts = false) =>
+  [...(m.lists ?? []).map((l) => [l.key, l.title, l.count]), ...(m.sources ?? []).map((s) => [s.key, s.title, s.objects])].map(([k, t, n]) => [k, t, counts ? Number(n ?? 0).toLocaleString() : '']);
 
 const option = (k, label, n) => `<option value="${esc(k)}">${esc(label)} (${Number(n ?? 0).toLocaleString()})</option>`;
 
 function fillFilters(m) {
   const groupCount = Object.fromEntries((m.groups ?? []).map((g) => [g.key, g.count]));
   field('type').insertAdjacentHTML('beforeend', GROUPS.filter(([k]) => groupCount[k]).map(([k, label]) => option(k, label, groupCount[k])).join(''));
-  field('catalog').insertAdjacentHTML('beforeend', [...(m.lists ?? []).map((l) => [l.key, l.title, l.count]), ...(m.sources ?? []).map((s) => [s.key, s.title, s.objects])].map(([k, t, n]) => option(k, t, n)).join(''));
+  field('catalog').setOptions(catalogOptions(m, true));
   field('con').insertAdjacentHTML('beforeend', [...(m.constellations ?? [])].sort((a, b) => a.name.localeCompare(b.name)).map((c) => option(c.abbr, c.name, c.count)).join(''));
   field('q').placeholder = `Search ${Number(m.total ?? 0).toLocaleString()} objects: M 31, Sh2-155, Veil, Vega…`;
   field('minalt').placeholder = String(state.config?.minAltitude ?? DEFAULT_MIN_ALT);
@@ -95,7 +100,7 @@ async function search(append = false) {
   const set = (k, v) => v && p.set(k, v);
   set('q', value('q'));
   set('types', value('type'));
-  set('catalog', value('catalog'));
+  set('catalogs', value('catalog'));
   set('constellation', value('con'));
   set('up', value('up'));
   set('sort', value('sort') === 'relevance' ? '' : value('sort'));

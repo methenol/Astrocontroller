@@ -146,10 +146,11 @@ export function registerNightTools(tool: ToolFn, night: NightServices): void {
 
   tool(
     'plan_program',
-    "The owner's program: the targets they want collected and the integration they want on each, which the night plan works into the nights that suit them. Change it only on the owner's request. list: each target with its goal, priority, what is collected so far (the library, plus tonight from the journal until it is transferred) and tonight's outlook. add: a target (catalog name, or a custom position with ra_hours/dec_deg) with goal_hours — or goal_snr, a signal-to-noise ratio the plan turns into this rig's hours for that target — and priority (1 low … 5 top, default 3). update / remove: by name. suggest: targets worth adding for tonight's window (types, min_fov_percent, max_magnitude), with a goal suggestion — for when the owner asks what to add. settings: show the plan settings, or change them with settings={…} (window, minAltitude, minBlockMin, weatherMinScore, moon rules, fillers…).",
+    "The owner's program: the targets they want collected and the integration they want on each, which the night plan works into the nights that suit them. Change it only on the owner's request. list: each target with its goal, priority, what is collected so far (the library, plus tonight from the journal until it is transferred) and tonight's outlook. add: a target (catalog name, or a custom position with ra_hours/dec_deg) with goal_hours — or goal_snr, a signal-to-noise ratio the plan turns into this rig's hours for that target — and priority (1 low … 5 top, default 3). update / remove: by name. suggest: targets worth adding for tonight's window (types, catalogs, min_fov_percent, max_magnitude), with a goal suggestion — for when the owner asks what to add. settings: show the plan settings, or change them with settings={…} (window, minAltitude, minBlockMin, weatherMinScore, moon rules, fillers…).",
     {
       action: z.enum(['list', 'add', 'update', 'remove', 'settings', 'suggest']),
       types: z.array(z.string()).optional().describe('suggest: galaxy, emission, nebula, planetary, cluster, globular, open_cluster, supernova_remnant, reflection, dark, galaxy_cluster'),
+      catalogs: z.array(z.string()).optional().describe('suggest: objects in any of these catalogs (messier, caldwell, sh2, openngc, … as search_catalog)'),
       min_fov_percent: z.number().min(0).max(100).optional().describe('suggest: at least this percent of the tele frame width'),
       max_magnitude: z.number().optional().describe('suggest'),
       name: z.string().optional(),
@@ -194,7 +195,7 @@ export function registerNightTools(tool: ToolFn, night: NightServices): void {
         case 'list':
           return text(await plan.programView());
         case 'suggest':
-          return text(await plan.suggestions({ types: a.types, minFovPercent: a.min_fov_percent, maxMagnitude: a.max_magnitude, limit: 15 }));
+          return text(await plan.suggestions({ types: a.types, catalogs: a.catalogs, minFovPercent: a.min_fov_percent, maxMagnitude: a.max_magnitude, limit: 15 }));
         case 'add': {
           if (!a.name) throw new Error('add needs name');
           const t = await plan.settleGoal(addTarget({ name: a.name, raHours: a.ra_hours, decDeg: a.dec_deg, ...patch }, today));

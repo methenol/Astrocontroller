@@ -336,6 +336,32 @@ test('the planner and the database can filter by a minimum percent of the tele f
   await until(() => searchPath.includes('minFovPercent=40'), 'the search with the frame filter');
 });
 
+test('the database catalog filter takes several catalogs, and "all catalogs" clears them', async () => {
+  let searchPath = '';
+  route('GET catalog/search', (path) => {
+    searchPath = path;
+    return { items: [], total: 0 };
+  });
+  openTab('database');
+  await until(() => !!searchPath, 'the database search');
+  const ms = ui.$('#db-catalog') as HTMLElement & { setOptions(o: string[][]): void; value: string };
+  ms.setOptions([['messier', 'Messier', '110'], ['caldwell', 'Caldwell', '109'], ['sh2', 'Sharpless', '313']]);
+  const box = (k: string) => ms.querySelector(k === '' ? 'input[data-all]' : `input[value="${k}"]`) as HTMLInputElement;
+  const click = (k: string) => box(k).click();
+  assert.equal(ms.querySelector('summary')!.textContent, 'all catalogs');
+  click('messier');
+  click('sh2');
+  await until(() => decodeURIComponent(searchPath).includes('catalogs=messier,sh2'), 'the search with both catalogs');
+  assert.equal(ms.querySelector('summary')!.textContent, 'Messier, Sharpless');
+  assert.equal(box('').checked, false);
+  click('caldwell');
+  assert.equal(ms.querySelector('summary')!.textContent, '3 catalogs');
+  click('');
+  await until(() => !searchPath.includes('catalogs='), 'the search over every catalog');
+  assert.equal(ms.value, '');
+  assert.ok(box('').checked && !box('messier').checked);
+});
+
 test('the obstruction map card: empty, a map with its plot, clear reloads the plan, map starts a survey', async () => {
   route('GET plan', () => ({ window: { start: '20:00', end: '04:00', hours: 8 }, moon: { illuminationPercent: 10, phase: 'waxing crescent' }, minAltitude: 20, weather: 'clear', targets: [] }));
   let mask: unknown = null;

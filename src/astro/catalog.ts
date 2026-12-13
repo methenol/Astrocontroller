@@ -179,6 +179,32 @@ export function catalogSources(): { built?: string; sources: SourceInfo[] } {
   return db().sources;
 }
 
+export const isMessier = (o: DsoObject) => o.aliases.some((a) => MESSIER.test(a));
+export const isCaldwell = (o: DsoObject) => o.aliases.some((a) => CALDWELL.test(a));
+
+/** The catalog keys a filter can name: the Messier and Caldwell lists, then each source catalog. */
+export function catalogKeys(): string[] {
+  return ['messier', 'caldwell', ...catalogSources().sources.map((s) => s.key)];
+}
+
+/**
+ * A test for "in any of these catalogs" (messier, caldwell, or source keys such as sh2, openngc),
+ * or null when no catalog is named (every object passes). Unknown keys are an error when strict,
+ * otherwise dropped (a saved setting naming a catalog the build no longer has).
+ */
+export function catalogFilter(keys: readonly string[] | undefined, opts: { strict?: boolean } = {}): ((o: DsoObject) => boolean) | null {
+  const known = new Set(catalogKeys());
+  const want = [...new Set((keys ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean))];
+  const unknown = want.filter((k) => !known.has(k));
+  if (unknown.length && opts.strict) throw new Error(`unknown catalog ${unknown.map((k) => `"${k}"`).join(', ')}: one of ${[...known].join(', ')}`);
+  const cats = want.filter((k) => known.has(k));
+  if (!cats.length) return null;
+  const messier = cats.includes('messier');
+  const caldwell = cats.includes('caldwell');
+  const sources = cats.filter((k) => k !== 'messier' && k !== 'caldwell');
+  return (o) => (messier && isMessier(o)) || (caldwell && isCaldwell(o)) || sources.some((k) => o.sources.includes(k));
+}
+
 /** Shorter than this, a fuzzy query matches too much to mean anything. */
 const FUZZY_MIN = 3;
 

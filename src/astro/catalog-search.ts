@@ -5,7 +5,7 @@
  * ~0.5°, plenty for a filter); one object's details use the exact ephemeris.
  */
 import * as A from 'astronomy-engine';
-import { catalog, normalizeName, matchRank, prominence, displayName, gotoLabel, TYPE_GROUPS, catalogSources, type DsoObject } from './catalog.js';
+import { catalog, normalizeName, matchRank, prominence, displayName, gotoLabel, TYPE_GROUPS, catalogSources, catalogFilter, isMessier, isCaldwell, type DsoObject } from './catalog.js';
 import { nightWindow, altAz, moonState, separationDeg, visibility, fmtTime, type Site } from './sky.js';
 import { CONSTELLATIONS, typeGroup, typeName } from './designations.js';
 
@@ -14,8 +14,8 @@ export interface CatalogQuery {
   /** group names (galaxy, nebula, …) or type codes (G, HII, …) */
   types?: string[];
   constellation?: string;
-  /** source catalog key (openngc, sh2, rc3…) or a list: messier, caldwell */
-  catalog?: string;
+  /** source catalog keys (openngc, sh2, rc3…) or lists (messier, caldwell): an object in any of them */
+  catalogs?: string[];
   maxMag?: number;
   minSize?: number;
   maxSize?: number;
@@ -44,8 +44,6 @@ const DEFAULT_MIN_ALT = 20;
 const DEFAULT_MIN_HOURS = 1;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
-const MESSIER = /^M \d+$/;
-const CALDWELL = /^C \d+$/;
 
 interface Sky {
   site: Site;
@@ -118,8 +116,6 @@ function typeSet(types: string[] | undefined): Set<string> | null {
   return s;
 }
 
-const isMessier = (o: DsoObject) => o.aliases.some((a) => MESSIER.test(a));
-const isCaldwell = (o: DsoObject) => o.aliases.some((a) => CALDWELL.test(a));
 
 /** A number from the query, or the default when it is missing or not a number (a NaN would page nothing). */
 const finiteOr = (n: number | undefined, dflt: number) => (n !== undefined && Number.isFinite(n) ? n : dflt);
@@ -159,7 +155,7 @@ export function queryCatalog(query: CatalogQuery, site: Site | null, tz: string,
   const q = query.q ? normalizeName(query.q) : '';
   const types = typeSet(query.types);
   const con = query.constellation?.toLowerCase();
-  const cat = query.catalog?.toLowerCase();
+  const inCatalogs = catalogFilter(query.catalogs, { strict: true });
   const minAlt = query.minAlt ?? DEFAULT_MIN_ALT;
   if (!(minAlt >= -90 && minAlt <= 90)) throw new Error(`minimum altitude must be from -90 to 90° (got ${query.minAlt})`);
   if (query.minHours !== undefined && !(query.minHours >= 0)) throw new Error(`minimum hours must be 0 or more (got ${query.minHours})`);
@@ -175,7 +171,7 @@ export function queryCatalog(query: CatalogQuery, site: Site | null, tz: string,
     if (query.ids && !query.ids.has(o.id)) continue;
     if (types && !types.has(o.type)) continue;
     if (con && o.constellation.toLowerCase() !== con) continue;
-    if (cat && !(cat === 'messier' ? isMessier(o) : cat === 'caldwell' ? isCaldwell(o) : o.sources.includes(cat))) continue;
+    if (inCatalogs && !inCatalogs(o)) continue;
     if (query.maxMag !== undefined && !(o.mag !== undefined && o.mag <= query.maxMag)) continue;
     if (query.minSize !== undefined && !((o.majorArcmin ?? 0) >= query.minSize)) continue;
     if (query.maxSize !== undefined && !(o.majorArcmin !== undefined && o.majorArcmin <= query.maxSize)) continue;

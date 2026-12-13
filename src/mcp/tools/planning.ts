@@ -318,7 +318,10 @@ export function registerPlanningTools(all: ToolFn, o: PlanningContext): void {
         .optional()
         .describe('groups: galaxy, galaxy_cluster, nebula, emission, planetary, cluster, globular, open_cluster, supernova_remnant, reflection, dark, star; or type codes (G, HII, RfN, DrkN, PN, OCl, GCl, SNR…)'),
       constellation: z.string().optional().describe('IAU abbreviation, e.g. Cyg'),
-      catalog: z.string().optional().describe('messier, caldwell, or a source: openngc, sh2, lbn, ldn, barnard, vdb, ced, rcw, pn, green, dias, harris, rc3, arp, hcg, aco, bsc, iau'),
+      catalogs: z
+        .array(z.string())
+        .optional()
+        .describe('objects in any of these: messier, caldwell, or sources openngc, sh2, lbn, ldn, barnard, vdb, ced, rcw, pn, green, dias, harris, rc3, arp, hcg, aco, bsc, iau (e.g. ["messier", "caldwell"])'),
       max_magnitude: z.number().optional(),
       min_size_arcmin: z.number().optional(),
       max_size_arcmin: z.number().optional(),
@@ -338,7 +341,7 @@ export function registerPlanningTools(all: ToolFn, o: PlanningContext): void {
             q: a.query,
             types: a.types,
             constellation: a.constellation,
-            catalog: a.catalog,
+            catalogs: a.catalogs,
             maxMag: a.max_magnitude,
             minSize: a.min_size_arcmin,
             maxSize: a.max_size_arcmin,

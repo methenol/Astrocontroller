@@ -8,7 +8,8 @@ import { api, control } from './api.js';
 import { on } from './bus.js';
 import { draft } from './chat.js';
 import { imagingRequest } from './tonight.js';
-import { altitudeChart, GROUPS } from './database.js';
+import { altitudeChart, catalogOptions, GROUPS } from './database.js';
+import './multi-select.js';
 import { programFormHtml, wireProgramForms } from './program-add.js';
 import { snrLevel } from './goal.js';
 
@@ -88,7 +89,7 @@ function loadMeta() {
     (m) => {
       const counts = new Set((m.groups ?? []).filter((g) => g.count).map((g) => g.key));
       field('type').insertAdjacentHTML('beforeend', GROUPS.filter(([k]) => counts.has(k)).map(([k, l]) => option(k, l)).join(''));
-      field('catalog').insertAdjacentHTML('beforeend', [...(m.lists ?? []).map((l) => [l.key, l.title]), ...(m.sources ?? []).map((s) => [s.key, s.title])].map(([k, t]) => option(k, t)).join(''));
+    field('catalog').setOptions(catalogOptions(m));
       field('con').insertAdjacentHTML('beforeend', [...(m.constellations ?? [])].sort((a, b) => a.name.localeCompare(b.name)).map((c) => option(c.abbr, c.name)).join(''));
       restoreFilters();
     },
@@ -105,7 +106,7 @@ function queryString() {
   const set = (k, f) => value(f) && p.set(k, value(f));
   if (value('scope') === 'program') p.set('scope', 'program');
   set('types', 'type');
-  set('catalog', 'catalog');
+  set('catalogs', 'catalog');
   set('constellation', 'con');
   set('maxMag', 'maxmag');
   set('minSize', 'minsize');

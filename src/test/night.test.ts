@@ -6,9 +6,9 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import * as sky from '../astro/sky.js';
 import { config } from '../config.js';
-import { findObject } from '../astro/catalog.js';
+import { findObject, isMessier, isCaldwell } from '../astro/catalog.js';
 import { planNight } from '../astro/planner.js';
-import { PLAN_DEFAULTS, addTarget, removeTarget, type PlanSettings } from '../night/program.js';
+import { PLAN_DEFAULTS, addTarget, removeTarget, saveSettings, type PlanSettings } from '../night/program.js';
 import { setRest, liftRest } from '../astro/rest.js';
 import { alternatesAt, daysFromFull, moonFactor, moonRequiredSep, quadrantOf, seasonOf, solveNight, type Block, type Candidate, type Hold } from '../night/solver.js';
 import { Journal, summarize } from '../night/journal.js';
@@ -1108,6 +1108,19 @@ describe('night plan: Find targets and the plan agree', () => {
     for (const t of targets.slice(0, fillers.length)) assert.ok((t.scheduled as unknown[]).length > 0);
     const rest = targets.slice(fillers.length).map((t) => t.planValue as number);
     for (let i = 1; i < rest.length; i++) assert.ok(rest[i - 1] >= rest[i], 'the rest by plan value');
+  });
+
+  test('Find targets is drawn from the catalogs chosen, several at once; a misspelt filler catalog is refused', async () => {
+    const now = Date.parse('2026-11-01T18:00:00Z');
+    const svc = new PlanService({ site: () => SITE, fovArcmin: () => ({ w: 83, h: 147 }), journal: new Journal({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cat-j-')) }), now: () => now, conditions: async () => null, forecastStamp: async () => null, dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cat-')) });
+    const { targets } = await svc.suggestions({ catalogs: ['messier', 'caldwell'], limit: 40 });
+    assert.ok(targets.length > 0);
+    for (const t of targets) {
+      const o = findObject(String(t.name))!;
+      assert.ok(isMessier(o) || isCaldwell(o), `${t.displayName} is in neither list`);
+    }
+    assert.ok(targets.some((t) => isCaldwell(findObject(String(t.name))!) && !isMessier(findObject(String(t.name))!)), 'Caldwell objects too, not Messier alone');
+    assert.throws(() => saveSettings({ fillerCatalogs: ['messier', 'nope'] }), /unknown catalog "nope"/);
   });
 });
 
