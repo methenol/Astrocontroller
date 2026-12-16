@@ -6,8 +6,6 @@
  * from GET /api/v1, so the server can change them.
  */
 import fs from 'node:fs';
-import http from 'node:http';
-import https from 'node:https';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { config } from '../config.js';
@@ -80,8 +78,6 @@ const HEALTH_TIMEOUT_MS = 5000;
 /** The first GET /api/v1 imports PyTorch on the server. */
 const INFO_TIMEOUT_MS = 60000;
 const SUBMIT_TIMEOUT_MS = 60000;
-/** An upload that moves no bytes for this long is abandoned. */
-const UPLOAD_IDLE_MS = 120000;
 const DOWNLOAD_TIMEOUT_MS = 600000;
 const ERROR_BODY_CHARS = 300;
 
@@ -141,7 +137,7 @@ const query = (q: Record<string, string | number | undefined>) =>
 
 export const health = () => call<{ ok: boolean; version: string; busy: boolean; queued: number }>('GET', '/api/v1/health', undefined, HEALTH_TIMEOUT_MS);
 export const info = () => call<StudioInfo>('GET', '/api/v1', undefined, INFO_TIMEOUT_MS);
-export const resolve = (body: { paths: string[]; source?: 'images' | 'uploads' }) => call<ResolveResult>('POST', '/api/v1/datasets/resolve', body);
+export const resolve = (body: { paths: string[] }) => call<ResolveResult>('POST', '/api/v1/datasets/resolve', body);
 export const submit = (body: Record<string, unknown>) => call<StudioJob & { dataset_info?: ResolveResult }>('POST', '/api/v1/jobs', body, SUBMIT_TIMEOUT_MS);
 export const submitMosaic = (body: Record<string, unknown>) => call<StudioJob & { dataset_info?: ResolveResult }>('POST', '/api/v1/mosaics', body, SUBMIT_TIMEOUT_MS);
 export const job = (id: string) => call<StudioJob>('GET', `/api/v1/jobs/${encodeURIComponent(id)}`);
@@ -149,53 +145,6 @@ export const jobs = (q: { state?: string; client_ref?: string; limit?: number } 
 export const cancel = (id: string) => call<StudioJob>('POST', `/api/v1/jobs/${encodeURIComponent(id)}/cancel`);
 export const queue = () => call<{ running: StudioJob[]; queued: StudioJob[]; drains_in: number | null; external: unknown[] }>('GET', '/api/v1/queue');
 export const move = (id: string, position: number) => call<{ queue: string[] }>('POST', '/api/v1/queue/move', { id, position });
-export const uploads = (prefix: string) => call<{ root: string; files: Array<{ path: string; bytes: number }> }>('GET', `/api/v1/uploads?${query({ prefix })}`);
-
-const encPath = (p: string) => p.split('/').map(encodeURIComponent).join('/');
-
-/** Stream one local file to <uploads>/<remotePath> on the server. Settles once, whatever fails first. */
-export async function uploadFile(localFile: string, remotePath: string, onBytes?: (n: number) => void, signal?: AbortSignal): Promise<void> {
-  if (remotePath.split('/').some((p) => p === '..' || p === '')) throw new StudioError(`bad upload path ${remotePath}`);
-  const { base, headers } = server();
-  const url = new URL(`${base}/api/v1/uploads/${encPath(remotePath)}`);
-  const size = (await fs.promises.stat(localFile)).size;
-  if (signal?.aborted) throw new StudioError(`upload ${remotePath}: cancelled`);
-  const mod = url.protocol === 'https:' ? https : http;
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const rs = fs.createReadStream(localFile);
-    const finish = (err?: Error) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener('abort', onAbort);
-      if (err) {
-        rs.destroy();
-        req.destroy();
-        reject(err);
-      } else resolve();
-    };
-    const onAbort = () => finish(new StudioError(`upload ${remotePath}: cancelled`));
-    const req = mod.request(url, { method: 'PUT', headers: { ...headers, 'content-type': 'application/octet-stream', 'content-length': size } }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (d: string) => {
-        if (body.length < ERROR_BODY_CHARS) body += d;
-      });
-      res.on('error', (e) => finish(e));
-      res.on('end', () => {
-        const status = res.statusCode ?? 0;
-        if (status >= 200 && status < 300) finish();
-        else finish(new StudioError(`upload ${remotePath}: HTTP ${status} ${body.slice(0, ERROR_BODY_CHARS)}`, status));
-      });
-    });
-    req.setTimeout(UPLOAD_IDLE_MS, () => finish(new StudioError(`upload ${remotePath}: no progress for ${UPLOAD_IDLE_MS / 1000} s`)));
-    req.on('error', (e) => finish(unreachable(e)));
-    rs.on('data', (c) => onBytes?.(c.length));
-    rs.on('error', (e) => finish(e));
-    signal?.addEventListener('abort', onAbort, { once: true });
-    rs.pipe(req);
-  });
-}
 
 /** Open a job output (a server path from StudioJob.outputs) for streaming; the body is unread. */
 export async function openOutput(urlPath: string, signal?: AbortSignal): Promise<Response & { body: ReadableStream<Uint8Array> }> {

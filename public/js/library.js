@@ -11,7 +11,7 @@ const CAPTURES_SHOWN = 60;
 const ACTIVE_JOB = new Set(['running', 'queued']);
 /** Finished jobs kept, as the server keeps them (src/library/jobs.ts): a page open for nights stays small. */
 const FINISHED_JOBS_KEPT = 50;
-const CANCELLABLE = new Set(['waiting', 'uploading', 'submitted']);
+const CANCELLABLE = new Set(['waiting', 'submitted']);
 const RETRYABLE = new Set(['failed', 'cancelled']);
 
 /** done/total as a whole percentage in 0..100; 0 when either is missing. */
@@ -142,7 +142,7 @@ function renderProcHead() {
   if (!p) return;
   const sv = p.server ?? {};
   const dot = `<i class="dot" style="background:var(--${sv.ok ? 'ok' : 'err'})" title="${esc(sv.ok ? `v${sv.version ?? '?'}` : sv.error ?? 'unreachable')}"></i>`;
-  $('#proc-head').innerHTML = `${dot}${esc(sv.url ?? 'no server')} · profile ${esc(p.profile ?? '–')} · data ${esc(p.dataAccess ?? '–')} · auto-process ${p.autoProcess ? 'on' : 'off'}${sv.ok ? '' : ` · ${esc(sv.error ?? 'unreachable')}`}`;
+  $('#proc-head').innerHTML = `${dot}${esc(sv.url ?? 'no server')} · profile ${esc(p.profile ?? '–')} · auto-process ${p.autoProcess ? 'on' : 'off'}${sv.ok ? '' : ` · ${esc(sv.error ?? 'unreachable')}`}`;
 }
 function renderProcQueue() {
   const q = state.procInfo?.queue;
@@ -162,8 +162,7 @@ export function renderProcessing() {
   $('#proc-items').innerHTML = items.length
     ? items.map((i) => {
       let pct = null;
-      if (i.state === 'uploading' && i.upload?.bytesTotal) pct = percent(i.upload.bytesDone, i.upload.bytesTotal);
-      else if (i.state === 'submitted' && Number.isFinite(i.studio?.progress)) pct = percent(i.studio.progress, 1);
+      if (i.state === 'submitted' && Number.isFinite(i.studio?.progress)) pct = percent(i.studio.progress, 1);
       const eta = i.state === 'submitted' && i.studio?.etaS != null ? ` · ETA ${Math.max(1, Math.round(i.studio.etaS / 60))} min` : '';
       const msg = i.lastError ?? i.studio?.message ?? i.message ?? '';
       const outs = i.state === 'done' && i.outputs?.length

@@ -19,7 +19,6 @@ export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
  * function tools with reasoning on (their chat completions refuse tools unless reasoning_effort is "none").
  */
 const THINKING_FORMATS = ['', 'openai', 'openai-responses', 'qwen', 'qwen-chat-template', 'zai', 'openrouter'] as const;
-const DATA_ACCESS = ['auto', 'shared', 'upload'] as const;
 
 const SEESTAR_CONNECTIONS = ['local', 'zwo'] as const;
 export type SeestarConnection = (typeof SEESTAR_CONNECTIONS)[number];
@@ -221,9 +220,8 @@ export const config = {
     autoProcess: env.bool('ASTROPHOTO_AUTO_PROCESS', true),
     /** Auto-processing pools the new session with every earlier library session of the same target, camera, scope and filter (multi-night stack). */
     poolSessions: env.bool('ASTROPHOTO_POOL_SESSIONS', false),
-    /** auto: use the server's own copy of the library when it has the session, else upload. shared | upload force one. */
-    dataAccess: env.oneOf('ASTROPHOTO_DATA_ACCESS', DATA_ACCESS, 'auto'),
-    /** Where the library is as the server sees it: relative to its images folder ("" = the same folder), or absolute. */
+    /** Where the library is as the server sees it: relative to its images folder ("" = the same folder), or absolute.
+     *  The server reads the subs there; they are never uploaded to it. */
     libraryPath: env.str('ASTROPHOTO_LIBRARY_PATH', ''),
     /** Copy the finished JPEG/TIFF back into the session folder of the library. */
     fetchOutputs: env.bool('ASTROPHOTO_FETCH_OUTPUTS', true),

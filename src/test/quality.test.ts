@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { resolveRig } from '../astro/acquisition/devices.js';
 import { INITIAL_POINTS_MAX, VALID_DAYS, initialPoints, skyNoiseRate, solveQuality, validate, type QualityInput } from '../astro/acquisition/quality.js';
 import { forgetQuality, qualitySamples, recordQuality, resetStoreCache, type QualitySample } from '../astro/acquisition/store.js';
-import { probing, qualityJob, startQualityJob, whileProbing } from '../astro/acquisition/probe.js';
+import { probing, qualityJob, startQualityJob, stopQualityJob, whileProbing } from '../astro/acquisition/probe.js';
 import type { SkySlice, TargetInfo } from '../astro/acquisition/advise.js';
 import { Journal } from '../night/journal.js';
 import { JournalRecorder, type ScopeSnapshot } from '../night/recorder.js';
@@ -225,6 +225,39 @@ describe('collection quality: per target, out of the journal', () => {
     assert.match(j.error ?? '', /-11530/);
     assert.equal(shots, 1, 'not retried point after point');
     assert.equal(qualitySamples('dwarf-3', 'ngc 40').length, 0, 'no gap stored');
+  });
+
+  test('a stack or a setting ends a running measurement first and waits until its point has let go (2026-12-12 IC 1396)', async () => {
+    resetStoreCache();
+    forgetQuality('dwarf-3');
+    const rig = dwarfEq();
+    const order: string[] = [];
+    startQualityJob({
+      driver: {
+        busy: () => null,
+        // a point that only ends on the cancel, then puts its own filter back
+        shoot: (o) =>
+          new Promise((_resolve, reject) => {
+            order.push('shooting');
+            o.signal.addEventListener('abort', () => setTimeout(() => {
+              order.push('point put its filter back');
+              reject(new Error('cancelled'));
+            }, 50));
+          }),
+      },
+      cohort: { site: SITE, rig, devKey: 'dwarf-3', fetchDevice: async () => Buffer.alloc(0) },
+      solve: () => ({ rig, model: model as never, measured: null, answer: solveQuality(input([])), slices: slices(), targetKey: 'ic 1396' }),
+      target: { key: 'ic 1396', name: 'IC 1396', displayName: 'Elephant Trunk Nebula', gotoName: 'IC 1396' },
+      swamp: 10,
+    });
+    for (let i = 0; i < 50 && !order.length; i++) await new Promise((r) => setTimeout(r, 10));
+    const note = await stopQualityJob('start_stacking');
+    order.push('stack started');
+    assert.match(note ?? '', /Elephant Trunk Nebula was still running .* cancelled first, for start_stacking/);
+    assert.deepEqual(order, ['shooting', 'point put its filter back', 'stack started']);
+    assert.equal(qualityJob('ic 1396')?.status, 'cancelled');
+    assert.equal(await stopQualityJob('start_stacking'), null, 'nothing to stop once it has ended');
+    forgetQuality('dwarf-3');
   });
 
   test('old refusals stored as gaps are not measurements', () => {

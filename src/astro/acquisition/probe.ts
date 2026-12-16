@@ -88,14 +88,14 @@ export interface QualityJob {
   error?: string;
 }
 
-let job: (QualityJob & { abort: AbortController }) | null = null;
+let job: (QualityJob & { abort: AbortController; ended?: Promise<void> }) | null = null;
 const finished: QualityJob[] = [];
 const KEEP_FINISHED = 10;
 /** rounds of "more" after the first batch */
 const MAX_ROUNDS = 3;
 
-const view = (j: QualityJob & { abort?: AbortController }): QualityJob => {
-  const { abort: _a, ...rest } = j as QualityJob & { abort?: AbortController };
+const view = (j: QualityJob & { abort?: AbortController; ended?: Promise<void> }): QualityJob => {
+  const { abort: _a, ended: _e, ...rest } = j as QualityJob & { abort?: AbortController; ended?: Promise<void> };
   return { ...rest, log: rest.log.slice(-30) };
 };
 
@@ -106,10 +106,42 @@ export function qualityJob(target?: string): QualityJob | null {
   return f ? view(f) : null;
 }
 
+/**
+ * Why a cohort's background is no sky, or null. A photon-starved level is the frame's mean, which a
+ * dark's own dark current also lifts over a shorter reference: the stars say whether the light path was open.
+ */
+export function backgroundGap(c: { res: { background: { aboveReferenceAdu: number; photonStarved?: boolean } }; stars?: { count: number; error?: string } | null }): string | null {
+  if (c.res.background.aboveReferenceAdu <= 0) return 'the background is not above the offset: a dark frame or a shut light path';
+  if (c.res.background.photonStarved && c.stars && !c.stars.error && c.stars.count === 0) return 'a photon-starved background and no stars: a dark frame or a shut light path';
+  return null;
+}
+
 export function cancelQualityJob(): boolean {
   if (!job) return false;
   job.abort.abort();
   return true;
+}
+
+/** how long stopping a measurement waits for its point to let go of the scope */
+const STOP_WAIT_MS = 60_000;
+
+/**
+ * End a running measurement before the scope is taken over (a stack, a setting the owner or the
+ * agent picks) and wait until its point has let go: a point still shooting put its own filter back
+ * on the wheel under the stack that followed (2026-12-12 S30 Pro IC 1396: IRCUT asked, the probe's
+ * LP 60s point still running, 2 h 50 min stacked through LP). Null when none was running.
+ */
+export async function stopQualityJob(why: string): Promise<string | null> {
+  const j = job;
+  if (!j) return null;
+  const at = `${j.done}/${j.planned} points`;
+  j.log.push(`${new Date().toISOString().slice(11, 19)} stopped: ${why}`);
+  j.abort.abort();
+  let timer: NodeJS.Timeout | undefined;
+  const ended = await Promise.race([j.ended?.then(() => true) ?? Promise.resolve(true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), STOP_WAIT_MS)))]);
+  clearTimeout(timer);
+  if (!ended) throw new Error(`the quality measurement of ${j.targetName} (${at}) was cancelled for ${why} but its point has not let go of the scope after ${STOP_WAIT_MS / 1000} s: try again in a moment`);
+  return `the quality measurement of ${j.targetName} was still running (${at}) and was cancelled first, for ${why}: its answer so far is in acquisition_quality action=status`;
 }
 
 export interface QualityRun {
@@ -139,9 +171,9 @@ export function startQualityJob(r: QualityRun): QualityJob {
   const first = r.points ?? r.solve().answer.points;
   if (!first.length) throw new Error(`${r.target.displayName}: nothing to measure (the settings are established; force a refresh with points)`);
   const id = `q-${Date.now().toString(36)}`;
-  const j: QualityJob & { abort: AbortController } = { id, target: r.target.key, targetName: r.target.displayName, status: 'running', startedAt: Date.now(), done: 0, planned: first.length, log: [], abort: new AbortController() };
+  const j: QualityJob & { abort: AbortController; ended?: Promise<void> } = { id, target: r.target.key, targetName: r.target.displayName, status: 'running', startedAt: Date.now(), done: 0, planned: first.length, log: [], abort: new AbortController() };
   job = j;
-  void run(j, r, first).finally(() => {
+  j.ended = run(j, r, first).finally(() => {
     j.endedAt = Date.now();
     finished.push(view(j));
     if (finished.length > KEEP_FINISHED) finished.splice(0, finished.length - KEEP_FINISHED);
@@ -241,6 +273,7 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
     // noise, so the broadband filter won the comparison on every profile (S30 Pro LP at 2.2× its Poisson noise)
     const c = await analyzeCohort({ ...r.cohort, refCache }, frames, bytes, { swamp: r.swamp, stars: true, durationS: p.subS, reference, referenceFrom: shot.reference?.from, narrowband: false });
     recordSubLength(c.sample);
+    const gap = backgroundGap(c);
     const eSky = Math.max(1e-9, c.skyEPerS);
     let modelMoonless: number | null = null;
     if (c.pos && c.pos.altitude > 0) modelMoonless = skyBrightness({ zenithSqm: zenithSky().sqm, altDeg: c.pos.altitude, moon: null }).sqm;
@@ -249,8 +282,8 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
       filter: c.filter.name,
       at: c.at.getTime(),
       frames: c.frames,
-      valid: c.res.background.aboveReferenceAdu > 0,
-      invalidWhy: c.res.background.aboveReferenceAdu > 0 ? undefined : 'the background is not above the offset: a dark frame or a shut light path',
+      valid: !gap,
+      invalidWhy: gap ?? undefined,
       skyAduPerS: c.sample.skyAduPerS,
       skyVarAduPerS: c.sample.skyVarAduPerS,
       readNoiseAdu: c.sample.readNoiseAdu,

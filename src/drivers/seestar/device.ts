@@ -48,6 +48,8 @@ export const TUNNEL_SILENT_AFTER_MS = 150_000;
 const log = logger('seestar');
 
 const STATE_THROTTLE_MS = 500;
+/** how far from the remembered GoTo the mount may point for a stack after a restart to still carry its name */
+const STACK_TARGET_RECALL_DEG = 1;
 const POLL_MS = 5_000;
 const FULL_POLL_MS = 10_000;
 /**
@@ -174,6 +176,12 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
    * the scope forgets the name: the stack's group (its MyWorks folder) is named from this instead.
    */
   private stackTarget: string | null = null;
+  /**
+   * The GoTo's name and J2000 position on disk, kept across restarts: a restart between the GoTo and
+   * start_stacking (a quality measurement, a refocus) lost the name, the view restarted without one,
+   * and the scope filed the stack as "Unknown" (S30 Pro, IC 1396, 2026-12-12).
+   */
+  private readonly stackTargetFile: string;
   /** the pointing changed since the last stack started: the next one starts fresh, not on top of it */
   private pointingChanged = false;
   /** the operation in flight (its label), one at a time */
@@ -216,6 +224,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     this.st = initialState(connection);
     this.releasedFile = path.join(o.dataDir ?? config.paths.data, 'released.json');
     this.pausedFile = path.join(o.dataDir ?? config.paths.data, 'stream-paused.json');
+    this.stackTargetFile = path.join(o.dataDir ?? config.paths.data, 'stack-target.json');
     // Over the ZWO tunnel the control channel stalls for a minute or two now and then (when a
     // camera's picture stream starts, e.g. the obstruction survey's switch to the wide) and then
     // recovers by itself with the session intact (seestar-portfwd: "answers again after 78 s",
@@ -983,7 +992,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
               if (this.viewRunning() && this.exposing !== 'tele') await this.call('iscope_stop_view', undefined, { timeoutMs: VIEW_TIMEOUT_MS }).catch(() => undefined);
               const stackBinNow = g.stack && this.viewRunning() && !this.isStacking();
               if (stackBinNow) await this.setBin(WORK_BIN, `${label}, then stacking`).catch((e) => log.warn(`camera bin: ${errMsg(e)}`));
-              this.stackTarget = g.name;
+              this.rememberStackTarget(g.name, g.raHours, g.decDeg);
               this.pointingChanged = true;
               // the firmware's GoTo takes JNow: J2000 as is lands every target off by the precession since 2000
               const now = j2000ToOfDate(g.raHours, g.decDeg);
@@ -1023,7 +1032,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     const sep = separationDeg(raHours, decDeg, sun.raHours, sun.decDeg);
     if (bodyAlt(site, 'Sun') > -1 && sep < SUN_SLEW_MIN_DEG) throw new Error(`refusing to slew ${sep.toFixed(0)}° from the Sun (the limit is ${SUN_SLEW_MIN_DEG}°)`);
     if (this.st.mount.parked) await this.openArm();
-    this.stackTarget = null;
+    this.forgetStackTarget();
     this.pointingChanged = true;
     const now = j2000ToOfDate(raHours, decDeg);
     return Seestar.ok('slew', await this.follow('slew', ['ScopeGoto'], () => this.call('scope_goto', [now.raHours, now.decDeg]), GOTO_TIMEOUT_MS, () => true));
@@ -1076,7 +1085,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   private async startStackAtWorkBin(restart: boolean): Promise<RpcResponse> {
     if (!this.viewRunning()) await this.ensureLiveView();
     if (this.exposing !== 'tele') await this.serial(() => this.restartView('tele', this.st.view.lpFilter ?? false));
-    const name = this.stackTarget ?? this.st.view.target;
+    const name = this.stackTarget ?? this.st.view.target ?? (await this.recallStackTarget());
     if (name) {
       const g = await this.call('set_sequence_setting', [{ group_name: name }], { allowError: true }).catch((e: unknown) => ({ code: -1, error: errMsg(e) }) as RpcResponse);
       if (g.code) log.warn(`the stack could not be named ${name}: ${g.error ?? `code ${g.code}`}`);
@@ -1090,6 +1099,41 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     this.st.stack.at = Date.now();
     this.changed();
     return r;
+  }
+
+  private rememberStackTarget(name: string, raHours: number, decDeg: number): void {
+    this.stackTarget = name;
+    try {
+      writeFileAtomic(this.stackTargetFile, JSON.stringify({ name, raHours, decDeg, at: new Date().toISOString() }));
+    } catch (e) {
+      log.warn(`the GoTo's target could not be kept for a restart: ${errMsg(e)}`);
+    }
+  }
+
+  private forgetStackTarget(): void {
+    this.stackTarget = null;
+    fs.rmSync(this.stackTargetFile, { force: true });
+  }
+
+  /** The GoTo's name from before a restart, when the mount still points there (a slew or a hand move away drops it). */
+  private async recallStackTarget(): Promise<string | null> {
+    let saved: { name?: unknown; raHours?: unknown; decDeg?: unknown };
+    try {
+      saved = JSON.parse(fs.readFileSync(this.stackTargetFile, 'utf8')) as typeof saved;
+    } catch {
+      return null;
+    }
+    if (typeof saved.name !== 'string' || !saved.name || typeof saved.raHours !== 'number' || typeof saved.decDeg !== 'number') return null;
+    const m = await this.readPointing().catch(() => this.st.mount);
+    if (m.raHours === undefined || m.decDeg === undefined) return null;
+    const off = separationDeg(m.raHours, m.decDeg, saved.raHours, saved.decDeg);
+    if (off > STACK_TARGET_RECALL_DEG) {
+      log.info(`not naming the stack ${saved.name}: the mount points ${off.toFixed(1)}° from that GoTo`);
+      return null;
+    }
+    log.info(`the stack is named ${saved.name}, the GoTo's target from before the restart (the mount is ${off.toFixed(2)}° from it)`);
+    this.stackTarget = saved.name;
+    return saved.name;
   }
 
   async stopStack(): Promise<RpcResponse> {

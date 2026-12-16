@@ -10,7 +10,7 @@ import type { MosaicManifest } from '../night/mosaics.js';
 
 const log = logger('processing');
 
-export type ItemState = 'waiting' | 'uploading' | 'submitted' | 'done' | 'failed' | 'cancelled';
+export type ItemState = 'waiting' | 'submitted' | 'done' | 'failed' | 'cancelled';
 
 export interface ProcessingItem {
   id: string;
@@ -24,8 +24,8 @@ export interface ProcessingItem {
   generation: number;
   /** times the job was sent again because the server restarted mid-job (not the user's retries) */
   resends?: number;
+  /** 'upload': an item from before the subs stopped being sent to the server (history only) */
   access?: 'shared' | 'upload';
-  upload?: { filesDone: number; filesTotal: number; bytesDone: number; bytesTotal: number };
   studioJobId?: string;
   studio?: { state: string; progress: number; message?: string; position?: number; startsInS?: number | null; etaS?: number | null; activeS?: number };
   outputs?: string[];
@@ -39,8 +39,9 @@ export interface ProcessingItem {
   finishedAt?: number;
 }
 
-export const OPEN_STATES: readonly ItemState[] = ['waiting', 'uploading', 'submitted'];
-const STATES: ReadonlySet<string> = new Set<ItemState>(['waiting', 'uploading', 'submitted', 'done', 'failed', 'cancelled']);
+export const OPEN_STATES: readonly ItemState[] = ['waiting', 'submitted'];
+// 'uploading': an older outbox's item cut off mid-upload; it waits again (the subs are no longer sent)
+const STATES: ReadonlySet<string> = new Set<string>(['waiting', 'uploading', 'submitted', 'done', 'failed', 'cancelled']);
 export const isOpen = (it: ProcessingItem) => OPEN_STATES.includes(it.state);
 
 /** Finished items kept in the outbox; older ones are dropped. */
@@ -79,8 +80,10 @@ export class OutboxStore {
       this.list = items.filter(isItem).map((it) => ({ ...it, generation: it.generation ?? 0, attempts: it.attempts ?? 0 }));
       const dropped = items.length - this.list.length;
       if (dropped) log.warn(`${file}: ignored ${dropped} malformed item(s)`);
-      // an upload cut off by the restart resumes (already uploaded files are skipped)
-      for (const it of this.list) if (it.state === 'uploading') it.state = 'waiting';
+      for (const it of this.list) {
+        if ((it.state as string) === 'uploading') it.state = 'waiting';
+        delete (it as { upload?: unknown }).upload;
+      }
     } catch (err) {
       const aside = `${file}.bad-${Date.now()}`;
       log.warn(`${file} is not valid JSON (${errMsg(err)}): moved to ${aside}, starting with an empty outbox`);

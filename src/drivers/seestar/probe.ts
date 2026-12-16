@@ -31,6 +31,16 @@ const STACK_SLACK_MS = 120_000;
 const POLL_MS = 2_000;
 const FILE_MAX_BYTES = 64 * 1024 * 1024;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A wait that a cancel ends at once: a raw frame can take minutes over the tunnel, and a cancelled point must let go of the scope now. */
+function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('cancelled'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('cancelled'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 /**
  * A live view that exposes for less than this share of the asked sub (measured by its frames'
  * running counter) is not shooting the point: it is shot as a short stack instead.
@@ -150,6 +160,8 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
       const notes: string[] = [];
       const before = { wheel: await wheel().catch(() => null), gain: scope.state.view.gain, liveMs: await scope.liveExposureMs('tele').catch(() => null) };
       const gain = stackGain();
+      /** the wheel slot this point put in: only that is put back (a filter someone chose since stays) */
+      let ownSlot: number | null = null;
       try {
         await scope.ensureLiveView();
         // the reference first: the wheel goes to the dark slot and back (the focus stays: neither
@@ -165,6 +177,7 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
             const c = await setSeestarFilter(scope, now.slots[i]);
             if (c.focus) notes.push(c.focus);
           }
+          ownSlot = i;
         }
         await scope.setGain(gain);
         await scope.setExposure({ continuousMs: o.subS * 1000 }, 'tele');
@@ -190,7 +203,7 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
             if (o.signal.aborted) throw new Error('cancelled');
             // the exposure under way at the switch to RAW, then a whole one, before its first byte (a
             // picture already coming in is waited for past this, see the image link)
-            const f = await scope.grabRaw('tele', 2 * o.subS * 1000 + 60_000);
+            const f = await unlessAborted(scope.grabRaw('tele', 2 * o.subS * 1000 + 60_000), o.signal);
             if (f.header.imgType !== IMG_TYPE.preview || f.at < changedAt + o.subS * 1000 - 1500) continue;
             // the counter goes up once per exposure: frames that many exposures apart, that long apart,
             // say how long the view really exposes (the FITS below is stamped with the asked length)
@@ -244,13 +257,32 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
           ...(dark ? { reference: { files: [dark], from: `a live dark through the wheel's dark slot (${path.basename(dark)})` } } : {}),
         };
       } finally {
-        await scope.setExposure({ continuousMs: before.liveMs ?? 1000 }, 'tele').catch((e) => log.warn(`live exposure not put back: ${errMsg(e)}`));
-        if (before.gain !== undefined) await scope.setGain(before.gain).catch((e) => log.warn(`gain not put back: ${errMsg(e)}`));
-        const back = before.wheel?.position;
-        if (back !== null && back !== undefined && before.wheel?.slots[back] !== undefined) await setSeestarFilter(scope, before.wheel.slots[back]).catch((e) => log.warn(`filter wheel not put back: ${errMsg(e)}`));
+        await putBack(before, gain, ownSlot);
       }
     },
   };
+
+  /**
+   * What the point changed goes back as it was, but only what still holds the point's own value, and
+   * nothing under a stack: a point that outlived its job put LP back on the wheel 2 min into a stack
+   * shot for IRCUT (2026-12-12 S30 Pro IC 1396).
+   */
+  async function putBack(before: { wheel: Awaited<ReturnType<typeof seestarWheel>> | null; gain?: number; liveMs: number | null }, ownGain: number, ownSlot: number | null): Promise<void> {
+    if (scope.isStacking()) {
+      log.warn('quality probe: a stack started during the point; the wheel, gain and live exposure are left as the stack has them');
+      return;
+    }
+    await scope.setExposure({ continuousMs: before.liveMs ?? 1000 }, 'tele').catch((e) => log.warn(`live exposure not put back: ${errMsg(e)}`));
+    if (before.gain !== undefined && before.gain !== ownGain && scope.state.view.gain === ownGain) await scope.setGain(before.gain).catch((e) => log.warn(`gain not put back: ${errMsg(e)}`));
+    const back = before.wheel?.position;
+    if (back === null || back === undefined || before.wheel?.slots[back] === undefined || ownSlot === null || ownSlot === back) return;
+    const now = await seestarWheel(scope).catch(() => null);
+    if (now?.position !== ownSlot) {
+      log.info(`quality probe: the wheel is not on the point's ${before.wheel.slots[ownSlot] ?? ownSlot} any more (${now?.position !== null && now?.position !== undefined ? now.slots[now.position] : 'unknown'}): left where it was put`);
+      return;
+    }
+    await setSeestarFilter(scope, before.wheel.slots[back]).catch((e) => log.warn(`filter wheel not put back: ${errMsg(e)}`));
+  }
 
   /** The fallback: a short stack at the point's sub, its subs copied off, its session deleted. */
   async function stacked(o: ProbeShot, notes: string[]) {

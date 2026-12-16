@@ -84,10 +84,10 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
 
   tool(
     'processing_status',
-    'AstroPhoto Studio processing: whether the server is reachable, its GPU, the processing profiles it offers and the one configured, the local outbox (sessions waiting to be sent, uploading, processing on the server, done, failed) and the server queue with ETAs. Items wait in the outbox while the server is out of reach (field sessions) and go out by themselves later.',
+    'AstroPhoto Studio processing: whether the server is reachable, its GPU, the processing profiles it offers and the one configured, the local outbox (sessions waiting for the server to see them in its library, processing on the server, done, failed) and the server queue with ETAs. Items wait in the outbox while the server is out of reach (field sessions) and go out by themselves later.',
     { server_queue: z.boolean().optional().describe('include the server queue and server info (default true)') },
     async ({ server_queue }) => {
-      const out: Record<string, unknown> = { server: processing.reachability(), configuredProfile: config.studio.profile, dataAccess: config.studio.dataAccess, autoProcess: config.studio.autoProcess };
+      const out: Record<string, unknown> = { server: processing.reachability(), configuredProfile: config.studio.profile, libraryPath: config.studio.libraryPath, autoProcess: config.studio.autoProcess };
       if (config.studio.url && server_queue !== false) {
         try {
           const i = await studio.info();
@@ -126,7 +126,6 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
         access: i.access,
         studioJob: i.studioJobId,
         message: i.message,
-        upload: i.upload,
         outputs: i.outputs,
         created: localTime(i.createdAt),
       }));

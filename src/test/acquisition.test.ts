@@ -11,6 +11,7 @@ import { forget, latestSubLength, recordSensor, recordSky, recordSubLength, rese
 import { measuredCall } from '../mcp/tools/acquisition.js';
 import { analyzeCohort } from '../astro/acquisition/cohort.js';
 import { analyzeSubLength, bayerOffset, calibrationNameInfo, efficiencyOf, erfc, exGaussianMoments, fitExGaussian, minSubFor, nelderMead, normalCdf, referenceNoise, swampAt } from '../astro/acquisition/sublength.js';
+import { backgroundGap } from '../astro/acquisition/probe.js';
 
 const SITE = { lat: 31.5, lon: -99.4, elev: 450 };
 
@@ -386,6 +387,35 @@ describe('sub length (Deep Sky Detail method)', () => {
     const d = analyzeSubLength({ light: flat, readNoiseAdu: 3.5, levelAdu: BIAS, ePerAdu: 1 });
     assert.ok(d.notes.some((n) => n.includes('no wider than the read noise')));
     assert.ok(d.minSubS === null || d.minSubS > 1000);
+  });
+
+  test('a photon-starved sky reads above the offset by its mean; a dark without stars stays a gap (2026-12-13 S30 Pro LP)', () => {
+    // the rejected S30 Pro LP 60 s probe of LBN 811 (2026-12-13 10:14 UTC), by its own fit: live RAW in
+    // steps of 16 over a 976 ADU live dark, read noise 21.6 ADU, 0.0476 e⁻/ADU; core μ 961, σ 28, tail τ 39,
+    // mean ~1000. A sky of ~1.3 e⁻ a pixel is its tail, not its core.
+    const BIAS = 976;
+    const RN = 21.6;
+    const K = 0.0476;
+    const g = gauss(61);
+    const u = uniform(62);
+    const q16 = (v: number) => Math.round(v / 16) * 16;
+    const light = readRaw(fits(W, H, () => q16(961 + 28 * g() - 39 * Math.log(u())), { EXPTIME: 60, BAYERPAT: 'GRBG' }), 'probe_LP_60s_01.fit');
+    const r = analyzeSubLength({ light, readNoiseAdu: RN, levelAdu: BIAS, ePerAdu: K, narrowband: false });
+    assert.ok(r.fit.mu <= BIAS, `the broadband core sits on the offset (μ ${r.fit.mu})`);
+    assert.equal(r.background.photonStarved, true);
+    assert.ok(Math.abs(r.background.aboveReferenceAdu - 24) < 6, `the sky above the offset ${r.background.aboveReferenceAdu} (the real frame: 23.9)`);
+    assert.ok(r.notes.some((n) => n.includes('photon-starved')));
+    assert.equal(backgroundGap({ res: r, stars: { count: 1900 } }), null, 'stars through it: a sky');
+    assert.match(backgroundGap({ res: r, stars: { count: 0 } }) ?? '', /no stars/);
+    // a bright sky keeps the broadband core
+    const g2 = gauss(63);
+    const bright = readRaw(fits(W, H, () => BIAS + 400 + Math.sqrt(400 + RN ** 2) * g2(), { EXPTIME: 60, BAYERPAT: 'GRBG' }), 'probe_IRCUT_60s_01.fit');
+    assert.equal(analyzeSubLength({ light: bright, readNoiseAdu: RN, levelAdu: BIAS, ePerAdu: K, narrowband: false }).background.photonStarved, undefined);
+    // a dark of the offset alone is a gap whichever way its fit falls
+    const g3 = gauss(64);
+    const dark = readRaw(fits(W, H, () => q16(BIAS - 3 + RN * g3()), { EXPTIME: 60, BAYERPAT: 'GRBG' }), 'probe_LP_60s_02.fit');
+    const d = analyzeSubLength({ light: dark, readNoiseAdu: RN, levelAdu: BIAS, ePerAdu: K, narrowband: false });
+    assert.notEqual(backgroundGap({ res: d, stars: { count: 0 } }), null, `level ${d.background.levelAdu}`);
   });
 
   test('a stored analysis is the newest per filter and gain, within its age, and is forgotten per device', () => {

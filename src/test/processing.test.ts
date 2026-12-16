@@ -18,16 +18,20 @@ function job(over: Partial<StudioJob> = {}): StudioJob {
 /** A Studio stand-in: records calls; each method can be replaced per test. */
 function fakeStudio() {
   const calls: string[] = [];
-  const uploaded = new Map<string, number>();
+  const sent: Array<Record<string, unknown>> = [];
+  const resolved: string[][] = [];
   const downloaded: Array<{ url: string; dest: string }> = [];
   const s = {
     calls,
-    uploaded,
+    sent,
+    resolved,
     downloaded,
     health: async () => ({ ok: true, version: 't', busy: false, queued: 0 }),
-    resolve: async () => ({ folders: [], exists: false, n_fits: 0 }),
-    submit: async (_b: Record<string, unknown>) => {
+    // the server sees the library (the NAS): both subs of S1
+    resolve: async (b: { paths: string[] }) => (resolved.push(b.paths), { folders: [], exists: true, n_fits: 2 }),
+    submit: async (b: Record<string, unknown>) => {
       calls.push('submit');
+      sent.push(b);
       return job();
     },
     submitMosaic: async (_b: Record<string, unknown>) => {
@@ -38,12 +42,6 @@ function fakeStudio() {
     cancel: async (id: string) => {
       calls.push(`cancel ${id}`);
       return job({ state: 'cancelled' });
-    },
-    uploads: async (_p: string) => ({ root: '/u', files: [] as Array<{ path: string; bytes: number }> }),
-    uploadFile: async (local: string, remote: string, onBytes?: (n: number) => void) => {
-      const n = fs.statSync(local).size;
-      onBytes?.(n);
-      uploaded.set(remote, n);
     },
     download: async (url: string, dest: string) => {
       downloaded.push({ url, dest });
@@ -63,7 +61,7 @@ describe('processing outbox', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proc-'));
     dataFile = path.join(dir, 'data', 'processing.json');
     Object.assign(config.paths, { library: path.join(dir, 'library') });
-    Object.assign(config.studio, { url: 'http://studio.test', dataAccess: 'auto', fetchOutputs: true, libraryPath: '', stackParams: {}, params: {}, preset: '' });
+    Object.assign(config.studio, { url: 'http://studio.test', fetchOutputs: true, libraryPath: '', stackParams: {}, params: {}, preset: '' });
     const s = path.join(config.paths.library, S1);
     fs.mkdirSync(s, { recursive: true });
     for (const f of ['a.fits', 'b.fits', 'stacked-16_x.fits']) fs.writeFileSync(path.join(s, f), 'xxxx');
@@ -84,17 +82,18 @@ describe('processing outbox', () => {
     await q.settled();
   }
 
-  test('uploads what the server lacks, submits, and fetches the outputs when done', async () => {
+  test('the server reads the session from the library; nothing is sent to it; the outputs come back when done', async () => {
     const st = fakeStudio();
-    st.uploads = async (p: string) => ({ root: '/u', files: p === `library/${S1}` ? [{ path: `library/${S1}/a.fits`, bytes: 4 }] : [] });
+    config.studio.libraryPath = 'dwarf-3';
     const q = new ProcessingQueue(st, () => dataFile);
     const it = q.enqueue({ sessions: [S1], target: 'M 31' });
     await q.settled();
     assert.equal(q.getItem(it.id)?.state, 'submitted');
-    assert.equal(q.getItem(it.id)?.access, 'upload');
-    // a.fits was already there; the stack is not a sub
-    assert.deepEqual([...st.uploaded.keys()].sort(), [`library/CALI_FRAME/dark/cam_0/d.fits`, `library/${S1}/b.fits`, `library/${S1}/shotsInfo.json`]);
-    assert.equal(q.getItem(it.id)?.upload?.filesTotal, 4);
+    assert.equal(q.getItem(it.id)?.access, 'shared');
+    assert.deepEqual(st.resolved, [[`dwarf-3/${S1}`]]);
+    assert.equal(st.sent[0]?.source, 'images');
+    assert.deepEqual(st.sent[0]?.paths, [`dwarf-3/${S1}`]);
+    assert.ok(!('uploads' in st) && !('uploadFile' in st), 'the client has no way to send files');
 
     st.job = async () => job({ state: 'done', active: 120, outputs: [{ kind: 'jpg', name: '../../evil.jpg', bytes: 3, url: '/o/1' }, { kind: 'jpg', name: '..', bytes: 1, url: '/o/2' }] });
     await pass(q);
@@ -106,27 +105,27 @@ describe('processing outbox', () => {
     assert.equal(st.downloaded.length, 1);
   });
 
-  test('only the calibration masters of the subs\' size go up: a master of another bin calibrates none of them', async () => {
-    const fitsOf = (w: number, h: number) => {
-      const cards = ['SIMPLE  =                    T', 'BITPIX  =                   16', 'NAXIS   =                    2', `NAXIS1  = ${String(w).padStart(20)}`, `NAXIS2  = ${String(h).padStart(20)}`, 'END'];
-      return Buffer.from(cards.map((c) => c.padEnd(80)).join('').padEnd(2880));
-    };
-    const s = path.join(config.paths.library, S1);
-    for (const f of ['a.fits', 'b.fits']) fs.writeFileSync(path.join(s, f), fitsOf(2160, 3840));
-    const dark = path.join(config.paths.library, 'CALI_FRAME', 'dark', 'cam_0');
-    fs.writeFileSync(path.join(dark, 'd.fits'), fitsOf(2160, 3840));
-    fs.writeFileSync(path.join(dark, 'binned.fits'), fitsOf(1080, 1920));
+  test('a session the server does not see (wrong library path) waits, saying where it looked; nothing is submitted', async () => {
     const st = fakeStudio();
-    st.uploads = async () => ({ root: '/u', files: [] });
+    st.resolve = async (b: { paths: string[] }) => (st.resolved.push(b.paths), { folders: [], exists: true, n_fits: 1 });
     const q = new ProcessingQueue(st, () => dataFile);
-    q.enqueue({ sessions: [S1], target: 'M 31' });
+    const it = q.enqueue({ sessions: [S1], target: 'M 31' });
     await q.settled();
-    const up = [...st.uploaded.keys()];
-    assert.ok(up.includes('library/CALI_FRAME/dark/cam_0/d.fits'), 'the master of the subs\' size');
-    assert.ok(!up.includes('library/CALI_FRAME/dark/cam_0/binned.fits'), 'not the bin-2 one');
+    const w = q.getItem(it.id)!;
+    assert.equal(w.state, 'waiting');
+    assert.match(w.message ?? '', new RegExp(`1 of 2 subs at ${S1}.*ASTROPHOTO_LIBRARY_PATH`));
+    assert.ok(!st.calls.includes('submit'));
+    st.resolve = async () => {
+      throw new (await import('../processing/studio.js')).StudioError('not found', 404);
+    };
+    await pass(q);
+    assert.equal(q.getItem(it.id)?.state, 'waiting', 'a 404 waits too');
+    st.resolve = async () => ({ folders: [], exists: true, n_fits: 2 });
+    await pass(q);
+    assert.equal(q.getItem(it.id)?.state, 'submitted', 'goes out once the server sees it');
   });
 
-  test('the outbox survives a restart, and an interrupted upload resumes', async () => {
+  test('the outbox survives a restart; an older outbox\'s item cut off mid-upload waits again', async () => {
     const st = fakeStudio();
     st.health = async () => {
       throw new Error('unreachable');
@@ -137,9 +136,11 @@ describe('processing outbox', () => {
     assert.equal(q1.reachability().ok, false);
     const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
     saved.items[0].state = 'uploading';
+    saved.items[0].upload = { filesDone: 1, filesTotal: 4, bytesDone: 4, bytesTotal: 16 };
     fs.writeFileSync(dataFile, JSON.stringify(saved));
     const q2 = new ProcessingQueue(fakeStudio(), () => dataFile);
     assert.equal(q2.getItem(it.id)?.state, 'waiting');
+    assert.ok(!('upload' in q2.getItem(it.id)!));
   });
 
   test('a corrupt outbox file is set aside, not overwritten', () => {
@@ -163,20 +164,22 @@ describe('processing outbox', () => {
     const st = fakeStudio();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
+    let submitting = false;
     st.submit = async () => {
+      submitting = true;
       await gate;
       return job({ id: 'late' });
     };
     const q = new ProcessingQueue(st, () => dataFile);
     const it = q.enqueue({ sessions: [S1], target: 'M 31' });
-    while (!st.uploaded.size) await new Promise((r) => setImmediate(r));
+    while (!submitting) await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     await q.cancel(it.id);
     release();
     await q.settled();
     assert.equal(q.getItem(it.id)?.state, 'cancelled');
     assert.ok(st.calls.includes('cancel late'));
-    await assert.rejects(q.cancel(it.id), /only waiting, uploading or submitted/);
+    await assert.rejects(q.cancel(it.id), /only waiting or submitted/);
   });
 
   test('a submitted item is cancelled on the server; an unreachable server is noted, the item still cancelled', async () => {
@@ -237,7 +240,7 @@ describe('processing outbox', () => {
     assert.notEqual(after.state, 'failed', 'interrupted by a restart: sent again, not failed');
   });
 
-  test('a processing listener that throws breaks neither the upload nor the item', async () => {
+  test('a processing listener that throws does not break the item', async () => {
     const st = fakeStudio();
     const q = new ProcessingQueue(st, () => dataFile);
     q.bus.on('item', () => {
@@ -246,7 +249,6 @@ describe('processing outbox', () => {
     const it = q.enqueue({ sessions: [S1], target: 'M 31' });
     await q.settled();
     assert.equal(q.getItem(it.id)?.state, 'submitted');
-    assert.ok(st.uploaded.size > 0);
   });
 
   test('enqueue refuses an empty target name', () => {

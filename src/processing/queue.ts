@@ -3,11 +3,10 @@
  * store.ts; a field session's items wait, and go out once the server answers again).
  *
  * For each item the reconciler:
- *   1. decides how the server gets the data (ASTROPHOTO_DATA_ACCESS):
- *        shared  the server reads the same library (the NAS), found at ASTROPHOTO_LIBRARY_PATH
- *        upload  the subs (+ shotsInfo.json, + the CALI_FRAME masters of that camera) are uploaded
- *                to the server's uploads folder, mirroring the library layout; resumable
- *        auto    shared when the server already sees every sub of the session, else upload
+ *   1. checks that the server sees every sub of the session in the library it reads (the NAS), at
+ *      ASTROPHOTO_LIBRARY_PATH; until it does the item waits, and says where it looked. The subs
+ *      are never sent to the server: an upload path once filled its output volume with 55 GB of
+ *      copies of the NAS, when a wrong library path made the server "not see" sessions it had
  *   2. submits the job (idempotent: the server dedupes on client_ref, so a lost reply is harmless)
  *   3. polls it until it finishes, then copies the outputs into <session>/processed/.
  *
@@ -37,14 +36,11 @@ const MAX_ATTEMPTS = 10;
 const MAX_RESENDS = 3;
 /** With nothing open, the server's reachability is re-checked this often. */
 const IDLE_RECHECK_MS = 300000;
-/** Upload progress goes to the UI at most this often. */
-const PROGRESS_EMIT_MS = 2000;
 const MIN_POLL_S = 10;
-const CALIBRATION_KINDS = ['dark', 'flat', 'bias'];
 /** Longest target name accepted (it labels the job on the server). */
 const MAX_TARGET_CHARS = 200;
 
-export type StudioClient = Pick<typeof studioApi, 'health' | 'resolve' | 'submit' | 'submitMosaic' | 'job' | 'cancel' | 'uploads' | 'uploadFile' | 'download'>;
+export type StudioClient = Pick<typeof studioApi, 'health' | 'resolve' | 'submit' | 'submitMosaic' | 'job' | 'cancel' | 'download'>;
 
 /** The item was cancelled or retried while this step was in flight: stop quietly. */
 class Superseded extends Error {
@@ -74,32 +70,6 @@ function localSubs(session: string): string[] {
     return fs.readdirSync(dir).filter(isSub);
   } catch (err) {
     throw new Error(`session folder ${dir} is unreadable: ${errMsg(err)}`);
-  }
-}
-
-/** A FITS file's NAXIS1×NAXIS2 from its header ("2160x3840"), or null when unreadable. */
-function fitsDims(file: string): string | null {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(2880 * 4);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    const text = buf.subarray(0, n).toString('latin1');
-    const card = (k: string) => {
-      for (let i = 0; i + 80 <= text.length; i += 80) {
-        const line = text.slice(i, i + 80);
-        if (line.startsWith('END ') || line === 'END'.padEnd(80)) break;
-        if (line.slice(0, 8).trim() === k && line[8] === '=') return Number(line.slice(10).split('/')[0]!.trim());
-      }
-      return NaN;
-    };
-    const w = card('NAXIS1');
-    const h = card('NAXIS2');
-    return Number.isFinite(w) && Number.isFinite(h) ? `${w}x${h}` : null;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -193,7 +163,7 @@ export class ProcessingQueue {
   async cancel(id: string): Promise<ProcessingItem> {
     const it = this.getItem(id);
     if (!it) throw new Error(`no processing item ${id}`);
-    if (!isOpen(it)) throw new Error(`item is ${it.state}; only waiting, uploading or submitted items can be cancelled`);
+    if (!isOpen(it)) throw new Error(`item is ${it.state}; only waiting or submitted items can be cancelled`);
     const jobId = it.state === 'submitted' ? it.studioJobId : undefined;
     // cancelled here first: any step in flight sees it and stops
     Object.assign(it, { state: 'cancelled', finishedAt: Date.now(), message: 'cancelled' });
@@ -225,7 +195,9 @@ export class ProcessingQueue {
       return;
     }
     this.stopped = false;
-    log.info(`AstroPhoto Studio at ${withoutCredentials(config.studio.url)} (profile ${config.studio.profile}, data access ${config.studio.dataAccess}, auto-process ${config.studio.autoProcess})`);
+    log.info(`AstroPhoto Studio at ${withoutCredentials(config.studio.url)} (profile ${config.studio.profile}, library ${config.studio.libraryPath || '(its images folder)'}, auto-process ${config.studio.autoProcess})`);
+    const access = (process.env.ASTROPHOTO_DATA_ACCESS ?? '').trim();
+    if (access && access !== 'shared') log.warn(`ASTROPHOTO_DATA_ACCESS=${access} is ignored: the server reads the subs from the library, they are never uploaded`);
     if (this.timer) clearInterval(this.timer);
     this.timer = setInterval(() => this.kick(), Math.max(MIN_POLL_S, config.studio.pollS) * 1000);
     this.timer.unref();
@@ -287,7 +259,6 @@ export class ProcessingQueue {
         else await this.send(it, live);
       } catch (e) {
         if (e instanceof Superseded || it.state === 'cancelled' || it.generation !== gen) {
-          if (this.stopped && it.state === 'uploading') it.state = 'waiting';
           this.changed(it);
           continue;
         }
@@ -302,17 +273,14 @@ export class ProcessingQueue {
     if (isPermanent(e) || it.attempts >= MAX_ATTEMPTS) {
       Object.assign(it, { state: 'failed', finishedAt: Date.now(), message: `failed: ${it.lastError}` });
     } else {
-      if (it.state === 'uploading') it.state = 'waiting';
       it.message = `will retry (${it.attempts}/${MAX_ATTEMPTS}): ${it.lastError}`;
     }
     log.warn(`${it.target}: ${it.message}`);
     this.changed(it);
   }
 
-  /** How the server gets the data, or null to wait (shared access, and the server does not see it all yet). */
-  private async chooseAccess(it: ProcessingItem, live: () => void): Promise<'shared' | 'upload' | null> {
-    const forced = config.studio.dataAccess;
-    if (forced === 'upload') return 'upload';
+  /** Whether the server sees every sub of the item's sessions in its library; else the item waits, saying where it looked. */
+  private async serverSees(it: ProcessingItem, live: () => void): Promise<boolean> {
     const total = it.sessions.reduce((a, s) => a + localSubs(s).length, 0);
     let seen: studioApi.ResolveResult | null = null;
     try {
@@ -321,22 +289,21 @@ export class ProcessingQueue {
       if (!(e instanceof studioApi.StudioError && e.status === 404)) throw e;
     }
     live();
-    if (seen?.exists && seen.n_fits >= total) return 'shared';
-    if (forced !== 'shared') return 'upload';
-    it.message = `waiting: the server does not see the session yet (${seen?.n_fits ?? 0} of ${total} subs at ${it.sessions.map(sharedPath).join(', ')})`;
+    if (seen?.exists && seen.n_fits >= total) return true;
+    const message = `waiting: the server does not see the session (${seen?.n_fits ?? 0} of ${total} subs at ${it.sessions.map(sharedPath).join(', ')} in its library); check ASTROPHOTO_LIBRARY_PATH`;
+    if (it.message !== message) log.warn(`${it.target}: ${message}`);
+    it.message = message;
     this.changed(it);
-    return null;
+    return false;
   }
 
   private async send(it: ProcessingItem, live: () => void): Promise<void> {
-    const access = await this.chooseAccess(it, live);
-    if (!access) return;
-    it.access = access;
-    if (access === 'upload') await this.uploadSessions(it, live);
+    if (!(await this.serverSees(it, live))) return;
+    it.access = 'shared';
     const sp = config.studio.stackParams;
-    const where = (s: string) => (access === 'upload' ? posix('library', s) : sharedPath(s));
+    const where = sharedPath;
     const common = {
-      source: access === 'upload' ? 'uploads' : 'images',
+      source: 'images',
       profile: it.profile,
       stack_params: Object.keys(sp).length ? sp : undefined,
       params: Object.keys(config.studio.params).length ? config.studio.params : undefined,
@@ -367,95 +334,7 @@ export class ProcessingQueue {
     }
     Object.assign(it, { state: 'submitted', studioJobId: res.id, attempts: 0, lastError: undefined });
     this.applyJob(it, res);
-    log.info(`${it.target}: submitted as Studio job ${res.id} (${access}, profile ${it.profile})${res.duplicate ? ' (already there)' : ''}`);
-    this.changed(it);
-  }
-
-  /** The files the server needs: the subs, shotsInfo.json, and the masters of the sessions' cameras. */
-  private uploadPlan(it: ProcessingItem): Array<{ local: string; remote: string; size: number }> {
-    const lib = config.paths.library;
-    const want: Array<{ local: string; remote: string; size: number }> = [];
-    const add = (...rel: string[]) => {
-      const size = sizeOf(path.join(lib, ...rel));
-      if (size !== undefined) want.push({ local: path.join(lib, ...rel), remote: posix('library', ...rel), size });
-    };
-    const cams = new Set<string>();
-    // the subs' sizes: a master of another size (another bin) calibrates none of them
-    const dims = new Set<string>();
-    let dimsKnown = true;
-    for (const s of it.sessions) {
-      const subs = localSubs(s);
-      for (const f of subs) add(s, f);
-      add(s, 'shotsInfo.json');
-      cams.add(calibrationCamera(s));
-      const d = subs.length ? fitsDims(path.join(lib, s, subs[0]!)) : null;
-      if (d) dims.add(d);
-      else dimsKnown = false;
-    }
-    for (const kind of CALIBRATION_KINDS) {
-      for (const cam of cams) {
-        let files: string[];
-        try {
-          files = fs.readdirSync(path.join(lib, 'CALI_FRAME', kind, cam));
-        } catch {
-          continue; // no masters of this kind
-        }
-        for (const f of files) {
-          if (!isFitsName(f)) continue;
-          if (dimsKnown && dims.size) {
-            const d = fitsDims(path.join(lib, 'CALI_FRAME', kind, cam, f));
-            if (d && !dims.has(d)) continue;
-          }
-          add('CALI_FRAME', kind, cam, f);
-        }
-      }
-    }
-    return want;
-  }
-
-  private async uploadSessions(it: ProcessingItem, live: () => void): Promise<void> {
-    const want = this.uploadPlan(it);
-    const have = new Map<string, number>();
-    for (const prefix of [...it.sessions.map((s) => posix('library', s)), posix('library', 'CALI_FRAME')]) {
-      for (const f of (await this.studio.uploads(prefix)).files) have.set(f.path, f.bytes);
-      live();
-    }
-    const todo = want.filter((w) => have.get(w.remote) !== w.size);
-    const bytesTotal = want.reduce((a, w) => a + w.size, 0);
-    const todoBytes = todo.reduce((a, w) => a + w.size, 0);
-    const upload = { filesDone: want.length - todo.length, filesTotal: want.length, bytesDone: bytesTotal - todoBytes, bytesTotal };
-    Object.assign(it, { state: 'uploading', upload, message: `uploading ${todo.length} files (${(todoBytes / 1e9).toFixed(2)} GB) to the server` });
-    this.changed(it);
-    const ac = new AbortController();
-    this.aborts.set(it.id, ac);
-    let lastEmit = 0;
-    try {
-      for (const w of todo) {
-        live();
-        const before = upload.bytesDone;
-        await this.studio.uploadFile(
-          w.local,
-          w.remote,
-          (n) => {
-            upload.bytesDone += n;
-            if (Date.now() - lastEmit > PROGRESS_EMIT_MS) {
-              lastEmit = Date.now();
-              this.bus.emit('item', { ...it });
-            }
-          },
-          ac.signal,
-        );
-        upload.bytesDone = before + w.size;
-        upload.filesDone++;
-      }
-    } catch (e) {
-      live();
-      throw e;
-    } finally {
-      this.aborts.delete(it.id);
-    }
-    live();
-    it.message = 'uploaded';
+    log.info(`${it.target}: submitted as Studio job ${res.id} (profile ${it.profile})${res.duplicate ? ' (already there)' : ''}`);
     this.changed(it);
   }
 

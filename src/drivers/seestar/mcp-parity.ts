@@ -16,6 +16,7 @@ import { measureSeestar } from './focus.js';
 import { seestarImage } from './mcp-media.js';
 import type { SeestarMedia } from './web.js';
 import { setSeestarFilter } from './filters.js';
+import { stopQualityJob } from '../../astro/acquisition/probe.js';
 
 /** tele_visibility: what counts as stars in view (the Dwarf's thresholds) */
 const VISIBLE_MIN_STARS = 20;
@@ -304,13 +305,16 @@ export function registerSeestarParityTools(tool: ToolFn, scope: Seestar, media: 
         return n;
       };
       const cam = camera ?? 'tele';
-      if (setting === 'exposure') return text(await scope.setExposure({ stackMs: sec(value) * 1000 }, cam));
-      if (setting === 'live_exposure') return text(await scope.setExposure({ continuousMs: sec(value) * 1000 }, cam));
-      if (setting === 'gain') return text(await scope.setGain(Number(value)));
+      // a measurement still shooting would put its own setting back over this one (2026-12-12 IC 1396)
+      const probed = cam === 'tele' && ['exposure', 'live_exposure', 'gain', 'filter'].includes(setting) ? await stopQualityJob(`set_camera_setting ${setting}=${value}`) : null;
+      const out = (r: object) => text(probed ? { ...r, qualityMeasurement: probed } : r);
+      if (setting === 'exposure') return out(await scope.setExposure({ stackMs: sec(value) * 1000 }, cam));
+      if (setting === 'live_exposure') return out(await scope.setExposure({ continuousMs: sec(value) * 1000 }, cam));
+      if (setting === 'gain') return out(await scope.setGain(Number(value)));
       if (setting === 'filter') {
         // settled, and the focuser moved by the measured offset between the two filters (focus_offsets)
         const c = await setSeestarFilter(scope, String(value));
-        return text({ filter: c.filter, wheelPosition: c.wheelPosition, ...(c.changed ? {} : { note: 'already in' }), ...(c.focus ? { focus: c.focus } : {}) });
+        return out({ filter: c.filter, wheelPosition: c.wheelPosition, ...(c.changed ? {} : { note: 'already in' }), ...(c.focus ? { focus: c.focus } : {}) });
       }
       let v: unknown = value;
       if (typeof value === 'string' && /^[[{]/.test(value.trim())) v = JSON.parse(value);

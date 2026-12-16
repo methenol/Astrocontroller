@@ -25,7 +25,7 @@ import { targetKey } from '../../astro/rest.js';
 import { adviseFor, targetInfo, zenithSky, type DarkFrameRef, type FactsSource } from '../../astro/acquisition/index.js';
 import { analyzeCohort, MAX_REFERENCE } from '../../astro/acquisition/cohort.js';
 import { qualityFor, type QualityResult } from '../../astro/acquisition/index.js';
-import { cancelQualityJob, qualityJob, startQualityJob, type ProbeDriver } from '../../astro/acquisition/probe.js';
+import { backgroundGap, cancelQualityJob, qualityJob, startQualityJob, type ProbeDriver } from '../../astro/acquisition/probe.js';
 import { FRAMES_PER_POINT, INITIAL_POINTS_MAX, RESTART, SINGLE_FRAME_FROM_S, VALID_DAYS, framesFor, pointsDurationS, moonIllum } from '../../astro/acquisition/quality.js';
 import { forgetQuality, qualitySamples, recordQuality, type QualitySample } from '../../astro/acquisition/store.js';
 import { findProgramTarget, loadSettings } from '../../night/program.js';
@@ -661,7 +661,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
       }
       if (a.action === 'status') {
         const j = qualityJob(name ? targetKey(name) : undefined) ?? qualityJob();
-        return text(j ? { job: j, next: j.status === 'running' ? 'poll again in a minute or two' : j.status === 'done' ? `collect with these settings: ${j.apply ?? JSON.stringify(j.answer?.settings)}` : 'see error; the model\'s settings stand meanwhile' } : { job: null, note: 'no quality measurement has run since the server started' });
+        return text(j ? { job: j, next: j.status === 'running' ? `poll again in a minute or two: the answer so far is provisional (point ${j.done + 1} of ${j.planned} is still shooting and sets its own filter, gain and sub); set nothing and start no stack until the status is done. A stack or a setting started anyway cancels the measurement first` : j.status === 'done' ? `collect with these settings: ${j.apply ?? JSON.stringify(j.answer?.settings)}` : 'see error; the model\'s settings stand meanwhile' } : { job: null, note: 'no quality measurement has run since the server started' });
       }
       if (!name) throw new Error('give target (no night-plan block now)');
       const key = targetKey(name);
@@ -703,8 +703,8 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
           subS: c.subS,
           frames: c.frames,
           source: 'submitted',
-          valid: c.res.background.aboveReferenceAdu > 0,
-          invalidWhy: c.res.background.aboveReferenceAdu > 0 ? undefined : 'the background is not above the offset',
+          valid: !backgroundGap(c),
+          invalidWhy: backgroundGap(c) ?? undefined,
           skyAduPerS: c.sample.skyAduPerS,
           skyVarAduPerS: c.sample.skyVarAduPerS,
           readNoiseAdu: c.sample.readNoiseAdu,

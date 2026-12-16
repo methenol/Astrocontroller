@@ -17,5 +17,5 @@ description: Moving captures from the telescope SD card into the imagery library
 ## Processing (AstroPhoto Studio)
 - After a transfer, processing is queued automatically (`.env` ASTROPHOTO_AUTO_PROCESS, profile ASTROPHOTO_PROFILE). `processing_status` shows whether the server is reachable, its profiles, the local outbox and the server queue with ETAs.
 - One job = one image. **Multi-night stacks**: `process_session target="C 33"` pools every library session of that target (all days) into one image; `sessions=[…]` picks specific nights. `transfer_session … pool=true` does the same automatically for a new night. Keep one filter per pool (Duo-Band nights and Astro nights make different images).
-- Field sessions: with no server in reach, items wait in the outbox and go out when it answers. If the server cannot see the library (no NAS), the subs and masters are uploaded to it first (resumable).
+- Field sessions: with no server in reach, items wait in the outbox and go out when it answers. The server reads the subs from the library (the NAS); if it does not see a session there, the item waits and says where the server looked (check ASTROPHOTO_LIBRARY_PATH). Nothing is uploaded to it.
 - `processing_job action=cancel|retry|move id=…` manages one item. Profiles come from the server, so check `processing_status` instead of assuming names.

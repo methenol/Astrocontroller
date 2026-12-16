@@ -288,7 +288,6 @@ export function mediaRoutes({ scope }: WebContext, thumbs: ThumbCache): Router {
       const out: Record<string, unknown> = {
         server: processing.reachability(),
         profile: config.studio.profile,
-        dataAccess: config.studio.dataAccess,
         autoProcess: config.studio.autoProcess,
         items: processing.listItems(50),
       };

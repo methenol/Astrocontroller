@@ -444,6 +444,8 @@ export interface SubLengthResult {
     /** the sky level the fit gives (mu, or mu + tau for narrowband), ADU */
     levelAdu: number;
     aboveReferenceAdu: number;
+    /** the core sat on the offset and the level is the mean (a photon-starved sky, or a dark with dark current over the reference's) */
+    photonStarved?: boolean;
     aduPerS: number;
     /** the sky above the offset in electrons per second (through e⁻/ADU) */
     ePerS: number;
@@ -509,7 +511,14 @@ export function analyzeSubLength(input: SubLengthInput): SubLengthResult {
   else if (!fit.converged) notes.push('the fit stopped at its iteration limit');
 
   const narrowband = !!input.narrowband;
-  const level = narrowband ? fit.mu + fit.tau : fit.mu;
+  // A photon-starved sky (a few e⁻ a pixel: LP on the S30 Pro at 0.047 e⁻/ADU caught ~1.3 e⁻ in 60 s) is
+  // no Gaussian: most pixels caught 0–2 photons, the core sits on the offset and the sky is the skewed
+  // tail. The broadband μ then reads at or below the offset, every LP cohort read "a shut light path"
+  // (88 of 90 S30 Pro LP points to 2026-12-13), though the frame's mean stood ~24 ADU above the dark.
+  // A frame whose core is not above the offset but whose mean is gets the fit's mean (μ + τ) as its level.
+  const starved = !narrowband && fit.mu <= input.levelAdu && fit.mu + fit.tau > input.levelAdu;
+  const level = narrowband || starved ? fit.mu + fit.tau : fit.mu;
+  if (starved) notes.push(`a photon-starved sky: the background's core (μ ${fit.mu.toFixed(1)} ADU) sits on the offset (${input.levelAdu.toFixed(1)}), so its level is the mean, μ + τ (${level.toFixed(1)})`);
   const totalSky = narrowband ? fit.totalSd : fit.sigma;
   const above = level - input.levelAdu;
   if (above <= 0) notes.push(`the background (${level.toFixed(1)} ADU) is not above the reference level (${input.levelAdu.toFixed(1)}): the reference is not this gain's, or the frame is a dark`);
@@ -540,6 +549,7 @@ export function analyzeSubLength(input: SubLengthInput): SubLengthResult {
       madSigma: s.madSigma,
       levelAdu: level,
       aboveReferenceAdu: above,
+      ...(starved ? { photonStarved: true } : {}),
       aduPerS: above / durationS,
       ePerS: (above * ePerAdu) / durationS,
     },

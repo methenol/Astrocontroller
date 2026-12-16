@@ -35,6 +35,7 @@ import { registerFocusModelTools } from '../../mcp/tools/focus-model.js';
 import { observeSweep, setFocusModelDriver } from '../../astro/focus-model/index.js';
 import { seestarFocusModel } from './focus-model.js';
 import { pickDevice } from '../../astro/acquisition/devices.js';
+import { stopQualityJob } from '../../astro/acquisition/probe.js';
 import { seestarFacts } from './acquisition.js';
 import type { McpSpec } from '../types.js';
 import { NUDGE_MAX_PERCENT, NUDGE_MAX_S, type Seestar } from './device.js';
@@ -276,10 +277,11 @@ export function registerSeestarTools(tool: ToolFn, scope: Seestar): void {
         const pos = sky.altAz(loc, ra, dec);
         if (pos.altitude < 0) throw new Error(`${name} is below the horizon (altitude ${pos.altitude.toFixed(1)}°)`);
       }
+      const qualityMeasurement = await stopQualityJob(`the GoTo to ${name}`);
       const startedAt = Date.now();
       const r = await scope.gotoTarget({ raHours: ra, decDeg: dec, name, lpFilter: a.lp_filter, stack: a.stack });
       await scope.readPointing().catch(() => {});
-      return json({ target: name, raHours: ra, decDeg: dec, goto: { state: r.goto.state, seconds: Math.round(r.goto.ms / 1000) }, centring: centring(startedAt), stacking: r.stacking, mount: scope.state.mount, cameras: cameras() });
+      return json({ target: name, raHours: ra, decDeg: dec, goto: { state: r.goto.state, seconds: Math.round(r.goto.ms / 1000) }, centring: centring(startedAt), stacking: r.stacking, mount: scope.state.mount, cameras: cameras(), ...(qualityMeasurement ? { qualityMeasurement } : {}) });
     },
   );
 
@@ -328,7 +330,11 @@ export function registerSeestarTools(tool: ToolFn, scope: Seestar): void {
     'start_stacking',
     'Start stacking on the current target (the scope registers and integrates each sub itself, on the tele). restart=true begins a new stack instead of adding to the current one.',
     { restart: z.boolean().optional() },
-    async ({ restart }) => json(await scope.startStack(!!restart)),
+    async ({ restart }) => {
+      const qualityMeasurement = await stopQualityJob('start_stacking');
+      const r = await scope.startStack(!!restart);
+      return json(qualityMeasurement ? { ...r, qualityMeasurement } : r);
+    },
   );
 
   tool('stop_stacking', 'Stop stacking; the stack so far is kept and saved by the scope.', {}, async () => json(await scope.stopStack()));
@@ -362,7 +368,11 @@ export function registerSeestarTools(tool: ToolFn, scope: Seestar): void {
     async ({ stack_s, live_s, camera }) => json(await scope.setExposure({ stackMs: stack_s !== undefined ? stack_s * 1000 : undefined, continuousMs: live_s !== undefined ? live_s * 1000 : undefined }, camera ?? 'tele')),
   );
 
-  tool('set_gain', 'Set the camera gain.', { gain: z.number().int().min(0).max(400) }, async ({ gain }) => json(await scope.setGain(gain)));
+  tool('set_gain', 'Set the camera gain.', { gain: z.number().int().min(0).max(400) }, async ({ gain }) => {
+    const qualityMeasurement = await stopQualityJob(`set_gain ${gain}`);
+    const r = await scope.setGain(gain);
+    return json(qualityMeasurement ? { ...r, qualityMeasurement } : r);
+  });
 
   tool(
     'set_dither',

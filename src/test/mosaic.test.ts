@@ -184,8 +184,6 @@ function queue() {
     submitMosaic: async (b: Record<string, unknown>) => (sent.push({ via: 'mosaics', ...b }), job),
     job: async () => job,
     cancel: async () => job,
-    uploads: async () => ({ root: '/u', files: [] }),
-    uploadFile: async () => undefined,
     download: async () => undefined,
   };
   return { sent, q: new ProcessingQueue(studio, () => path.join(config.paths.data, `proc-${Math.random()}.json`)) };

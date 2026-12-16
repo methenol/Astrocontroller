@@ -6,6 +6,7 @@ import { findObject, gotoLabel } from '../../astro/catalog.js';
 import * as sky from '../../astro/sky.js';
 import { correctionText, dwarfCorrection, polarSummary } from '../../astro/polar.js';
 import * as library from '../../library/transfer.js';
+import { stopQualityJob } from '../../astro/acquisition/probe.js';
 import { cameraArg, sleep, text, type ToolContext, type ToolFn } from './common.js';
 
 const log = logger('mcp');
@@ -105,8 +106,11 @@ function polarReport(dwarf: Dwarf, r: PolarError, prev: PolarError | undefined):
 export function registerAstroTools(tool: ToolFn, { dwarf, hub }: ToolContext): void {
   /** A GoTo with both recoveries; the two failures that are easy to misread get an explanation. */
   const goto = async (what: string, fn: () => Promise<string>): Promise<string> => {
+    // a measurement's point is a stack of its own: it ends before the scope moves off its target
+    const probed = await stopQualityJob(what);
     try {
-      return await withAstroBusyRecovery(dwarf, what, () => dwarf.withPointingRecovery('GoTo', fn));
+      const r = await withAstroBusyRecovery(dwarf, what, () => dwarf.withPointingRecovery('GoTo', fn));
+      return probed ? `${r}\n${probed}` : r;
     } catch (err) {
       const m = errMsg(err);
       if (/-11504/.test(m)) {
@@ -189,11 +193,12 @@ export function registerAstroTools(tool: ToolFn, { dwarf, hub }: ToolContext): v
         await dwarf.stopStacking(cam, a.fast_stop);
         return text({ stopped: cam, final: dwarf.state.stacking[cam] });
       }
-      return text(
-        await withAstroBusyRecovery(dwarf, 'starting live stacking', () =>
-          dwarf.startStackingWith(cam, { exposure: a.exposure, gain: a.gain, filter: a.filter, frames: a.frames, force: a.force, startedBy: 'agent' }),
-        ),
+      // a measurement's point is a tele stack: its end stops the tele stack, this one too, if it is still running
+      const probed = cam === 'tele' ? await stopQualityJob('live_stacking start') : null;
+      const r = await withAstroBusyRecovery(dwarf, 'starting live stacking', () =>
+        dwarf.startStackingWith(cam, { exposure: a.exposure, gain: a.gain, filter: a.filter, frames: a.frames, force: a.force, startedBy: 'agent' }),
       );
+      return text(probed ? { ...(typeof r === 'object' && r ? r : { result: r }), qualityMeasurement: probed } : r);
     },
   );
 

@@ -509,6 +509,46 @@ describe('Seestar camera selection', () => {
     ]);
   });
 
+  test('a restart between the GoTo and the stack keeps the name while the mount still points there (2026-12-12 IC 1396 "Unknown")', async () => {
+    const starts = fake.handlers.get('iscope_start_view')!;
+    fake.on('iscope_start_view', async (p, f) => {
+      const goto = !!(p as { target_name?: string }).target_name;
+      // a GoTo takes the running tele view over
+      if (goto) f.session.running = false;
+      const r = await starts(p, f);
+      if (goto) setTimeout(() => f.event({ Event: 'AutoGoto', state: 'complete', lapse_ms: 100, route: [] }), 60);
+      return r;
+    });
+    fake.on('set_sequence_setting', () => ({ result: 0 }));
+    fake.on('iscope_start_stack', () => ({ result: 0 }));
+    // the firmware answers in JNow, where the GoTo sent the mount
+    const at = j2000ToOfDate(21.6493, 57.4891);
+    let equ = { ra: at.raHours, dec: at.decDeg };
+    fake.on('scope_get_equ_coord', () => ({ result: equ }));
+    await scope.gotoTarget({ raHours: 21.6493, decDeg: 57.4891, name: 'IC 1396' });
+    await scope.stop();
+    // the app restarts; the view comes back without the GoTo's name (a quality probe, a camera switch)
+    fake.session.target = undefined;
+    const restarted = async () => {
+      const again = new Seestar({ host: '127.0.0.1', connection: 'local', ports: fake.ports, tunnel: null, dataDir: dir, link: { backoffMinMs: 50 } });
+      again.start();
+      await until(() => again.state.connected && again.state.view.state === 'working');
+      return again;
+    };
+    const named = () => fake.calls.filter((c) => c.method === 'set_sequence_setting').map((c) => c.params);
+    scope = await restarted();
+    await scope.startStack();
+    assert.deepEqual(named(), [[{ group_name: 'IC 1396' }]]);
+    // pointed elsewhere by hand since: the old name would mislabel the stack
+    await scope.stop();
+    fake.event({ Event: 'Stack', state: 'cancel', lapse_ms: 10, route: [] });
+    equ = { ra: 5.5, dec: -5 };
+    scope = await restarted();
+    await until(() => !scope.isStacking());
+    await scope.startStack();
+    assert.equal(named().length, 1, 'no name when the mount is away from the remembered GoTo');
+  });
+
   test('a stack owns the view: it runs on the tele and the wide is not selected under it', async () => {
     fake.on('iscope_start_stack', (_p, f) => {
       f.session.stage = 'Stack';
