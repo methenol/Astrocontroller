@@ -67,6 +67,68 @@ describe('Seestar control link', () => {
     assert.deepEqual(fake.methods().slice(0, 3), ['get_verify_str', 'verify_client', 'pi_is_verified']);
   });
 
+  test('firmware 10.03: after verify_client every line is an rpc1 frame, both ways, and the wire log keeps the plaintext', async () => {
+    const keys = testKeys();
+    fake = new FakeSeestar();
+    fake.publicPem = keys.publicPem;
+    fake.encrypt = true;
+    await fake.listen();
+    fake.on('scope_get_equ_coord', () => ({ result: { ra: 5.5, dec: 22 } }));
+    const events: SeestarEvent[] = [];
+    const r = link(() => keys.privatePem);
+    r.on('event', (e: SeestarEvent) => events.push(e));
+    await until(() => r.usable);
+    assert.equal(r.health().encrypted, true);
+    const [a, b] = await Promise.all([r.request('scope_get_equ_coord'), r.request('get_setting')]);
+    assert.deepEqual(a.result, { ra: 5.5, dec: 22 });
+    assert.equal(b.method, 'get_setting');
+    fake.event({ Event: 'PiStatus', temp: 20 });
+    await until(() => events.length > 0);
+    assert.equal(events[0]!.temp, 20);
+    assert.equal(fake.plaintextRejected, 0);
+    const lines = fake.rawLines;
+    const after = lines.slice(lines.findIndex((l) => l.includes('"verify_client"')) + 1);
+    assert.ok(after.length >= 3);
+    assert.ok(after.every((l) => l.startsWith('rpc1:')), 'nothing after verify_client goes in plaintext');
+    assert.ok(r.wireLines().some((l) => l.includes('→') && l.includes('scope_get_equ_coord')));
+  });
+
+  test('firmware 10.03: an encrypted frame in the same packet as the key envelope is read with the new keys', async () => {
+    const keys = testKeys();
+    fake = new FakeSeestar();
+    fake.publicPem = keys.publicPem;
+    fake.encrypt = true;
+    fake.eventAfterVerify = true;
+    await fake.listen();
+    const events: SeestarEvent[] = [];
+    const r = link(() => keys.privatePem);
+    r.on('event', (e: SeestarEvent) => events.push(e));
+    await until(() => r.usable);
+    await r.request('get_setting');
+    assert.equal(r.health().reconnects, 0);
+    assert.ok(r.wireLines().some((l) => l.includes('⚡') && l.includes('"temp":21')));
+  });
+
+  test('firmware 10.03: a frame that does not decrypt drops the link, and the redial verifies again with fresh keys', async () => {
+    const keys = testKeys();
+    fake = new FakeSeestar();
+    fake.publicPem = keys.publicPem;
+    fake.encrypt = true;
+    await fake.listen();
+    const r = link(() => keys.privatePem);
+    await until(() => r.usable);
+    const drops: string[] = [];
+    r.on('disconnected', (why: string) => drops.push(why));
+    fake.event({ Event: 'PiStatus' });
+    // a forged frame: valid prefix, garbage body
+    for (const s of (fake as unknown as { socks: Set<import('node:net').Socket> }).socks) if (s.localPort === fake.port) s.write(`rpc1:${Buffer.alloc(60, 7).toString('base64')}\r\n`);
+    await until(() => drops.length > 0);
+    assert.match(drops[0]!, /RPC frame rejected/);
+    await until(() => r.usable && fake.verified === 2);
+    assert.equal(r.health().encrypted, true);
+    await r.request('get_setting');
+  });
+
   test('a handshake without a key, or with the wrong key, is reported and the link never becomes usable', async () => {
     const keys = testKeys();
     fake = new FakeSeestar();
@@ -176,7 +238,7 @@ describe('Seestar control link', () => {
       return m === 'get_verify_str' ? { id: 1, code: 0, result: { str: 'abc' } } : { id: 2, code: 0 };
     };
     const r = await handshake(send, () => keys.privatePem);
-    assert.deepEqual(r, { required: true, verified: true });
+    assert.deepEqual(r, { required: true, verified: true, encrypted: false });
     assert.deepEqual(sent[1], ['verify_client', { sign: signChallenge(keys.privatePem, 'abc'), data: 'abc' }]);
   });
 });

@@ -6,10 +6,15 @@
  * `starSession()` models the firmware's star session: both views run, the selected camera's in
  * ContinuousExposure, the other asleep; a start over a running view is refused (524), a stop
  * ends both; set_setting selected_cam alone swaps nothing.
+ *
+ * `encrypt` models firmware 10.03's can_encrypt: verify_client hands out a key envelope, and from
+ * then on the connection speaks rpc1 only (replies and events); a plaintext request after it drops
+ * the connection ("RPC plaintext rejected").
  */
 import crypto from 'node:crypto';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
+import { RpcCryptoSession, wrapKeyEnvelope } from '../drivers/seestar/rpc-crypto.js';
 
 export type Reply = { code?: number; result?: unknown; error?: string } | null;
 /** null = no reply (the request times out) */
@@ -36,6 +41,13 @@ export class FakeSeestar {
   /** the selected camera's bin (set_camera_bin <int> / get_camera_bin), as the firmware keeps it */
   bin = 1;
   verified = 0;
+  /** firmware 10.03: encrypt the control connection after verify_client (needs publicPem) */
+  encrypt = false;
+  /** the raw lines the driver sent on the control port, as they came off the wire */
+  readonly rawLines: string[] = [];
+  /** plaintext requests refused on an encrypted connection */
+  plaintextRejected = 0;
+  private readonly sessions = new Map<net.Socket, RpcCryptoSession>();
   /** the settings set_setting merged (what get_setting answers) */
   settings: Record<string, unknown> = { exp_ms: { stack_l: 10_000, continuous: 1000 }, wide_cam: false };
   /** the star session (starSession()): which view is selected and whether it runs */
@@ -126,7 +138,7 @@ export class FakeSeestar {
 
   /** Push an event to every control connection. */
   event(e: Record<string, unknown>): void {
-    for (const s of this.socks) if (!s.destroyed && s.localPort === this.port) s.write(`${JSON.stringify({ Timestamp: '1', ...e })}\r\n`);
+    for (const s of this.socks) if (!s.destroyed && s.localPort === this.port) s.write(this.rpcSession(s).encode(JSON.stringify({ Timestamp: '1', ...e })));
   }
 
   /** Drop every connection (the scope rebooted, the tunnel went away). */
@@ -150,9 +162,18 @@ export class FakeSeestar {
     return this.calls.filter((c) => c.method === 'iscope_start_view').map((c) => c.params as Record<string, unknown>);
   }
 
+  private rpcSession(s: net.Socket): RpcCryptoSession {
+    let c = this.sessions.get(s);
+    if (!c) this.sessions.set(s, (c = new RpcCryptoSession('scope')));
+    return c;
+  }
+
   private track(s: net.Socket): void {
     this.socks.add(s);
-    s.on('close', () => this.socks.delete(s));
+    s.on('close', () => {
+      this.socks.delete(s);
+      this.sessions.delete(s);
+    });
     s.on('error', () => {});
   }
 
@@ -164,9 +185,24 @@ export class FakeSeestar {
       buf += chunk;
       let nl: number;
       while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim();
+        const raw = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (line) void this.answer(s, JSON.parse(line) as { id: number; method: string; params?: unknown });
+        if (!raw) continue;
+        this.rawLines.push(raw);
+        const c = this.rpcSession(s);
+        if (c.active && !raw.startsWith('rpc1:')) {
+          this.plaintextRejected++;
+          s.destroy();
+          return;
+        }
+        let line: string;
+        try {
+          line = c.decode(raw);
+        } catch {
+          s.destroy();
+          return;
+        }
+        void this.answer(s, JSON.parse(line) as { id: number; method: string; params?: unknown });
       }
     });
   }
@@ -175,8 +211,23 @@ export class FakeSeestar {
     this.calls.push({ method: m.method, params: m.params });
     const reply = await this.reply(m.method, m.params);
     if (reply === null || s.destroyed) return;
-    s.write(`${JSON.stringify({ jsonrpc: '2.0', Timestamp: '1', method: m.method, id: m.id, code: reply.code ?? 0, ...(reply.result !== undefined ? { result: reply.result } : {}), ...(reply.error ? { error: reply.error } : {}) })}\r\n`);
+    const line = JSON.stringify({ jsonrpc: '2.0', Timestamp: '1', method: m.method, id: m.id, code: reply.code ?? 0, ...(reply.result !== undefined ? { result: reply.result } : {}), ...(reply.error ? { error: reply.error } : {}) });
+    const c = this.rpcSession(s);
+    if (m.method === 'verify_client' && this.encrypt && reply.code === undefined && this.publicPem) {
+      // the envelope reply goes in plaintext; the keys are live for every line after it
+      const material = crypto.randomBytes(48);
+      const envelope = wrapKeyEnvelope(this.publicPem, material, this.challenge);
+      let out = `${JSON.stringify({ jsonrpc: '2.0', Timestamp: '1', method: m.method, id: m.id, code: 0, result: { key_envelope: envelope } })}\r\n`;
+      c.install(material, true);
+      if (this.eventAfterVerify) out += c.encode(JSON.stringify({ Timestamp: '1', Event: 'PiStatus', temp: 21 }));
+      s.write(out);
+      return;
+    }
+    s.write(c.encode(line, m.method));
   }
+
+  /** send an encrypted event in the same write burst as the envelope reply */
+  eventAfterVerify = false;
 
   private async reply(method: string, params: unknown): Promise<Reply> {
     if (method === 'test_connection') return this.silent ? null : { result: 'server connected!' };

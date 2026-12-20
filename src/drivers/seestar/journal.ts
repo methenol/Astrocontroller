@@ -38,7 +38,7 @@ export function seestarProbe(scope: Seestar): JournalProbe {
           stacked: st.stack.stacked,
           rejected: st.stack.dropped,
           subS: subS(scope),
-          gain: st.view.gain,
+          gain: scope.knownGain('tele'),
           // the wheel's slot; the view's lp_filter flag only when the wheel was never read (it reads false with LP in)
           filter: lightFilter(knownFilter(scope)) ?? (st.view.lpFilter === undefined ? undefined : st.view.lpFilter ? 'LP' : 'IRCUT'),
           camera: 'tele',

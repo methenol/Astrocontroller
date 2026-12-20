@@ -219,7 +219,7 @@ Connecting to a Seestar over ZWO Telescope Network (and to any Seestar on firmwa
 keys/seestar.pem
 ```
 
-Put it there if you plan to use the ZWO Telescope Network. The folder is mounted read-only into the container and `SEESTAR_KEY_PATH=/keys/seestar.pem` is already the default in `.env.example`. One key serves every ZWO profile. A Seestar on your LAN does not use it. The `keys/` folder, `*.pem` and `*.apk` are git-ignored.
+Put it there if you plan to use the ZWO Telescope Network. The folder is mounted read-only into the container and `SEESTAR_KEY_PATH=/keys/seestar.pem` is already the default in `.env.example`. One key serves every ZWO profile. A Seestar on your LAN does not use it. From firmware 10.03 (app 3.5.0) the scope also encrypts the control connection after the handshake (`rpc1` frames, AES-128-GCM); its session keys come wrapped to the same app key, so the same `seestar.pem` covers it and nothing else needs to be set. The connection status in the Seestar's link health shows `encrypted: true` once it is in use. The `keys/` folder, `*.pem` and `*.apk` are git-ignored.
 
 The tunnel runs as a second container (`COMPOSE_PROFILES=seestar`). It stays idle until a ZWO profile is activated and you press Connect; Disconnect releases the scope's single remote session so the phone app can have it back. For several remote Seestars, one manager runs one tunnel per profile with its own account, serial and ports. To use the tunnelled scope from other software on the host (ASCOM Alpaca, RTSP, SSH), add `docker-compose.seestar-ports.yml`. The vendored copy's own `seestar-portfwd/README.md` has the details and the full list of tunnel variables.
 

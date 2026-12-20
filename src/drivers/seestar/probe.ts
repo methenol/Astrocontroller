@@ -158,7 +158,7 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
 
     async shoot(o: ProbeShot) {
       const notes: string[] = [];
-      const before = { wheel: await wheel().catch(() => null), gain: scope.state.view.gain, liveMs: await scope.liveExposureMs('tele').catch(() => null) };
+      const before = { wheel: await wheel().catch(() => null), gain: await scope.cameraGain('tele'), liveMs: await scope.liveExposureMs('tele').catch(() => null) };
       const gain = stackGain();
       /** the wheel slot this point put in: only that is put back (a filter someone chose since stays) */
       let ownSlot: number | null = null;
@@ -273,7 +273,8 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
       return;
     }
     await scope.setExposure({ continuousMs: before.liveMs ?? 1000 }, 'tele').catch((e) => log.warn(`live exposure not put back: ${errMsg(e)}`));
-    if (before.gain !== undefined && before.gain !== ownGain && scope.state.view.gain === ownGain) await scope.setGain(before.gain).catch((e) => log.warn(`gain not put back: ${errMsg(e)}`));
+    // only when the gain is still this point's own (someone may have set another since)
+    if (before.gain !== undefined && before.gain !== ownGain && (await scope.cameraGain('tele')) === ownGain) await scope.setGain(before.gain).catch((e) => log.warn(`gain not put back: ${errMsg(e)}`));
     const back = before.wheel?.position;
     if (back === null || back === undefined || before.wheel?.slots[back] === undefined || ownSlot === null || ownSlot === back) return;
     const now = await seestarWheel(scope).catch(() => null);

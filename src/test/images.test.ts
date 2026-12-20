@@ -211,6 +211,39 @@ describe('image analysis', () => {
     assert.ok(a.stars.brightest!.every((s) => s.y >= 450), 'the brightest listed are the bright ones');
   });
 
+  test('JPEG-like blotchy noise is not stars: no focus verdict on a closed roof (2026-12-16)', () => {
+    // a dark display frame whose noise comes in correlated blotches with a heavy tail, like the
+    // S30 Pro's tele preview under a closed roof: single pixels reach 6σ, no aperture holds a star
+    const W = 1080, H = 1920;
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
+    const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+    const white = new Float32Array(W * H);
+    for (let i = 0; i < white.length; i++) white[i] = gauss();
+    // the tail: 60 lone outliers spread over the frame
+    for (let k = 1; k <= 60; k++) white[(30 + ((k * 37) % 1020)) + (30 + ((k * 211) % 1860)) * W] += 9 + k % 7;
+    const data = new Float32Array(W * H);
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      let s = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += white[(y + dy) * W + x + dx];
+      data[y * W + x] = 0.15 + 0.02 * (0.6 * white[y * W + x] + 0.4 * s / 3);
+    }
+    const noise: FloatImage = { width: W, height: H, channels: 1, data, linear: false, source: 'synthetic noise' };
+    const a = analyze(noise);
+    assert.ok(a.stars.count < 5, `${a.stars.count} stars`);
+    assert.ok(!a.assessment.some((s) => /stars look focused|stars are soft|elongated/.test(s)), a.assessment.join('; '));
+    assert.ok(a.assessment.some((s) => /no stars stand out from the noise/.test(s)), a.assessment.join('; '));
+
+    // the same noise with faint stars in it: all judged, none lost to the check
+    const stars = Float32Array.from(data);
+    for (let cy = 60; cy < H - 60; cy += 150) for (let cx = 60; cx < W - 60; cx += 150) {
+      for (let y = cy - 8; y <= cy + 8; y++) for (let x = cx - 8; x <= cx + 8; x++) stars[y * W + x] += 0.25 * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * 1.6 ** 2));
+    }
+    const b = analyze({ ...noise, data: stars });
+    assert.ok(b.stars.count >= 8 * 13, `${b.stars.count} stars`);
+    assert.ok(b.assessment.some((s) => /stars look focused/.test(s)), b.assessment.join('; '));
+  });
+
   test('a crop keeps the whole frame\'s plate scale, so its arcsec figures match the frame\'s', () => {
     const W = 1920, H = 1080;
     const data = new Float32Array(W * H).fill(0.1);

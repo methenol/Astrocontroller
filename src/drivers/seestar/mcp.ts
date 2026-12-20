@@ -396,6 +396,7 @@ export function registerSeestarTools(tool: ToolFn, scope: Seestar): void {
     { kind: z.enum(['stacked', 'preview']).optional(), camera: z.enum(['tele', 'wide']).optional(), analyze: z.boolean().optional().describe('add the numbers (default true)') },
     async (a) => {
       const kind = a.kind ?? (a.camera ? 'preview' : 'stacked');
+      await scope.settled();
       const camera = kind === 'stacked' ? 'tele' : (a.camera ?? scope.exposing ?? scope.selected);
       const { image, frame } = camera === scope.exposing || kind === 'stacked' ? await scope.grabImage(camera, kind) : await scope.withCamera(camera, `a ${camera} preview`, () => scope.grabImage(camera, kind));
       const lines: string[] = [];

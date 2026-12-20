@@ -386,6 +386,49 @@ describe('Seestar camera selection', () => {
     assert.equal(fake.viewStarts().length, 1);
   });
 
+  test('right after a borrowed wide frame, a preview waits for the tele to be put back instead of waiting on the sleeping wide', async () => {
+    fake.viewDelayMs = 300;
+    const { frame } = await scope.withCamera('wide', 'a wide photo', () => scope.grabImage('wide', 'preview', 3000));
+    assert.equal(frame.header.imageId, 65535);
+    // the tool's camera choice, at once: before settling, `exposing` still named the wide
+    await scope.settled();
+    assert.equal(scope.exposing, 'tele');
+    assert.equal(fake.session.selected, 'View');
+    const tele = await scope.grabImage('tele', 'preview', 3000);
+    assert.equal(tele.frame.header.imageId, 65535);
+  });
+
+  test('grabImage itself waits for the selection to come back after a borrow', async () => {
+    fake.viewDelayMs = 300;
+    await scope.withCamera('wide', 'a wide photo', () => scope.grabImage('wide', 'preview', 3000));
+    const tele = await scope.grabImage('tele', 'preview', 3000);
+    assert.equal(tele.frame.header.imageId, 65535);
+    assert.equal(scope.exposing, 'tele');
+  });
+
+  test("the gain is the camera's (get_control_value), not the view's, which does not follow a change", async () => {
+    // 2026-12-16 S30 Pro, 10.03: set_control_value gain 150, the camera read 150, the view said 200
+    let gain = 200;
+    fake.on('get_control_value', (p) => ((p as unknown[])[0] === 'gain' ? { result: { name: 'gain', type: 'number', value: gain } } : { code: 207, error: 'fail to operate' }));
+    fake.on('set_control_value', (p) => {
+      gain = (p as [string, number])[1];
+      return { result: 0 };
+    });
+    scope.state.view.gain = 200;
+    await scope.setGain(150);
+    assert.equal(scope.state.view.gain, 200, 'the view keeps its own');
+    assert.equal(scope.knownGain('tele'), 150, 'as set');
+    assert.equal(await scope.cameraGain('tele'), 150);
+    // set by someone else (the app): read from the camera while it exposes
+    gain = 120;
+    assert.equal(await scope.cameraGain('tele'), 120);
+    assert.equal(scope.knownGain('tele'), 120, 'and kept');
+    // a refused set leaves what is known
+    fake.on('set_control_value', () => ({ code: 207, error: 'fail to operate' }));
+    await scope.setGain(90).catch(() => undefined);
+    assert.equal(scope.knownGain('tele'), 120);
+  });
+
   test('the selection is sticky: a hand move with the wide selected leaves the wide exposing', async () => {
     await scope.selectCamera('wide', 'test');
     await scope.nudge(90, 30, 0.3);

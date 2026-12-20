@@ -283,7 +283,7 @@ export function registerSeestarParityTools(tool: ToolFn, scope: Seestar, media: 
       return text({
         camera: camera ?? 'tele',
         exposure: { stackSubS: cam.exp_ms?.stack_l / 1000, liveS: cam.exp_ms?.continuous / 1000 },
-        gain: scope.state.view.gain,
+        gain: await scope.cameraGain(camera ?? 'tele'),
         filterWheel: camera === 'wide' ? undefined : await wheel(),
         lpFilterInView: scope.state.view.lpFilter,
         dither: cam.stack_dither,

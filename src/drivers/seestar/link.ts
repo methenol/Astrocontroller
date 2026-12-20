@@ -9,6 +9,10 @@
  * dropped after 15 s of silence, a request is given 20 s (60 s for a view start/stop), and a dropped
  * link is redialled with a backoff of 1 → 30 s. It stays open from start() to stop(); the owner is
  * told through 'connected', 'disconnected', 'event', 'authFailed' and 'health'.
+ *
+ * Firmware 10.03+ encrypts the link after the handshake (rpc-crypto.ts): every line after
+ * verify_client goes out as an rpc1 frame, and a frame that does not decrypt drops the connection,
+ * as the app does. The wire log keeps the plaintext.
  */
 import net from 'node:net';
 import { SafeEmitter } from '../../util/events.js';
@@ -16,6 +20,7 @@ import { LinkQualityTracker, type LinkQuality } from '../link-quality.js';
 import { errMsg, logger } from '../../log.js';
 import { estop } from '../../safety/estop.js';
 import { handshake, type RpcResponse, type Send } from './auth.js';
+import { RpcCryptoSession } from './rpc-crypto.js';
 
 const log = logger('seestar.link');
 
@@ -50,6 +55,8 @@ export interface LinkHealth {
   connected: boolean;
   authenticated: boolean;
   authRequired: boolean;
+  /** the link carries encrypted rpc1 frames (firmware 10.03+) */
+  encrypted: boolean;
   lastRxAt: number | null;
   connectedAt: number | null;
   reconnects: number;
@@ -92,6 +99,7 @@ interface Pending {
   resolve: (r: RpcResponse) => void;
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
+  onReply?: (reply: RpcResponse) => void;
 }
 
 /** What may still be sent under the E-Stop: reads and the link's own upkeep; anything unrecognised is refused. */
@@ -118,6 +126,8 @@ export class SeestarLink extends SafeEmitter {
   private readonly minRequestTimeoutMs: number;
   private readonly backoffMinMs: number;
   private generation = 0;
+  /** this connection's rpc1 keys (cleared on every drop) */
+  private readonly crypto = new RpcCryptoSession('client');
 
   constructor(private readonly opts: LinkOptions) {
     super();
@@ -129,7 +139,7 @@ export class SeestarLink extends SafeEmitter {
     this.backoffMinMs = opts.backoffMinMs ?? BACKOFF_MIN_MS;
     this.backoffMs = this.backoffMinMs;
     this.quality = new LinkQualityTracker(opts.remote ? 'remote' : 'lan');
-    this.h = { host: opts.host, port: opts.port, connected: false, authenticated: false, authRequired: false, lastRxAt: null, connectedAt: null, reconnects: 0, lastError: null, quality: this.quality.snapshot() };
+    this.h = { host: opts.host, port: opts.port, connected: false, authenticated: false, authRequired: false, encrypted: false, lastRxAt: null, connectedAt: null, reconnects: 0, lastError: null, quality: this.quality.snapshot() };
   }
 
   /** connected and past the handshake */
@@ -225,9 +235,20 @@ export class SeestarLink extends SafeEmitter {
       }
       let nl: number;
       while ((nl = this.buffer.indexOf('\n')) >= 0) {
-        const line = this.buffer.slice(0, nl).replace(/\r$/, '');
+        const frame = this.buffer.slice(0, nl).replace(/\r$/, '');
         this.buffer = this.buffer.slice(nl + 1);
-        if (line.trim()) this.onLine(line);
+        if (!frame.trim()) continue;
+        let line: string;
+        try {
+          line = this.crypto.decode(frame);
+        } catch (err) {
+          this.record('←', frame);
+          this.h.lastError = `RPC frame rejected: ${errMsg(err)}`;
+          this.drop(this.h.lastError);
+          return;
+        }
+        this.onLine(line);
+        if (this.socket !== socket) return;
       }
     });
     socket.on('error', (err) => {
@@ -242,12 +263,13 @@ export class SeestarLink extends SafeEmitter {
   }
 
   private async establish(gen: number): Promise<void> {
-    const send: Send = (method, params, timeoutMs) => this.send(method, params, timeoutMs);
+    const send: Send = (method, params, timeoutMs, onReply) => this.send(method, params, timeoutMs, onReply);
     try {
-      const r = await handshake(send, this.opts.loadKey);
+      const r = await handshake(send, this.opts.loadKey, this.crypto);
       if (gen !== this.generation || !this.socket) return;
       this.h.authRequired = r.required;
       this.h.authenticated = r.required ? r.verified : true;
+      this.h.encrypted = r.encrypted;
     } catch (err) {
       if (gen !== this.generation) return;
       const msg = errMsg(err);
@@ -262,7 +284,7 @@ export class SeestarLink extends SafeEmitter {
     this.backoffMs = this.backoffMinMs;
     this.startHeartbeat();
     this.emitHealth();
-    log.info(`connected to ${this.h.host}:${this.h.port}${this.h.authRequired ? ' (verified)' : ''}`);
+    log.info(`connected to ${this.h.host}:${this.h.port}${this.h.authRequired ? ' (verified' + (this.h.encrypted ? ', encrypted)' : ')') : ''}`);
     this.emit('connected');
   }
 
@@ -333,13 +355,21 @@ export class SeestarLink extends SafeEmitter {
       const p = this.pending.get(msg.id)!;
       this.pending.delete(msg.id);
       clearTimeout(p.timer);
+      if (p.onReply) {
+        try {
+          p.onReply(msg);
+        } catch (err) {
+          p.reject(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+      }
       p.resolve(msg);
       return;
     }
     if (isEvent) this.emit('event', { ...msg, Event: msg.Event ?? msg.event, at: Date.now() } as SeestarEvent);
   }
 
-  private send(method: string, params: unknown, timeoutMs: number): Promise<RpcResponse> {
+  private send(method: string, params: unknown, timeoutMs: number, onReply?: (reply: RpcResponse) => void): Promise<RpcResponse> {
     const socket = this.socket;
     if (!socket || !this.h.connected) return Promise.reject(new Error(`${method}: the Seestar is not connected`));
     const id = this.nextId;
@@ -348,13 +378,19 @@ export class SeestarLink extends SafeEmitter {
     if (params !== undefined) body.params = params;
     const line = JSON.stringify(body);
     if (method !== 'test_connection') this.record('→', line);
+    let wireLine: string;
+    try {
+      wireLine = this.crypto.encode(line, method);
+    } catch (err) {
+      return Promise.reject(new Error(`${method}: ${errMsg(err)}`));
+    }
     return new Promise<RpcResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`${method}: no reply from the Seestar in ${Math.round(timeoutMs / 1000)} s`));
       }, timeoutMs);
-      this.pending.set(id, { method, resolve, reject, timer });
-      socket.write(line + '\r\n', (err) => {
+      this.pending.set(id, { method, resolve, reject, timer, onReply });
+      socket.write(wireLine, (err) => {
         if (err) {
           const p = this.pending.get(id);
           if (p) {
@@ -379,6 +415,8 @@ export class SeestarLink extends SafeEmitter {
     this.socket = null;
     this.ready = false;
     this.buffer = '';
+    this.crypto.clear();
+    this.h.encrypted = false;
     this.stopHeartbeat();
     if (this.silence) clearTimeout(this.silence);
     this.silence = null;

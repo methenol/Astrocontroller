@@ -34,6 +34,7 @@ const cameraArg = z.enum(['tele', 'wide']).describe('tele = the telephoto, wide 
 export async function seestarImage(source: string, scope: Seestar, media: SeestarMedia): Promise<{ img: FloatImage; encoded?: Buffer }> {
   if (source === 'tele' || source === 'wide') return media.liveFrame(source);
   if (source === 'stack' || source === 'preview') {
+    if (source === 'preview') await scope.settled();
     if (source === 'preview' && scope.exposing !== 'tele') return scope.withCamera('tele', 'a tele preview', async () => ({ img: (await scope.grabImage('tele', 'preview')).image }));
     return { img: (await scope.grabImage('tele', source === 'stack' ? 'stacked' : 'preview')).image };
   }

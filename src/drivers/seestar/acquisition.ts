@@ -35,7 +35,7 @@ export function seestarFacts(scope: Seestar): FactsSource {
       pixelUm: d.pixelSizeUm,
       chip: d.chipSize,
       eqMode: st.mount.eqMode,
-      gain: st.view.gain,
+      gain: await scope.cameraGain('tele'),
       moreExposure: setting?.exp_ms?.more_exposure,
       filterSlots: wheel?.slots,
     });

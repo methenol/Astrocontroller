@@ -54,6 +54,21 @@ const MIN_STARS_TO_JUDGE = 5;
 const SOFT_HFR_PX = 3.5;
 const ROUND_MIN = 0.7;
 const SATURATED_WARN_PCT = 2;
+/**
+ * A detection is a star only if its aperture flux stands this far above the aperture noise measured on
+ * the frame; fewer than MIN_STARS_TO_JUDGE such stars and the rest are noise too. A JPEG's noise comes
+ * in blotches, so a single pixel at 6σ is common: the S30 Pro's tele preview under a closed roof
+ * (2026-12-16) had 31 such peaks and was called "stars look focused". Over 177 captures of both
+ * Seestars and the Dwarf mini, no Seestar noise frame had a detection above SNR 2.6, and every frame
+ * with stars visible had at least 7 at SNR ≥ 3.
+ */
+const STAR_APERTURE_SNR = 3;
+/** The background a star's aperture flux is measured against: an annulus this far out (px). */
+const ANNULUS_IN = STAR_RADIUS + 2;
+const ANNULUS_OUT = STAR_RADIUS + 5;
+/** Aperture-noise grid: this many columns × rows of fixed positions, mostly empty sky. */
+const NOISE_GRID_X = 12;
+const NOISE_GRID_Y = 20;
 
 type Star = { x: number; y: number; hfr: number; peak: number; round: number };
 
@@ -147,6 +162,62 @@ function findStars(lum: Float32Array, W: number, H: number, thresh: number, back
   return found;
 }
 
+/** Signed flux in the star aperture at (x, y) above its annulus's median (pixels off the frame are skipped). */
+function apertureFlux(lum: Float32Array, W: number, H: number, x: number, y: number): number {
+  const ring: number[] = [];
+  for (let dy = -ANNULUS_OUT; dy <= ANNULUS_OUT; dy++) {
+    for (let dx = -ANNULUS_OUT; dx <= ANNULUS_OUT; dx++) {
+      const r = Math.hypot(dx, dy);
+      const xx = x + dx;
+      const yy = y + dy;
+      if (r >= ANNULUS_IN && r <= ANNULUS_OUT && xx >= 0 && yy >= 0 && xx < W && yy < H) ring.push(lum[yy * W + xx]);
+    }
+  }
+  const bg = ring.length ? middle(ring) : 0;
+  let f = 0;
+  for (let dy = -STAR_RADIUS; dy <= STAR_RADIUS; dy++) {
+    for (let dx = -STAR_RADIUS; dx <= STAR_RADIUS; dx++) {
+      const xx = x + dx;
+      const yy = y + dy;
+      if (dx * dx + dy * dy <= STAR_RADIUS * STAR_RADIUS && xx >= 0 && yy >= 0 && xx < W && yy < H) f += lum[yy * W + xx] - bg;
+    }
+  }
+  return f;
+}
+
+/**
+ * The noise of an aperture's flux, measured on this frame: the spread of the same sum over a grid of
+ * fixed positions. σ·√(πR²) assumes independent pixels, which a JPEG's blotchy noise is not. The spread
+ * is the MAD's or, when wider, the median-to-84th-percentile one (a sky clipped to black is one-sided).
+ */
+function apertureNoise(lum: Float32Array, W: number, H: number): number {
+  const m = ANNULUS_OUT;
+  if (W <= 2 * m || H <= 2 * m) return 0;
+  const sums: number[] = [];
+  for (let j = 0; j < NOISE_GRID_Y; j++) {
+    for (let i = 0; i < NOISE_GRID_X; i++) {
+      sums.push(apertureFlux(lum, W, H, Math.round(m + ((i + 0.5) / NOISE_GRID_X) * (W - 2 * m - 1)), Math.round(m + ((j + 0.5) / NOISE_GRID_Y) * (H - 2 * m - 1))));
+    }
+  }
+  const med = middle(sums);
+  const sorted = sums.map((v) => v - med).sort((a, b) => a - b);
+  return Math.max(middle(sorted.map(Math.abs)) * MAD_TO_SIGMA, sorted[Math.floor(0.8413 * (sorted.length - 1))]);
+}
+
+/** The detections that stand clear of the frame's aperture noise: all of them once MIN_STARS_TO_JUDGE do, else only those that do. */
+function significantStars(stars: Star[], lum: Float32Array, W: number, H: number): Star[] {
+  if (!stars.length) return stars;
+  const noise = apertureNoise(lum, W, H);
+  if (!(noise > 0)) return stars;
+  const clear: Star[] = [];
+  for (const s of stars) {
+    if (apertureFlux(lum, W, H, s.x, s.y) < STAR_APERTURE_SNR * noise) continue;
+    clear.push(s);
+    if (clear.length >= MIN_STARS_TO_JUDGE) return stars;
+  }
+  return clear;
+}
+
 /** Quantitative look at an image: exposure, focus, star quality, tracking. */
 /**
  * `plateScaleArcsecPerPx` is the scale of this image's pixels when the caller knows it (a Seestar's
@@ -198,7 +269,9 @@ export function analyze(img: FloatImage, cameraHint?: 'tele' | 'wide', plateScal
   const sharpness = lapN ? (lapSq / lapN - (lapSum / lapN) ** 2) * 1e4 : 0;
 
   // Stars: local maxima above background + 6σ, measured with HFR and moments (none on a blank frame).
-  const found = flat ? [] : findStars(lum, img.width, img.height, median + STAR_SIGMA * sigma, median);
+  const detected = flat ? [] : findStars(lum, img.width, img.height, median + STAR_SIGMA * sigma, median);
+  const found = significantStars(detected, lum, img.width, img.height);
+  const noiseOnly = detected.length >= MIN_STARS_TO_JUDGE && found.length < MIN_STARS_TO_JUDGE;
   const med = (arr: number[]) => (arr.length ? middle(arr) : undefined);
   const camera = cameraHint ?? img.camera;
   const plate = plateScaleArcsecPerPx ?? (camera ? imagePlateScale(img, camera) : undefined);
@@ -225,6 +298,8 @@ export function analyze(img: FloatImage, cameraHint?: 'tele' | 'wide', plateScal
     if (medHfr > SOFT_HFR_PX) assessment.push(`stars are soft (median HFR ${medHfr.toFixed(2)} px) — refocus (astro autofocus)`);
     else assessment.push(`stars look focused (median HFR ${medHfr.toFixed(2)} px)`);
     if (medRound !== undefined && medRound < ROUND_MIN) assessment.push(`stars are elongated (roundness ${medRound.toFixed(2)}) — tracking error, wind, or field rotation; shorten exposure`);
+  } else if (noiseOnly) {
+    assessment.push(`no stars stand out from the noise (${detected.length} noise peaks, ${found.length} star-like) — a closed roof or cap, clouds, dew, or an exposure too short to judge focus or tracking`);
   } else if (found.length < MIN_STARS_TO_JUDGE && img.linear) {
     assessment.push('few or no stars detected — clouds, dew, obstruction, wrong pointing, or very short exposure');
   }

@@ -172,6 +172,12 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   private borrowed: Camera | null = null;
   private borrowDepth = 0;
   /**
+   * The selection being put back after a borrowed camera (withCamera returns before it has run):
+   * until it settles, `exposing` still names the borrowed camera, so a frame asked for in between
+   * waited on a camera about to sleep (2026-12-16: a preview right after a wide photo timed out at 240 s).
+   */
+  private restoring: Promise<void> | null = null;
+  /**
    * The target the last GoTo centred on. A camera switch restarts the view without a target, so
    * the scope forgets the name: the stack's group (its MyWorks folder) is named from this instead.
    */
@@ -193,6 +199,12 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   private fullRes = 0;
   /** each camera's live exposure (exp_ms.continuous, ms) as last set or read back; null = not known */
   private liveExpMs: Record<Camera, number | null> = { tele: null, wide: null };
+  /**
+   * each camera's gain as last set or read with set/get_control_value; null = not known. The view's
+   * own `gain` does not follow set_control_value (2026-12-16 S30 Pro, 10.03: set 150, the camera read
+   * 150 and the view went on saying 200), so it is only the fallback.
+   */
+  private gainOf: Record<Camera, number | null> = { tele: null, wide: null };
   /** a stack is asked for or runs: the camera stays at bin 1 (see the header) */
   private stackBin = false;
   /** startStack / a stacking GoTo in progress: a Stack end event then is the old stack's, not a reason to drop bin 1 */
@@ -394,6 +406,8 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
 
   private async onConnected(): Promise<void> {
     this.st.connected = true;
+    // the scope may have restarted while the link was down
+    this.gainOf = { tele: null, wide: null };
     this.st.link = this.link.health();
     this.changed();
     this.images.tele.open();
@@ -653,11 +667,48 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   }
 
   call(method: string, params?: unknown, opts?: RequestOptions): Promise<RpcResponse> {
-    const p = this.link.request(method, params, opts);
+    return this.noted(method, params, this.link.request(method, params, opts));
+  }
+
+  /** Keeps the live exposure and the gain as the scope confirms them, whoever sent the request. */
+  private noted(method: string, params: unknown, p: Promise<RpcResponse>): Promise<RpcResponse> {
     if (method === 'set_setting' || method === 'get_setting' || method === 'get_device_state') {
       void p.then((r) => this.noteLiveExposure(method, params, r)).catch(() => undefined);
     }
+    if (method === 'set_control_value' || method === 'get_control_value') {
+      const cam = this.exposing ?? this.wanted;
+      void p.then((r) => this.noteGain(method, params, r, cam)).catch(() => undefined);
+    }
     return p;
+  }
+
+  private noteGain(method: string, params: unknown, r: RpcResponse | undefined, cam: Camera): void {
+    const res = r as { error?: unknown; code?: unknown; result?: { name?: unknown; value?: unknown } } | undefined;
+    if (!res || res.error || (typeof res.code === 'number' && res.code !== 0)) return;
+    if (method === 'set_control_value') {
+      const [name, v] = Array.isArray(params) ? params : [];
+      if (name === 'gain' && typeof v === 'number') this.gainOf[cam] = v;
+    } else if (res.result?.name === 'gain' && typeof res.result.value === 'number') {
+      this.gainOf[cam] = res.result.value;
+    }
+  }
+
+  /**
+   * The camera's gain now: read from it (get_control_value) while it exposes, else as last set or read,
+   * else the view's (which does not follow a change, see gainOf). undefined = not known.
+   */
+  async cameraGain(camera: Camera = 'tele'): Promise<number | undefined> {
+    if (this.exposing === camera) {
+      const r = await this.call('get_control_value', ['gain'], { allowError: true }).catch(() => undefined);
+      const v = (r as { result?: { value?: unknown } } | undefined)?.result?.value;
+      if (typeof v === 'number') return v;
+    }
+    return this.knownGain(camera);
+  }
+
+  /** The gain without asking the scope: as last set or read, else the view's. */
+  knownGain(camera: Camera = 'tele'): number | undefined {
+    return this.gainOf[camera] ?? (camera === 'tele' ? this.st.view.gain : this.st.secondView.gain);
   }
 
   /** Keep the live exposure each camera runs at (it bounds the live frame rate, see frameRate). */
@@ -677,7 +728,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
 
   /** Any method, for the raw_rpc tool: errors come back as the reply, not as a throw. */
   raw(method: string, params?: unknown, timeoutMs = 15_000): Promise<RpcResponse> {
-    return this.link.request(method, params, { timeoutMs, allowError: true });
+    return this.noted(method, params, this.link.request(method, params, { timeoutMs, allowError: true }));
   }
 
   // ---- camera selection -------------------------------------------------------------------------
@@ -754,9 +805,19 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     } finally {
       if (--this.borrowDepth === 0) {
         this.borrowed = null;
-        void this.applySelection(`after ${what}`).catch((e) => log.warn(`after ${what}: ${errMsg(e)}`));
+        const p: Promise<void> = this.applySelection(`after ${what}`)
+          .catch((e) => log.warn(`after ${what}: ${errMsg(e)}`))
+          .finally(() => {
+            if (this.restoring === p) this.restoring = null;
+          });
+        this.restoring = p;
       }
     }
+  }
+
+  /** Wait until the camera selection given back after a borrow is in place (`exposing` is current). */
+  async settled(): Promise<void> {
+    while (this.restoring && !this.borrowed) await this.restoring;
   }
 
   /** A star view without a target, with the selected camera, unless one is running. */
@@ -1555,6 +1616,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
    * The camera has to be exposing (selected, in ContinuousExposure or a stack).
    */
   async grabImage(camera: Camera, kind: GrabKind, timeoutMs = this.grabTimeoutMs): Promise<{ image: FloatImage; frame: Frame }> {
+    await this.settled();
     const sock = this.images[camera];
     if (!sock.connected) throw new Error(sock.note ?? `the ${camera} camera's picture socket is not connected`);
     if (kind === 'stacked') {
