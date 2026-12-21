@@ -228,7 +228,7 @@ This section takes you from nothing to a Seestar at [Starfront Observatories](ht
 - **Your Seestar at Starfront, on your ZWO account.** This is the e-mail and password you sign in to the Seestar app with. If your account has more than one Seestar, you also need the serial number of the one at Starfront. The Seestar app shows it in the device's information.
 - **The Seestar app's Android `.xapk` (or `.apk`) download**, to extract the connection key from (Step 2). You need the Android file even if you use an iPhone. You also need **Python 3.11 or newer** to run the extractor.
 - **A vision-capable AI model** on an OpenAI-compatible endpoint: your own server, or a hosted provider such as OpenRouter or OpenAI. See [Requirements](#requirements).
-- **Your building number at Starfront** (optional but recommended). With it, Astrocontroller follows your own roof. Without it, the telescope checks for itself which roof is over it.
+- **Your building number at Starfront** (optional but recommended). With it, Astrocontroller follows your own roof.
 - **The site's details:** Starfront's latitude, longitude and elevation (a map pin on the observatory is accurate enough), and its time zone. The Texas site is on Central time, `America/Chicago`.
 
 ### Step 1: Install Docker and download Astrocontroller
