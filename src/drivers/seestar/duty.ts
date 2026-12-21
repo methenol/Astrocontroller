@@ -124,13 +124,14 @@ function watch(scope: Seestar, event: EventSink, autonomous: () => boolean = () 
   };
 }
 
-export function seestarDuty(scope: Seestar, o: { autonomous?: () => boolean; transferHold?: () => string | null } = {}): DutyDevice {
+export function seestarDuty(scope: Seestar, o: { autonomous?: () => boolean; transferHold?: () => string | null; roofLines?: () => string[] } = {}): DutyDevice {
   return {
     get state() {
       return scope.state;
     },
     requireLocation: () => scope.requireLocation(),
-    measure: () => lines(scope),
+    // the Starfront roof (autonomous nights) right after the telescope, before the night plan's line
+    measure: () => [...lines(scope), ...(o.roofLines?.() ?? [])],
     wakeWhileReleased: () => true,
     autonomous: () => !!o.autonomous?.(),
     watch: (_now, event) => watch(scope, event, () => !!o.autonomous?.()),

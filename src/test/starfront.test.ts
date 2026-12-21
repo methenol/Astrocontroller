@@ -112,6 +112,41 @@ describe('autonomous Starfront nights', () => {
     assert.ok(r.events.some((e) => /^ORDER the Starfront roof has REOPENED: seestar_connect/.test(e)));
   });
 
+  test("every duty sample carries the roof: closed tells the agent to stay disconnected until it reopens", async () => {
+    const r = rig({ building: 6 });
+    assert.deepEqual(r.nights.dutyLines(), [], 'mode off: no line');
+    r.nights.setEnabled(true);
+    r.roof({ 6: true });
+    r.at(DARK);
+    await r.nights.tick();
+    assert.match(r.nights.dutyLines().join('\n'), /^- Starfront roof: open( since \d\d:\d\d)? \(building 6, as of \d\d:\d\d\)$/);
+    r.at(DARK + 60_000);
+    r.roof({});
+    await r.nights.tick();
+    // a later sample (the closing order long delivered) still says it is closed, and that nothing connects
+    r.at(DARK + 35 * 60_000);
+    await r.nights.tick();
+    const closed = r.nights.dutyLines().join('\n');
+    assert.match(closed, /^- Starfront roof: CLOSED since \d\d:\d\d \(building 6/);
+    assert.match(closed, /no seestar_connect, open_arm, goto_target or night-plan step/);
+    r.roof({ 6: true });
+    await r.nights.tick();
+    assert.match(r.nights.dutyLines().join('\n'), /^- Starfront roof: open since \d\d:\d\d/);
+    // the objective defers to that line
+    assert.match(NIGHT_OBJECTIVE, /roof line .* while it says CLOSED, nothing is imaged/);
+    assert.match(NIGHT_OBJECTIVE, /1\. If the scope is disconnected and the roof is open: seestar_connect/);
+  });
+
+  test('with no roof status, a telescope check that saw it closed is treated as closed in the samples', async () => {
+    const r = rig({ building: 6 });
+    r.nights.setEnabled(true);
+    r.noRoofStatus();
+    r.at(Math.max(CHECK_AT, AFTER_SUNSET) + 60_000);
+    await r.nights.tick();
+    r.nights.report(false);
+    assert.match(r.nights.dutyLines().join('\n'), /^- Starfront roof: no status .*the telescope saw it closed tonight: treat it as CLOSED/);
+  });
+
   test('a roof reported closed is never checked with the telescope: the status is authoritative', async () => {
     const r = rig({ building: 6 });
     r.nights.setEnabled(true);

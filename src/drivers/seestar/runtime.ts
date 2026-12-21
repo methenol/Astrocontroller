@@ -32,7 +32,7 @@ function create({ agent }: DriverDeps): DriverRuntime {
   // the night plan's lines go into every duty sample; the night needs the duty (its journal and events), so it is bound late
   let night: NightServices | null = null;
   // on autonomous nights the agent keeps being woken while the scope is released: it connects it again itself
-  const duty: DutyLoop = new DutyLoop(withNightPlan(seestarDuty(scope, { autonomous: (): boolean => !!nights?.enabled, transferHold: (): string | null => nights?.transferHold() ?? null }), () => night), agent);
+  const duty: DutyLoop = new DutyLoop(withNightPlan(seestarDuty(scope, { autonomous: (): boolean => !!nights?.enabled, transferHold: (): string | null => nights?.transferHold() ?? null, roofLines: (): string[] => nights?.dutyLines() ?? [] }), () => night), agent);
   const media = seestarMedia(scope);
   setDeviceLibrary(media.storage);
   // Starfront's autonomous nights: only with STARFRONT_REMOTE_ZWO on a scope over ZWO Telescope Network

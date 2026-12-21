@@ -49,8 +49,9 @@ export interface Roof {
 }
 
 export const NIGHT_OBJECTIVE = [
-  "Autonomous Starfront night: the roof is open. Carry out tonight's night plan (the owner's program, scheduled: night_plan) until astronomical dawn, maximising collection quality and integration time. A target that is not centred, is not at the absolute best focus, or is collected with incorrect settings (exposure, gain, filter) is unusable and a complete waste of collection. The target procedure (P3) is how quality is collected: run every step of it on every target; time spent on its steps is never lost time.",
-  '1. If the scope is disconnected: seestar_connect (over ZWO Telescope Network this can take 5–10 min: end your turn with duty next_check in_s=120; you are woken when it is connected). Then seestar_status; open_arm if parked. If the roof was not verified with the telescope tonight and the building is not known, first confirm the sky with view_camera camera=wide pointed up and report it with starfront_roof.',
+  "Autonomous Starfront night: the roof opened. Carry out tonight's night plan (the owner's program, scheduled: night_plan) until astronomical dawn, maximising collection quality and integration time. A target that is not centred, is not at the absolute best focus, or is collected with incorrect settings (exposure, gain, filter) is unusable and a complete waste of collection. The target procedure (P3) is how quality is collected: run every step of it on every target; time spent on its steps is never lost time.",
+  "0. The measurements' Starfront roof line is the roof's state now, and it overrides every step below: while it says CLOSED, nothing is imaged — do not seestar_connect, open_arm, goto_target or run the night plan (its line does not apply under a closed roof); only an ORDER's park, transfer and disconnect steps run. You are woken with an ORDER when it reopens.",
+  '1. If the scope is disconnected and the roof is open: seestar_connect (over ZWO Telescope Network this can take 5–10 min: end your turn with duty next_check in_s=120; you are woken when it is connected). Then seestar_status; open_arm if parked. If the roof was not verified with the telescope tonight and the building is not known, first confirm the sky with view_camera camera=wide pointed up and report it with starfront_roof.',
   "2. Before the plan starts (astronomical dark): get ready; nothing is stacked before then. Each sample's night plan line says what comes first.",
   "3. From the plan's start: run P3 on the plan's target, every step in order (settings, goto_target, the wide look, focus_model action=apply — autofocus and star_focus only when it answers SWEEP —, start_stacking, then its checks on the first subs), and move to the next block's target when the plan moves on. Blocked or clouded: night_plan action=obscured target=<name> cause=obstruction|cloud and take the target it gives. Do not transfer while the roof is open (Starfront keeps the bandwidth for those imaging): every session waits on the card until the roof closes.",
   "4. If you are told the roof closed: stop_stacking and park at once; transfer tonight's sessions not yet in the library (list_device_sessions, transfer_session); when their finished events arrive, seestar_disconnect. Then wait (duty next_check 900). When it reopens: seestar_connect, open_arm, carry on from step 3 (night_plan action=now).",
@@ -151,6 +152,8 @@ export class StarfrontNights extends SafeEmitter {
   private roofAt: number | null = null;
   private roofError: string | null = null;
   private wasOpen: boolean | null = null;
+  /** when the roof was last seen to change (open ↔ closed) */
+  private changedAt: number | null = null;
   private readonly now: () => number;
   private readonly file: string;
 
@@ -260,7 +263,10 @@ export class StarfrontNights extends SafeEmitter {
     if (night.engagedAt && this.wasOpen !== null && open !== null && open !== this.wasOpen && duty.status !== 'off') {
       this.d.duty.order(open ? ROOF_REOPENED_ORDER : ROOF_CLOSING_ORDER, { urgent: !open });
     }
-    if (open !== null) this.wasOpen = open;
+    if (open !== null) {
+      if (this.wasOpen !== null && open !== this.wasOpen) this.changedAt = now;
+      this.wasOpen = open;
+    }
     // during a night on duty, the roof closing has the agent park and transfer (the closing order);
     // reopened, the sessions taken from then on wait for the next closing
     if (inNight && night.transferDue !== undefined && open !== null && night.transferDue !== open) {
@@ -386,6 +392,32 @@ export class StarfrontNights extends SafeEmitter {
     if (this.roofOpen() === false) return null;
     if (!Object.values(this.st.nights).some((n) => n.transferDue)) return null;
     return 'Autonomous Starfront night: nothing is transferred while the roof is open (Starfront asks that files are transferred once the night is done, to leave the bandwidth to those imaging). The whole night is transferred when the roof closes; you are woken for it. Leave the sessions on the card until then.';
+  }
+
+  /**
+   * The roof in every duty sample's measurements (only with the mode on): the night objective's
+   * steps go by it, so a sample taken under a closed roof says so, not just the order at its closing.
+   */
+  dutyLines(): string[] {
+    if (!this.st.enabled) return [];
+    const open = this.roofOpen();
+    const where = this.building ? `building ${this.building}` : this.st.candidates?.length === 1 ? `building ${this.st.candidates[0]}` : 'building not set';
+    const asOf = this.roofAt ? `, as of ${localHm(this.roofAt)}` : '';
+    const since = this.changedAt ? ` since ${localHm(this.changedAt)}` : '';
+    if (open === false) {
+      return [
+        `- Starfront roof: CLOSED${since} (${where}${asOf}). Nothing is imaged under it: leave the scope parked and disconnected — no seestar_connect, open_arm, goto_target or night-plan step (the night plan line does not apply while it is closed); only an ORDER's park, transfer and disconnect steps run. You are woken with an ORDER when it reopens.`,
+      ];
+    }
+    if (open === true) return [`- Starfront roof: open${since} (${where}${asOf})`];
+    let night: NightRecord = {};
+    try {
+      night = this.st.nights[this.nightOf(this.now()).key] ?? {};
+    } catch {
+      /* no location */
+    }
+    const seen = night.checkResult ? `; the telescope saw it ${night.checkResult} tonight` : '';
+    return [`- Starfront roof: no status (${this.roofError ?? 'no roof matches'}${asOf})${seen}${night.checkResult === 'closed' ? ': treat it as CLOSED — leave the scope parked and disconnected' : ''}`];
   }
 
   private publish(): void {
