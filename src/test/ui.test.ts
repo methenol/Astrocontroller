@@ -118,14 +118,18 @@ test('live stacking shows the stack bar and subscribes to the stack feed; its en
   assert.equal(text('#stack-text'), '4 stacked / 5 taken of 10');
   assert.equal(ui.$('#stack-progress').style.width, '50%');
   assert.match(text('#stack-stats'), /integration 40s.*elapsed 1m 15s.*rejected 1/);
-  assert.deepEqual(lastSubscription(), ['tele', 'wide', 'stack']);
+  // a stack that starts takes the main view (the tele goes to the stack's thumbnail)
+  assert.deepEqual(lastSubscription(), ['stack', 'wide', 'tele']);
+  assert.equal(ui.$('#view-main').dataset.src, 'stack');
   // open-ended: no fraction
   s.push({ type: 'telescope', state: { connected: true, stacking: { tele: { state: 'running', currentCount: 5, stackedCount: 5, totalCount: 999 } } } });
   assert.equal(ui.$('#stack-progress').style.width, '0%');
   assert.equal(text('#stack-text'), '5 stacked / 5 taken');
   s.push({ type: 'telescope', state: { connected: true, stacking: { tele: { state: 'idle' } } } });
   assert.equal(ui.$('#stackbar').hidden, true);
+  // its end gives the main view back to the tele
   assert.deepEqual(lastSubscription(), ['tele', 'wide']);
+  assert.equal(ui.$('#view-main').dataset.src, 'tele');
 });
 
 test('a camera stuck in a photo is told once, with the reboot that clears it', async () => {
@@ -710,4 +714,36 @@ test('stacking on the Seestar sets the sub length and gain the way the agent doe
       ['tools/start_stacking', { restart: true }],
     ],
   );
+});
+
+test('one camera at a time (the Seestar): a stack that starts picks Stack, its end Tele, and a paused stream stays paused', () => {
+  openTab('view');
+  const s = stateSocket();
+  s.push({ type: 'config', config: { driver: 'seestar', driverLabel: 'ZWO Seestar', capabilities: { singleView: true } } });
+  const pressed = () => [...ui.document.querySelectorAll<HTMLElement>('[data-swap]')].filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.swap);
+  const shown = () => ui.$('#view-main').dataset.src;
+  const stackBtn = ui.$('[data-swap="stack"]');
+  const camera = { selected: 'tele', exposing: 'tele', streamPaused: true };
+  const stacking = (state: string) => s.push({ type: 'telescope', state: { connected: true, camera, stacking: { tele: { state }, wide: { state: 'idle' } } } });
+  calls.length = 0;
+  stacking('idle');
+  assert.deepEqual(pressed(), ['tele']);
+  assert.equal(stackBtn.hidden, true, 'no Stack to pick without a stack');
+  stacking('running');
+  assert.deepEqual(pressed(), ['stack'], 'a stack that starts is picked');
+  assert.equal(shown(), 'stack');
+  assert.equal(stackBtn.hidden, false);
+  assert.deepEqual(lastSubscription(), ['tele', 'stack']);
+  // Tele while stacking: the tele's own frames; Stack: the live stack again
+  click('[data-swap="tele"]');
+  assert.deepEqual(pressed(), ['tele']);
+  assert.equal(shown(), 'tele');
+  click('[data-swap="stack"]');
+  assert.deepEqual(pressed(), ['stack']);
+  stacking('idle');
+  assert.deepEqual(pressed(), ['tele'], 'its end goes back to Tele');
+  assert.equal(shown(), 'tele');
+  assert.equal(stackBtn.hidden, true);
+  // the paused stream was never resumed by the switching
+  assert.deepEqual(calls.filter((c) => c.path === 'seestar/stream'), []);
 });

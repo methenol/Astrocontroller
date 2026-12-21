@@ -37,8 +37,9 @@ let videoWs = null;
 let retry = 0;
 let stackWasActive = false;
 let serverStreams = {};
-// One camera at a time (capabilities.singleView, the Seestar): one view with a tele/wide switch; the
-// tele shows the live stack while it stacks unless `showLive` asks for its own frames.
+// One camera at a time (capabilities.singleView, the Seestar): one view with a tele/wide/stack switch;
+// the tele shows the live stack while it stacks unless `showLive` (the Tele button pressed while
+// stacking) asks for its own frames. A stack that starts or ends picks Stack or Tele again.
 let single = false;
 let showLive = false;
 /** when the camera was last picked on this page (the scope's selection is followed otherwise) */
@@ -130,19 +131,18 @@ export function setView(slot, camera) {
   subscribe();
 }
 
-/** The tele/wide switch (single view): which camera is chosen, still switching, the stack/live toggle. */
+/** The tele/wide/stack switch: which source is on the main view, and (single view) a camera still switching. */
 function renderSwitch() {
   const exposing = state.telescope?.camera?.exposing;
+  // the single view's Stack is the tele slot showing the live stack; it is offered only while stacking
+  const chosen = single && displayed('main') === 'stack' ? 'stack' : views.main;
   for (const b of $$('[data-swap]')) {
-    const on = b.dataset.swap === views.main;
+    const on = b.dataset.swap === chosen;
     b.setAttribute('aria-pressed', String(on));
-    b.classList.toggle('pending', single && on && !!exposing && exposing !== views.main);
-    b.title = single && on && exposing && exposing !== views.main ? `switching the scope to the ${views.main} camera…` : '';
-  }
-  const live = $('#btn-stack-live');
-  if (live) {
-    live.hidden = !(single && views.main === 'tele' && stackActive());
-    live.setAttribute('aria-pressed', String(showLive));
+    if (b.dataset.swap === 'stack') b.hidden = single && !stackActive();
+    const pending = single && on && b.dataset.swap !== 'stack' && !!exposing && exposing !== views.main;
+    b.classList.toggle('pending', pending);
+    b.title = pending ? `switching the scope to the ${views.main} camera…` : '';
   }
 }
 
@@ -164,9 +164,18 @@ function applyLayout() {
 
 function swapIntoMain(src) {
   if (single) {
-    if (src === 'stack') return;
+    if (src === 'stack') {
+      // the live stack is the tele's (the Seestar stacks with it)
+      if (!stackActive()) return;
+      showLive = false;
+      if (views.main !== 'tele') pickedAt = Date.now();
+      setView('main', 'tele');
+      return;
+    }
     pickedAt = Date.now();
-    if (src !== views.main) setView('main', src);
+    // Tele while stacking: the tele's own frames instead of the stack
+    if (src === 'tele') showLive = stackActive();
+    setView('main', src);
     return;
   }
   if (src === views.main) return;
@@ -244,9 +253,12 @@ on('telescope', () => {
   const active = stackActive();
   if (active === stackWasActive) return;
   stackWasActive = active;
-  if (!active) showLive = false;
-  // the single view's tele slot changes between the stack and the tele's own frames
+  // a stack that starts shows the live stack, one that ends the tele again; the stream pause is the
+  // server's and stays as it is either way (a paused preview just shows the other source, paused)
+  showLive = false;
   if (single) setView('main', views.main);
+  else if (active && views.main === 'tele') swapIntoMain('stack');
+  else if (!active && views.main === 'stack') swapIntoMain('tele');
   subscribe();
   if (!active) {
     // the stack feed's last frame belongs to the stack that ended
@@ -295,11 +307,6 @@ for (const b of $$('[data-swap]')) {
   });
 }
 for (const slot of ['a', 'b']) $(`#view-${slot}`).addEventListener('click', () => swapIntoMain(views[slot]));
-$('#btn-stack-live').addEventListener('click', (e) => {
-  e.stopPropagation();
-  showLive = !showLive;
-  setView('main', views.main);
-});
 
 // ---- full-bleed live view
 // The Fullscreen API where it exists (desktop, Android Chrome); iOS Safari has no element

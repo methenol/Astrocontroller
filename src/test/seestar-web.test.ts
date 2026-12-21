@@ -32,6 +32,7 @@ class StubSeestar extends EventEmitter {
   busy: string | null = null;
   selected: 'tele' | 'wide' = 'tele';
   exposing: 'tele' | 'wide' | null = 'tele';
+  streamPaused = false;
   images = { tele: new StubImages('tele'), wide: new StubImages('wide') };
   link = { wireLines: () => [], usable: true, health: () => ({}) };
   constructor() {
@@ -121,7 +122,7 @@ describe('Seestar behind the shared web UI', () => {
     assert.equal(t.operation, undefined);
     assert.equal(t.pointing.target, 'M 31');
     assert.ok(t.fov.tele.h > 0);
-    assert.deepEqual(t.camera, { selected: 'wide', exposing: 'tele' });
+    assert.deepEqual(t.camera, { selected: 'wide', exposing: 'tele', streamPaused: false });
     stub.busy = 'autofocus';
     assert.equal((projectState(stub as unknown as Seestar) as any).operation, 'autofocus');
   });

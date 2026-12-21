@@ -244,8 +244,8 @@ body.view-full .tabbar { display: none; }
 .view-buttons .mini[aria-pressed="true"] { background: var(--accent-2); border-color: var(--accent-2); color: #fff; }
 .view-buttons .mini.pending { opacity: .7; }
 .single-only { display: none; }
-/* One camera at a time (the Seestar): one view, portrait (its frames are 1080×1920), with a tele/wide switch. */
-body.single-view .view-side, body.single-view [data-swap="stack"] { display: none; }
+/* One camera at a time (the Seestar): one view, portrait (its frames are 1080×1920), with a tele/wide/stack switch (Stack only while stacking). */
+body.single-view .view-side { display: none; }
 body.single-view .single-only:not([hidden]) { display: inline-flex; align-items: center; }
 body.single-view .views { grid-template-columns: minmax(0, 1fr); justify-items: center; }
 body.single-view #view-main { aspect-ratio: 9 / 16; height: min(78vh, 177vw); width: auto; max-width: 100%; justify-self: center; }

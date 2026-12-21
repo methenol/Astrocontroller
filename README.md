@@ -6,7 +6,9 @@ Astrocontroller puts a large language model on duty at your telescope. The model
 
 > **A hobby project inside a hobby.** I made this for myself, for the telescopes I own, and I am sharing it in case anyone wants to use it, build on it, or contribute. The vast majority of the code was written with AI assistance. It is not production software: there are rough edges, things that have only been exercised on my hardware, and parts that have never seen a clear sky. Technical knowledge is required to set it up and run it (Docker, `.env` files, a network you understand, and a vision-capable LLM you can point it at). If that sounds like you, welcome.
 >
-> **Firmware updates may break this.** Everything here talks to the telescopes over protocols that DWARFLAB and ZWO do not document or promise to keep stable, and a future firmware or app update may change them. I will do what I can to keep it updated for the devices I own, but expect occasional breakage after an update and check the issues before upgrading your scope mid-season.
+> **Hosting a Seestar at Starfront Observatories?** Start with [Starfront Observatories: step-by-step setup](#starfront-observatories-step-by-step-setup), and see [Updating Astrocontroller](#updating-astrocontroller) to keep it current.
+>
+> **Firmware updates may break this. Everything here talks to the telescopes over protocols that DWARFLAB and ZWO do not document or promise to keep stable, and a future firmware or app update may change them. I will do what I can to keep it updated for the devices I own, but expect occasional breakage after an update and check the issues before upgrading your scope mid-season.
 
 ## Why bring an agent to the telescope?
 
@@ -47,6 +49,36 @@ The planning side is where the maths lives. The goal is to turn a list of things
 **Measured, not guessed.** `acquisition_measure` turns your rig's own raw frames into the numbers the spec sheet can only approximate: read noise, offset and dark current from darks; gain in e⁻/ADU, clip level, sky brightness in mag/arcsec², star FWHM and the real dither cost from light subs. Three good sky cohorts replace your Bortle guess with a measured sky. `sub_length` is a deterministic port of Deep Sky Detail's Sub Length Calculator run on one of your own subs: it reports the swamp factor (sky noise² over read noise²), the sub efficiency, the extra integration a shorter sub would cost, and the shortest offered sub that reaches your target factor. From then on the planner scales its sky model by the measured ratio at that pointing.
 
 **A journal that feeds back.** Each target visit is recorded from the telescope's state whoever started it: time to get on target, focus positions, stack start and end, rejection bursts, kept and rejected frames, integration, efficiency, altitude, Moon, forecast, and the stack's stars, HFR and background. The solver's overhead and efficiency, the planner's keep rate per sub length, and the agent's own notes all come from here.
+
+### What it measures, and what each measurement is for
+
+Most of the numbers the planner and the agent use are measured on your own scope, at your own site, and they improve with every night. Most of them can be seen on the **Acquire** tab.
+
+- **The focus curve.** `star_focus` steps the focuser through a range of positions, takes a still at each one and scores the stars (half-flux radius), then fits a curve through the samples around the sharpest point to find the best focus between steps. A sweep that does not look like a real focus curve is set aside instead of being trusted. That covers a sudden jump between neighbouring positions, a peak at the edge of the range, stars fading as cloud crosses, or stars much softer than usual.
+- **The focus model.** Every good sweep is recorded with its filter and temperature. From these, the scope learns where best focus lies as the temperature changes. Each new target is then focused by moving straight to the predicted position and checking one frame. A full sweep only runs when the prediction is not sure enough or the check fails, which saves minutes on every target.
+- **Filter focus offsets.** Each filter focuses at a slightly different position. Once per scope, in the first clear, steady stretch of a night, near the zenith, best focus is measured through each filter (**Plan settings → focus calibration**). After that, every filter change (for example IRCUT ↔ LP) moves the focuser by the measured difference, so focus stays right without a new sweep.
+- **Collection quality (test cohorts).** After focusing and before stacking, the agent shoots a few short test sets on the target itself: different filters, gains and sub lengths, a handful of subs each. Each set is analysed for:
+  - the sky's brightness and noise through that filter
+  - the read noise
+  - how much of the frame is clipped
+  - the stars' size and roundness at that sub length, which shows trailing, wind and focus
+
+  The settings that collect the most signal-to-noise per hour are solved from those results. The measurements are kept per target and per mount for three weeks, and repeated when the sky changes a lot (the Moon, a much lower altitude, the season). Test subs are thrown away afterwards: they never reach your library and never count as integration.
+- **Sensor and sky** (`acquisition_measure`). Darks and light subs measure:
+  - read noise, offset and dark current
+  - gain in e⁻/ADU and the clip level
+  - sky brightness in mag/arcsec² and the stars' FWHM
+
+  Once a few good dark-sky measurements exist, they replace your `PLAN_BORTLE` guess.
+- **Sub length** (`sub_length`). This is Deep Sky Detail's swamp-factor method run on one of your own subs. It finds how long a sub must be for the sky's noise to bury the camera's read noise, and what a shorter sub would cost in extra integration.
+- **SNR goals.** A goal given as an SNR is turned into minutes for each target on your rig: how bright the target is, through the filter the planner would choose, under a standard dark night. The program and the calendar can then schedule and count it like any other goal.
+- **Sub quality while stacking.** `analyze_subs` reads the newest raw subs for star count, star size (focus), roundness (tracking, field rotation), background, saturation and sensor temperature. A stack supervisor watches the kept/rejected ratio. Between them they catch focus drift, trailing, dew and cloud from real data rather than the stretched preview.
+- **Sky checks.** `sky_check` takes one wide-camera still and judges the sky from its star count and background: clear, partly clear, cloudy, or bright. The agent uses it to confirm cloud before holding a target, and on Starfront nights to confirm the roof.
+- **The obstruction map.** The scope looks all round itself with the wide camera and builds a horizon mask in true azimuth and altitude (walls, trees, the next building). The planner then only schedules what can actually be seen. Masks can be imported from, and exported to, N.I.N.A. and Stellarium. At Starfront this needs a dark sky and an open roof.
+- **Dark library.** The darks stored on the scope are listed by exposure, gain and temperature. The exposure planner avoids settings without a matching dark.
+- **Overhead and efficiency.** The time each target switch really takes (GoTo, centring, focus), and the share of stacking time that becomes kept integration, are learned from the journal. The solver plans with your rig's real numbers.
+
+The first nights with a new scope spend some time measuring: focus sweeps, test sets and the filter offsets. Later nights get on target faster and choose their settings from what was measured.
 
 ## What you can do with it
 
@@ -184,13 +216,299 @@ npm test
 
 The web UI in `public/` is served as-is: edit and reload.
 
+## Starfront Observatories: step-by-step setup
+
+This section takes you from nothing to a Seestar at [Starfront Observatories](https://starfront.space) that images on its own every night the roof opens. It is written for Seestar owners with a scope hosted at Starfront, and it assumes no experience with Docker. Read it once before starting, then work through it step by step. Plan on an hour or so.
+
+**What autonomous nights do.** Once they are on, Astrocontroller watches Starfront's roof status for your building. When the roof opens, it connects to your Seestar through ZWO Telescope Network, the same route the phone app uses when you are away from the scope. It then puts the AI agent on duty until astronomical dawn. From astronomical dark, the agent works through your target program: GoTo, centring, focus, the right filter and exposure for each target, then stacking. It moves on when the plan does. When the roof closes, it stops and parks. At dawn, it stops and parks. Once the roof has closed for the night, it transfers the night's sessions to your computer. Starfront asks that nobody downloads while others are still imaging, and Astrocontroller holds every transfer until the roof is closed. You can leave autonomous nights on for days or weeks.
+
+### What you need
+
+- **A computer that stays on all night.** It runs Astrocontroller and talks to the scope over the internet, so it does not need to be anywhere near Starfront. A home server, NAS, mini PC or desktop works; a laptop that goes to sleep does not. Linux, macOS and Windows all work (see [Installation](#installation)). It needs Docker, a few GB of free disk space for the containers, and room for your images.
+- **Your Seestar at Starfront, on your ZWO account.** This is the e-mail and password you sign in to the Seestar app with. If your account has more than one Seestar, you also need the serial number of the one at Starfront. The Seestar app shows it in the device's information.
+- **The Seestar app's Android `.xapk` (or `.apk`) download**, to extract the connection key from (Step 2). You need the Android file even if you use an iPhone. You also need **Python 3.11 or newer** to run the extractor.
+- **A vision-capable AI model** on an OpenAI-compatible endpoint: your own server, or a hosted provider such as OpenRouter or OpenAI. See [Requirements](#requirements).
+- **Your building number at Starfront** (optional but recommended). With it, Astrocontroller follows your own roof. Without it, the telescope checks for itself which roof is over it.
+- **The site's details:** Starfront's latitude, longitude and elevation (a map pin on the observatory is accurate enough), and its time zone. The Texas site is on Central time, `America/Chicago`.
+
+### Step 1: Install Docker and download Astrocontroller
+
+Follow [Installation](#installation) for your system up to and including `cp .env.example .env` and `mkdir -p data library keys`. **Do not run `docker compose up` yet.** The key and the `.env` come first.
+
+You now have a folder called `Astrocontroller`. Every command below is run from inside it (`cd Astrocontroller`).
+
+### Step 2: Extract the Seestar key from the APK
+
+Over ZWO Telescope Network, the Seestar only answers software that signs its connection with the key built into the official Seestar app. That key is **not** shipped with Astrocontroller. You extract it once from your own copy of the app, with the `extract_pem` tool from the [seestarpy](https://github.com/astronomyk/seestarpy) project. The same key file serves every Seestar you will ever connect, and it also covers the encrypted connection used from firmware 10.03 (app 3.5.0) on.
+
+**2a. Get the APK.** The easiest route is the app's `.xapk` download. Search the web for **Seestar xapk** and download the latest version of the ZWO Seestar app (package name `com.zwo.seestar`). The file is only read for its key; it is never installed or run. An `.xapk` (or `.apks`) is a zip of several APK files, so unzip it into a folder of its own:
+
+```bash
+sudo apt install unzip                     # if unzip is missing (Debian/Ubuntu/WSL); macOS has it
+mkdir -p ~/seestar-apk
+unzip ~/Downloads/Seestar*.xapk -d ~/seestar-apk
+ls ~/seestar-apk                           # several .apk files, e.g. com.zwo.seestar.apk and config.arm64_v8a.apk
+```
+
+If you downloaded a plain `.apk` instead, just put it in `~/seestar-apk`.
+
+<details>
+<summary>Alternative: copy the APK from an Android phone that has the Seestar app installed</summary>
+
+Turn on USB debugging on the phone (Settings → About phone → tap *Build number* seven times, then Settings → Developer options → *USB debugging*). Connect it to the computer and install `adb` (`sudo apt install adb` on Debian/Ubuntu, `brew install android-platform-tools` on macOS). Then run:
+
+```bash
+mkdir -p ~/seestar-apk && cd ~/seestar-apk
+adb shell pm path com.zwo.seestar          # lists one or more package:/data/app/.../xxx.apk lines
+adb pull /data/app/.../base.apk            # repeat for every path it listed (without the "package:" in front)
+cd -                                       # back to the Astrocontroller folder
+```
+
+</details>
+
+**2b. Install the extractor.** It needs Python 3.11 or newer (`python3 --version`). A virtual environment keeps it separate from the rest of your system:
+
+```bash
+python3 -m venv ~/seestarpy-venv
+~/seestarpy-venv/bin/pip install seestarpy
+```
+
+On Windows, run these inside your WSL terminal (the same Ubuntu you cloned Astrocontroller into). If `venv` is missing on Debian/Ubuntu, run `sudo apt install python3-venv` first. macOS ships an older Python; install a current one with `brew install python@3.12` and use `python3.12` in the first line.
+
+**2c. Extract the key into `keys/seestar.pem`.** The key sits inside whichever APK holds the app's native libraries (usually the `arm64_v8a` one). This tries each file until one works. Run it from the Astrocontroller folder:
+
+```bash
+for f in ~/seestar-apk/*.apk; do ~/seestarpy-venv/bin/python -m seestarpy.extract_pem "$f" -o keys/seestar.pem && break; done
+```
+
+Files without the key print *found no PEM private key*, which is expected. The loop stops at the one that has it and reports where it wrote the key. The tool only reads plain `.apk` files: always point it at the files unzipped from the `.xapk`, never the `.xapk` itself.
+
+**2d. Check it.**
+
+```bash
+head -1 keys/seestar.pem
+```
+
+This must print `-----BEGIN PRIVATE KEY-----`. The tool also makes the file readable only by you, which is what you want. Astrocontroller reads it as your user, through `PUID`/`PGID` (Step 3).
+
+Keep this file private. Do not post it, attach it to an issue, or commit it. The `keys/` folder and all `*.pem`, `*.apk` and `*.xapk` files are already git-ignored. You can delete the downloaded and unzipped files now (`rm -r ~/seestar-apk`).
+
+### Step 3: Fill in `.env`
+
+`.env` is a plain text file with one `NAME=value` setting per line. Lines starting with `#` are comments, and a setting is switched on by deleting the `#` in front of it. Open the file with any text editor (`nano .env`, or `open -e .env` on macOS). Each value goes straight after the `=`, with no spaces around it. In the snippets below, the `#` lines only explain the setting beneath them; you don't need to copy them.
+
+`.env.example` already comes set up for a Seestar at Starfront. The telescope type (`TELESCOPE_DRIVER=seestar`), the ZWO connection (`SEESTAR_CONNECTION=zwo`), the key's location, the tunnel container (`COMPOSE_PROFILES=seestar`), autonomous nights (`STARFRONT_REMOTE_ZWO=true`) and the time zone (`America/Chicago`) are all in place. **You only fill in what is yours:**
+
+**Your ZWO account:**
+
+```ini
+# the e-mail and password you sign in to the Seestar app with
+SEESTAR_USER=you@example.com
+SEESTAR_PASSWORD=your-password
+# the scope's serial number: needed only if your account has more than one Seestar
+SEESTAR_SN=
+```
+
+If your password contains `$`, `#`, a space or a quote, wrap it in single quotes: `SEESTAR_PASSWORD='pa$$ word#1'`. Otherwise Docker reads part of it as something else.
+
+**Your building** (optional; empty lets the telescope work out which roof it is under):
+
+```ini
+STARFRONT_BUILDING=
+```
+
+**The site.** This is Starfront, not your home:
+
+```ini
+# decimal degrees: north is positive, WEST IS NEGATIVE (e.g. 31.1234 and -98.1234)
+OBSERVER_LATITUDE=
+OBSERVER_LONGITUDE=
+# metres above sea level
+OBSERVER_ELEVATION_M=
+# Starfront's sky class from a light-pollution map (1 darkest ... 9 inner city); fractions such as 1.5 are fine
+PLAN_BORTLE=1
+# imperial (°F, mph) or metric
+UNITS=metric
+```
+
+**Your Seestar's optics: nothing to do.** Astrocontroller reads the model from the scope (S30, S30 Pro, S50 or S50 Pro) and takes the filters (IRCUT and LP), aperture and plate scale from its device file, so leave `PLAN_FILTERS`, `PLAN_APERTURE_MM`, `PLAN_PLATE_SCALE_ARCSEC` and `PLAN_READ_NOISE_E` empty. One choice is yours: if your scope runs in **EQ mode** on a wedge at Starfront, set `PLAN_MOUNT=eq`. The night plan's sub-length advice depends on it.
+
+**The AI model:**
+
+```ini
+# your endpoint, e.g. https://openrouter.ai/api/v1 or http://192.168.1.50:8000/v1
+LLM_BASE_URL=
+# a vision-capable model at that endpoint
+LLM_MODEL=
+# your API key ("none" for a local server that has no key)
+LLM_API_KEY=
+# openrouter for OpenRouter, openai-responses for OpenAI itself, qwen for Qwen on vLLM
+LLM_THINKING_FORMAT=
+# your model's context size in tokens
+LLM_CONTEXT_WINDOW=131072
+```
+
+**Where files go and who owns them:**
+
+```ini
+# where transferred sessions land: a folder here, an external drive or a NAS mount
+LIBRARY_PATH=./library
+# Linux: the output of `id -u` and `id -g`
+PUID=1000
+PGID=1000
+```
+
+On Linux, add the `PUID` and `PGID` lines if they are not in the file yet. They must match your user, or the container cannot read the key you just extracted.
+
+Save the file.
+
+> **Read once, then the app is in charge.** On its very first start, Astrocontroller turns these telescope and site settings into a **profile**, the app's record of your Seestar. From then on you change them in the app (**Profiles → Edit**), not in `.env`. Editing the account, site, `PLAN_*` or `STARFRONT_*` lines in `.env` later does nothing to an existing profile. Shared settings such as `LLM_*`, `LIBRARY_PATH`, `UNITS` and `ASTROPHOTO_*` stay in `.env` and apply after a restart (`docker compose up -d`).
+
+### Step 4: Start Astrocontroller and connect to your scope
+
+1. **Close the Seestar app on your phone, and on any other device.** A Seestar serves one remote session at a time.
+2. Build and start everything. The first build downloads and compiles for several minutes:
+   ```bash
+   docker compose up -d --build
+   ```
+   (Apple Silicon Mac: use the two build commands in [macOS](#macos) step 4 instead.)
+3. Open **http://localhost:8080**. From another device on your home network, use the computer's IP address instead of `localhost`.
+4. Your Seestar appears as a profile named *Seestar (ZWO)*, marked **Seestar · Starfront**. Click **Profiles** at the left of the top bar, then **Edit** on it, and check:
+   - **Name:** call it what you like, e.g. *Starfront S50*.
+   - **Starfront mode** is ticked, and **Building** shows your building. The list comes live from Starfront and shows which roofs are open right now. *Unknown* lets the telescope work out which roof it is under.
+   - **Location** and **Time zone** are Starfront's.
+   - **Sky and site** shows the Bortle class and minimum altitude from Step 3. Leave the **Optics and mount** fields empty (they follow your scope's device file), apart from **Mount**.
+
+   Save. If the profile is not active, click **Activate**.
+5. Open the profile and press **Connect** in the top bar. Over ZWO Telescope Network this takes **5–10 minutes**; the status line tells you what it is doing. Once connected you see the live view and the scope's status. If it fails, see [When something is wrong](#when-something-is-wrong) below.
+6. Press **Disconnect** when you are done looking around. The scope does not need to stay connected: autonomous nights connect it when the night needs it. Disconnect is also how you hand the scope back to the phone app.
+
+### Step 5: Add targets to your program
+
+The **program** is your wish list: what you want collected, how much of it, and how much each target matters. Every night the planner fits it into the hours of darkness. It takes into account each target's altitude, the Moon, the forecast and your progress so far, and the agent carries out the result.
+
+Open the **Plan** tab and find the **Program** card:
+
+1. In **Add a target**, type a name: `M 31`, `NGC 7000`, `Sh2-155`, `IC 1805`, `Heart Nebula`… Suggestions appear as you type.
+2. Set the **goal**: either **minutes** of total integration (e.g. 240 for four hours), or an **SNR**, how clean you want the result. With an SNR, Astrocontroller works out the minutes your scope needs for that target. The goal is summed over every night, so a 10-hour target is spread over as many nights as it takes.
+3. Pick a **priority** from *5 top* to *1 low*, and press **Add**.
+4. Optionally press **Edit** on the target's row to set:
+   - a filter: `auto` lets the planner choose between IRCUT and LP; set `LP` or `IRCUT` to force one
+   - its own minimum altitude
+   - a *not before* date
+   - *keep collecting after the goal*
+   - mosaic or crop-to-target
+   - a **note for the agent** ("frame it with the Pelican in the corner")
+
+You can also add targets from other tabs. **Plan → Find targets** ranks what is good tonight, and **Add** takes one with a suggested goal. The **Database** tab (45,000 objects), **Calendar** and **Stellarium** can add to the program as well. On a target's row, **Pause** keeps it in the program without planning it, and the remove button takes it out.
+
+Each row shows progress towards the goal, counted from the sessions in your library. A target that reaches its goal is rested, unless you ticked *keep collecting*.
+
+**Fillers.** In **Find targets**, tick **fill free time with these** to let the planner use gaps in your program with good catalog targets. This is useful while your program is short. Leave it off to image only your own targets.
+
+**Plan settings** (at the bottom of the Plan tab) holds the window, the minimum altitude, Moon avoidance, the forecast floor, mosaics and filler value. The defaults are sensible. Leave them until you have seen a few nights.
+
+### Step 6: Check tonight's plan
+
+At the top of the Plan tab is tonight's timeline: which target is scheduled when, the Moon, the forecast sky quality, and each target's altitude. Tap a block to see why it was chosen and what the alternatives were. Drag a block to pin it to another time. **Re-plan** solves the rest of the night again. If the timeline is empty, the program has nothing that clears the minimum altitude in tonight's dark window, so add a target that does.
+
+There is no need to press **Run tonight's plan**. That button runs one night by hand; autonomous nights (next step) do the same thing on their own, every night.
+
+### Step 7: Turn on autonomous nights
+
+1. Open the **Agent** tab.
+2. In the bar under the chat, press **Auto nights: off**. Read the confirmation and press **OK**. The button now reads **Auto nights: on**, and a status line shows tonight's phase, the roof's state and the dark window. A **roof** chip in the top bar shows open/closed at a glance.
+3. That is all. You can close the browser; Astrocontroller keeps running in Docker. Autonomous nights stay on across nights and across restarts of Astrocontroller until you press the button again.
+
+If you don't see **Auto nights**, the profile is not in Starfront mode. Go to **Profiles → Edit**, tick *Starfront mode*, and save.
+
+**What happens each night:**
+
+- **Roof opens after sunset, before dark:** the agent connects, raises the arm, looks up with the wide camera to confirm the sky, then parks and disconnects until it is time.
+- **About 25 minutes before astronomical dark** (`STARFRONT_CONNECT_LEAD_MIN`): the night's duty starts and the agent connects.
+- **From astronomical dark:** the agent images the night plan, target after target. For each one it sets exposure, gain and filter, does the GoTo, centres the target, gets focus right, starts stacking, and checks the first subs. A target found blocked or clouded is held, and the planner gives the next one.
+- **Roof closes mid-night:** the agent stops stacking, parks, transfers what it has, and disconnects. If the roof reopens, it reconnects and carries on.
+- **Astronomical dawn:** it stops and parks. The night's sessions are transferred once the roof has closed, never while it is open, so other members keep the bandwidth while they are still imaging. With [AstroPhoto Studio](#pairing-with-astrophoto-studio) set up, processing queues itself after each transfer.
+- **Roof never opens:** nothing happens. The scope stays parked and disconnected.
+- **The first few nights are slower.** The agent is still measuring your scope: focus sweeps, filter focus offsets, and short test sets for each target's settings. Later nights reuse those measurements and get on target faster (see [What it measures](#what-it-measures-and-what-each-measurement-is-for)).
+
+**In the morning,** open the **Journal** tab for each night's targets, timelines and statistics, and the agent's own notes. The **Library** tab and your `LIBRARY_PATH` folder hold the transferred sessions (FITS lights, stacks, calibration frames). The **Agent** tab has the whole night's reasoning and tool calls, if you want to see what it did and why.
+
+**Pause the live preview when you are not watching it.** Starfront's internet connection is shared by every scope on site. The live preview in the web UI is the most bandwidth-hungry thing Astrocontroller does: it is a continuous video stream from both cameras, plus the live stack image, and a stack image can be tens of MB. Press the **pause button** (⏸) among the buttons on the main view, next to *Tele / Wide / Stack*, whenever you don't need to watch, and press ▶ to bring it back. **Pausing does not affect the agent at all.** It still takes every frame it needs for centring, focus and its checks, and stacking and saving subs carry on as normal. Only the picture in your browser stops. The pause applies to every browser looking at this scope and stays in place across restarts, so leaving it paused is a good default for autonomous nights.
+
+**Talking to the agent.** You can always type in the Agent tab: "skip the Veil tonight", "give M 33 more time", "why did you change filters?". **Enter** steers it at its next step. The **E-STOP** in the top bar halts everything immediately.
+
+### When something is wrong
+
+- **The profile says there is no ZWO handshake key, the key cannot be read, or it is not a PEM private key.** Check that `keys/seestar.pem` exists and starts with `-----BEGIN PRIVATE KEY-----` (Step 2d). If the message says the key *cannot be read*, `PUID`/`PGID` in `.env` do not match your user; set them to `id -u` / `id -g`, then run `docker compose up -d`.
+- **Connect runs for a long time and then fails, or the tunnel reports `-42`.** The scope's single remote session is still held, usually by the phone app or a session that has not timed out yet. Close the Seestar app everywhere, wait a few minutes, and connect again.
+- **The building list in Profiles → Edit does not load.** Starfront's roof service did not answer; pick your building number from the fallback list.
+- **Something else.** The **Log** tab shows the server's events and errors. From a terminal, `docker compose logs -f astrocontroller` shows the app's log and `docker compose logs -f seestar-portfwd` shows the ZWO tunnel's (Ctrl+C to stop following). Include both when you open an issue, but check first that they do not contain your password.
+
+## Updating Astrocontroller
+
+Updates arrive as new commits on GitHub. Updating keeps your `.env`, your key, your profiles, the agent's notes and journal, and your image library. All of these live in files and folders that git does not touch (`.env`, `keys/`, `data/`, `library/`).
+
+**Update during the day, not during a night.** Rebuilding restarts the containers, which interrupts anything the agent is doing. Autonomous nights stay on through the restart.
+
+From the Astrocontroller folder:
+
+```bash
+git pull                                   # download the latest version
+docker compose up -d --build               # rebuild and restart with it
+```
+
+That is the whole update. The build takes a few minutes. Stopping the old tunnel container can take a couple of minutes on its own, because it hands the scope's ZWO session back cleanly first; this is normal.
+
+On an **Apple Silicon Mac** with the ZWO tunnel, build the tunnel for amd64 as in [macOS](#macos) step 4:
+
+```bash
+git pull
+DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose build seestar-portfwd
+docker compose build astrocontroller
+docker compose up -d
+```
+
+**After updating:**
+
+- **Look for new settings.** New options appear in `.env.example`, never in your own `.env`. To see what changed in the update you just pulled:
+  ```bash
+  git diff HEAD@{1} -- .env.example
+  ```
+  Nothing printed means no new options. Copy any lines you want into your `.env`. Anything you leave out keeps its default.
+- **Check that it is running:** `docker compose ps` lists both containers as running, and the web page loads. `git log -1 --oneline` shows which version you are on.
+- **Free disk space now and then.** Old images pile up after many updates; `docker image prune` removes the unused ones.
+
+**If `git pull` refuses** with *Your local changes would be overwritten*, you have edited a file that is part of the project. Set your changes aside, update, and put them back:
+
+```bash
+git stash
+git pull
+git stash pop
+docker compose up -d --build
+```
+
+The agent's prompt and skills that you edit in the app live in `data/` and are not affected.
+
+**If an update breaks something,** go back to the version you had:
+
+```bash
+git log --oneline -5                       # find the commit you were on
+git checkout <commit>                      # e.g. git checkout 6541947
+docker compose up -d --build
+```
+
+Then please open an issue. `git checkout main` followed by `git pull` returns you to the latest version later.
+
+**Firmware and app updates.** Astrocontroller talks to the Seestar through protocols ZWO does not document, so a new Seestar firmware can break things until Astrocontroller catches up. Before updating the scope's firmware mid-season, check the issues on GitHub. A new app version normally keeps the same key; if connections start failing after one, extract the key again from the new APK (Step 2).
+
 ## Configuration
 
 Everything is in `.env` (copy `.env.example`; it documents every variable). The essentials:
 
 | Variable | Purpose |
 |---|---|
-| `TELESCOPE_DRIVER` | `dwarf` (default) or `seestar`. With the profile hub, each profile sets its own. |
+| `TELESCOPE_DRIVER` | `seestar` (as `.env.example` ships, set up for ZWO Telescope Network and Starfront) or `dwarf` (set `DWARF_HOST` too; unset also means `dwarf`). With the profile hub, each profile sets its own. |
 | `DWARF_HOST` | The Dwarf's IP on your LAN (STA mode). Can also be set in the UI. |
 | `SEESTAR_CONNECTION` / `SEESTAR_HOST` | `local` with the scope's IP, or `zwo` for ZWO Telescope Network (see below). |
 | `OBSERVER_LATITUDE` / `OBSERVER_LONGITUDE` / `OBSERVER_ELEVATION_M` / `OBSERVER_TIMEZONE` | Your site. Needed for planning, GoTo, polar alignment and weather. |
@@ -213,7 +531,7 @@ The page at `http://localhost:8080` is a **profile hub**. Each profile is one te
 
 ### ZWO Telescope Network and the Seestar key
 
-Connecting to a Seestar over ZWO Telescope Network (and to any Seestar on firmware 7.18 or later) requires a signed handshake using the private key that ships inside the official Seestar app. **The key is not included in this repository** and you must extract it from your own copy of the app's APK. The seestar-portfwd project documents how the tunnel and the app's libraries are obtained from the APK: see the [upstream README](https://github.com/Phaeilo/seestar-portfwd#readme) (the extraction itself is `extract_pem` from the seestarpy project). Once you have it:
+Connecting to a Seestar over ZWO Telescope Network (and to any Seestar on firmware 7.18 or later) requires a signed handshake using the private key that ships inside the official Seestar app. **The key is not included in this repository** and you must extract it from your own copy of the app's APK: [Step 2 of the Starfront setup](#step-2-extract-the-seestar-key-from-the-apk) walks through it. The seestar-portfwd project documents how the tunnel and the app's libraries are obtained from the APK: see the [upstream README](https://github.com/Phaeilo/seestar-portfwd#readme) (the extraction itself is `extract_pem` from the seestarpy project). Once you have it:
 
 ```
 keys/seestar.pem

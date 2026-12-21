@@ -145,7 +145,7 @@ export const config = {
   bortle: env.num('PLAN_BORTLE', S.PLAN_BORTLE.default, S.PLAN_BORTLE),
   /** one fixed glass for every target ('none', 'astro', 'duo-band', 'ha 7nm'…); empty = the scope's own filters, best per target */
   filter: env.str('PLAN_FILTER', S.PLAN_FILTER.default),
-  /** the filters the scope switches between itself (the Dwarf 3's Astro and Duo-Band): each target is planned through the best of them */
+  /** the filters the scope switches between itself (the Dwarf 3's Astro and Duo-Band): each target is planned through the best of them; empty = the device spec's (planDefaults) */
   filters: env
    .str('PLAN_FILTERS', S.PLAN_FILTERS.default)
    .split(',')
@@ -303,10 +303,13 @@ export function requireObserverLocation(): ObserverLocation {
 const TELE_SENSOR_WIDTH_PX = 3840;
 
 /**
- * The sky and the glass every planning surface scores a night against. The plate scale comes from
- * the app's own lens table; the aperture and the read noise are the two optics numbers the scope
- * cannot report, so they come from `.env` and the sub-exposure advice narrows to the mount's
- * ceiling without them.
+ * The sky and the glass every planning surface scores a night against. PLAN_PLATE_SCALE_ARCSEC and
+ * PLAN_APERTURE_MM win where they are set; otherwise both come from this profile's rig (what the
+ * scope last reported, else its device spec), like the focal length. The plate scale once fell back
+ * to the Dwarf 3's lens table on every scope, so a Seestar's or a Dwarf Mini's night plan judged its
+ * subs at the Dwarf 3's 2.77″/px. The read noise depends on the gain, so it stays a range without
+ * PLAN_READ_NOISE_E. PLAN_FILTERS left empty is the device spec's night filters (IRCUT and LP on a
+ * Seestar, Astro and Duo-Band on a Dwarf), so one .env.example fits either driver.
  */
 export function planDefaults(): {
  bortle: number;
@@ -314,31 +317,41 @@ export function planDefaults(): {
  filters: string[];
  rig: Omit<Rig, 'band'>;
 } {
+ const optics = planOptics();
  return {
   bortle: config.plan.bortle,
   filter: config.plan.filter,
-  filters: config.plan.filters,
+  filters: config.plan.filters.length ? config.plan.filters : (optics.filters ?? (config.telescope.driver === 'seestar' ? ['IRCUT', 'LP'] : ['Astro', 'Duo-Band'])),
   rig: {
-   plateScaleArcsecPerPx: config.plan.plateScaleArcsecPerPx ?? plateScaleArcsecPerPx('tele', TELE_SENSOR_WIDTH_PX),
-   apertureMm: config.plan.apertureMm ?? undefined,
+   plateScaleArcsecPerPx: config.plan.plateScaleArcsecPerPx ?? optics.plateScale ?? plateScaleArcsecPerPx('tele', TELE_SENSOR_WIDTH_PX),
+   apertureMm: config.plan.apertureMm ?? optics.apertureMm,
    readNoise: config.plan.readNoiseE ?? undefined,
    mount: config.plan.mount,
    guided: config.plan.guided,
-   effectiveFlMm: planFocalLengthMm(),
+   effectiveFlMm: optics.focalLengthMm,
   },
  };
 }
 
 /**
- * The focal length of this profile's rig: what the scope last reported (known-rig.json), else its
- * device spec's. The unguided-equatorial trailing cap is sized from it; without it the cap fell to
- * its 15 s floor on every rig (2026-11-26, the Dwarf Mini's first night).
+ * The optics of this profile's rig: what the scope last reported (known-rig.json), else its device
+ * spec's. The unguided-equatorial trailing cap is sized from the focal length; without it the cap
+ * fell to its 15 s floor on every rig (2026-11-26, the Dwarf Mini's first night).
  */
-function planFocalLengthMm(): number | undefined {
+function planOptics(): { focalLengthMm?: number; plateScale?: number; apertureMm?: number; filters?: string[] } {
  try {
   const facts = withKnownRig({ driver: config.telescope.driver });
-  return facts.focalLengthMm ?? pickDevice(facts).spec.optics.focalLengthMm;
+  const { spec } = pickDevice(facts);
+  const focalLengthMm = facts.focalLengthMm ?? spec.optics.focalLengthMm;
+  const pixelUm = facts.pixelUm ?? spec.sensor.pixelUm;
+  return {
+   focalLengthMm,
+   plateScale: focalLengthMm > 0 && pixelUm > 0 ? (206.265 * pixelUm) / focalLengthMm : undefined,
+   apertureMm: facts.apertureMm ?? spec.optics.apertureMm,
+   // the night glass it switches between (not a daytime VIS)
+   filters: spec.filters.filter((f) => f.deepSky).map((f) => f.name),
+  };
  } catch {
-  return undefined;
+  return {};
  }
 }

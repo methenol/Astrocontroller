@@ -265,7 +265,13 @@ describe('planning', () => {
   });
 
   test('a type with nothing shootable tonight is refused honestly, not quietly padded out', () => {
-    const plan = planNight(SITE, { ...base, types: ['HII'], limit: 12, bortle: 5, filter: 'none' });
+    // Sharpless rows all carry a brightness class, so each one can be judged. A row with no
+    // brightness data at all is UNKNOWN, never refused (silence is not evidence of faintness): NGC 7822
+    // (OpenNGC + Cederblad, no surface brightness) is one, and it used to break this test once the
+    // catalog grew to include it.
+    const ngc7822 = planNight(SITE, { ...base, types: ['HII'], limit: 12, bortle: 5, filter: 'none' }).targets.find((t) => t.name === 'NGC 7822' || t.displayName === 'NGC 7822');
+    if (ngc7822) assert.equal(ngc7822.detectBucket, 'UNKNOWN', 'a row without brightness data is judged without it, not refused');
+    const plan = planNight(SITE, { ...base, types: ['HII'], catalogs: ['sh2'], limit: 12, bortle: 5, filter: 'none' });
     assert.ok(plan.targets.length > 0, 'the rows are still shown, with their reason');
     for (const t of plan.targets) {
       assert.equal(t.detectBucket, 'SKIP_TONIGHT', `${t.displayName} should be refused under this sky with no filter`);
