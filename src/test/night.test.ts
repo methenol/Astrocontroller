@@ -272,6 +272,40 @@ describe('night plan: the solver', () => {
     assert.ok(first.end - W.start.getTime() >= 120 * 60e3, `M 31 ends ${(first.end - W.start.getTime()) / 60e3} min after it started`);
   });
 
+  test('a planned block nothing has started keeps its minimum block through every forecast update', () => {
+    const long = { ...SETTINGS, minBlockMin: 120 };
+    const start = W.start.getTime();
+    const cs = (best: string) => ['M 31', 'M 33', 'NGC 7000'].map((n) => cand(n, { priority: n === best ? 5 : 1 }));
+    let plan = solve(cs('M 31'), { settings: long, mount: 'eq' });
+    const b0 = targetBlocks(plan)[0];
+    assert.equal(b0.start, start);
+    const others = ['M 33', 'NGC 7000', 'M 31'].filter((n) => n !== b0.target!.displayName);
+    const at = (k: number) => new Date(start + k * 15.5 * 60e3);
+    // the premise: without the plan's own block, the update moves to another target
+    assert.notEqual(targetBlocks(solve(cs(others[0]), { settings: long, mount: 'eq', from: at(1) }))[0].target!.key, b0.target!.key);
+    for (let k = 1; k <= 7; k++) {
+      const now = plan.blocks.find((b) => b.start <= at(k).getTime() && b.end > at(k).getTime())!;
+      plan = solve(cs(others[k % 2]), { settings: long, mount: 'eq', from: at(k), history: plan.blocks, planned: { key: now.target!.key, start: now.start, end: now.end } });
+    }
+    const first = targetBlocks(plan)[0];
+    assert.equal(first.target!.key, b0.target!.key);
+    assert.ok(first.end - first.start >= 120 * 60e3, `${(first.end - first.start) / 60e3} min`);
+    // a hold still takes it out at once
+    const hold: Hold = { id: 'h', kind: 'hold', target: b0.target!.key, from: at(1).getTime(), until: at(2).getTime(), reason: 'cloud', by: 'agent', cause: 'cloud', createdAt: at(1).getTime() };
+    const held = solve(cs('M 31'), { settings: long, mount: 'eq', from: at(1), holds: [hold], planned: { key: b0.target!.key, start: b0.start, end: b0.end } });
+    assert.notEqual(held.blocks[0].target?.key, b0.target!.key);
+  });
+
+  test('a running target that met its goal in the middle of its minimum block keeps the block', () => {
+    const long = { ...SETTINGS, minBlockMin: 120 };
+    const run = (ranMin: number) => solve([cand('M 31', { goalMin: 100, collectedMin: 101 }), cand('M 33', { priority: 5 })], { settings: long, mount: 'eq', from: new Date(W.start.getTime() + ranMin * 60e3), current: { key: 'ngc 224', since: W.start.getTime() } });
+    const first = targetBlocks(run(60))[0];
+    assert.equal(first.target!.displayName, 'M 31');
+    assert.equal(first.end - W.start.getTime(), 120 * 60e3);
+    // past its minimum block, a met goal hands the sky over
+    assert.equal(targetBlocks(run(120))[0].target!.displayName, 'M 33');
+  });
+
   test('a switch costs the overhead, and continuing the running target does not', () => {
     const r = solve([cand('M 31')], { from: new Date(W.start.getTime() + 3600e3), current: { key: 'ngc 224', since: W.start.getTime() } });
     const first = targetBlocks(r)[0];
@@ -964,6 +998,34 @@ describe('night plan: the target being worked', () => {
     } finally {
       removeTarget(a.id);
       removeTarget(b.id);
+    }
+  });
+
+  test('the service keeps the block of now on a forecast update with nothing running, and lets an edit change it', async () => {
+    let now = Date.parse('2026-11-02T03:30:00Z');
+    const night = sky.localDate(new Date(now - 12 * hour), config.observer.timezone);
+    const a = addTarget({ name: 'M 33', goalMin: 600, priority: 3 }, night);
+    const svc = new PlanService({
+      site: () => SITE,
+      fovArcmin: () => ({ w: 83, h: 147 }),
+      journal: new Journal({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'keep-j-')) }),
+      active: () => null,
+      now: () => now,
+      conditions: async () => null,
+      forecastStamp: async () => null,
+      dir: fs.mkdtempSync(path.join(os.tmpdir(), 'keep-p-')),
+    });
+    const on = (p: { blocks: Block[] }) => p.blocks.find((b) => b.start <= now && b.end > now)?.target?.displayName;
+    let b: { id: string } | null = null;
+    try {
+      assert.equal(on(await svc.plan()), 'M 33');
+      b = addTarget({ name: 'M 31', goalMin: 600, priority: 5 }, night);
+      now += 15 * 60e3;
+      assert.equal(on(await svc.replan('the forecast was updated')), 'M 33');
+      assert.equal(on(await svc.replan('the program changed')), 'M 31');
+    } finally {
+      removeTarget(a.id);
+      if (b) removeTarget(b.id);
     }
   });
 

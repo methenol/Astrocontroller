@@ -8,7 +8,9 @@
  *   the program or the settings were edited; and every half hour regardless. What is past is kept
  *   as it was planned, so the Plan tab shows the night as a whole.
  * - The target being worked is locked to the end of its block: a re-solve plans around it. Only a
- *   hold on it (obscured, a sky hold, a skip), a pin, its goal or its leaving the sky ends that early.
+ *   hold on it (obscured, a sky hold, a skip), a pin, its goal or its leaving the sky ends that early,
+ *   and its goal not before the minimum block. With nothing running, a routine re-solve still keeps the
+ *   plan's block of now for its minimum.
  * - Holds are the plan's say from the night itself: a target obscured (by a tree or a cloud: a
  *   filler takes its place until it clears), skipped for the night, pinned to a time, or a part of
  *   the sky out for a while.
@@ -879,11 +881,20 @@ export class PlanService extends SafeEmitter {
     return b?.target ? { key: b.target.key, start: b.start, end: b.end } : null;
   }
 
+  /** The target block the plan in force has now. A pinned one is the pin's to keep. */
+  private blockNow(plan: PlannedNight | null, now: number): SolveInput['planned'] {
+    const b = plan?.blocks.find((x) => x.kind === 'target' && x.start <= now && x.end > now);
+    return b?.target && !b.pinned ? { key: b.target.key, start: b.start, end: b.end } : null;
+  }
+
   private async solve(reason: string): Promise<PlannedNight> {
     const t0 = Date.now();
     this.syncLock(this.currentNight().night);
     const { input, w, f, learned, horizonSummary, buildMs } = await this.inputs(this.now());
-    if (ROUTINE_REASONS.has(reason)) input.incumbent = this.nextBlockOf(f.plan, this.now());
+    if (ROUTINE_REASONS.has(reason)) {
+      input.incumbent = this.nextBlockOf(f.plan, this.now());
+      input.planned = this.blockNow(f.plan, this.now());
+    }
     const t1 = Date.now();
     const solved = solveNight(input);
     const solveMs = Date.now() - t1;

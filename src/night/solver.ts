@@ -350,6 +350,11 @@ export interface SolveInput {
   current?: { key: string; since: number } | null;
   /** the target being worked stays until this time, whatever else the solve finds (it must be `current`) */
   lock?: { key: string; until: number } | null;
+  /**
+   * The block the plan in force has now, when a routine re-solve comes: with no session running on it (cloud, a
+   * closed roof, still centring) it keeps its minimum length all the same, to its planned end at the most.
+   */
+  planned?: { key: string; start: number; end: number } | null;
   /** the next block of the plan in force: on a routine re-solve its target holds it by the hysteresis margin */
   incumbent?: { key: string; start: number; end: number } | null;
   /** program targets that are in the program but not candidates tonight, with why */
@@ -631,6 +636,8 @@ interface Run {
   pinned: boolean;
   /** slots it has already run before this solve (the running target's), towards its minimum block */
   ranSlots?: number;
+  /** a planned block nothing has started yet: its minimum length holds until here at the most */
+  keepUntil?: number;
   /** placed by the gap fill: a stretch no minimum block fitted */
   gapFill?: boolean;
   /** the slot from which the gap fill carried it on past where the plan ended it */
@@ -706,7 +713,13 @@ export function solveNight(input: SolveInput): Solved {
   // the running target goes on from where it is: it is not a new block that has to earn its place
   // (not before the night has started: what the scope is doing while it gets ready is not the plan's)
   const runningCv = from > input.start.getTime() && input.current ? (cvs.find((x) => x.c.key === input.current!.key) ?? null) : null;
-  const running = runningCv && usable(runningCv, firstIdx) && (remaining.get(runningCv) ?? 0) > 0 && !pinnedAt(firstIdx) ? runningCv : null;
+  const ranSlots = (since: number) => Math.max(0, Math.floor((from - since) / SLOT_MS));
+  const canGoOn = (cv: Curve, since: number) => firstIdx < n && usable(cv, firstIdx) && !pinnedAt(firstIdx) && ((remaining.get(cv) ?? 0) > 0 || ranSlots(since) < minBlockSlots);
+  const running = runningCv && canGoOn(runningCv, input.current!.since) ? runningCv : null;
+  // nothing is running: the plan's own block of now is still a block, or every forecast would cut it and start another
+  const planned = !running && input.planned && from > input.start.getTime() && input.planned.end > from ? input.planned : null;
+  const plannedCv = planned ? (cvs.find((x) => x.c.key === planned.key) ?? null) : null;
+  const kept = planned && plannedCv && canGoOn(plannedCv, planned.start) ? plannedCv : null;
   const lock = running && input.lock?.key === running.c.key ? input.lock : null;
   const lockedAt = (i: number) => !!lock && allSlots[i].t < lock.until;
 
@@ -759,7 +772,7 @@ export function solveNight(input: SolveInput): Solved {
   // what the lock holds is not there for the other targets' windows
   for (let i = firstIdx; running && i < n && lockedAt(i) && usable(running, i) && !pinnedAt(i); i++) taken[i] = 1;
   const programFirst = (cv: Curve) => (cv.c.source === 'program' ? 0 : 1);
-  const withGoals = cvs.filter((cv) => (cv.c.source === 'program' || fillerInProgress(cv.c)) && (remaining.get(cv) ?? 0) > 0 && cv.c.key !== currentKeyOf(input)).sort((a, b) => programFirst(a) - programFirst(b) || base(b) - base(a));
+  const withGoals = cvs.filter((cv) => (cv.c.source === 'program' || fillerInProgress(cv.c)) && (remaining.get(cv) ?? 0) > 0 && cv.c.key !== currentKeyOf(input) && cv !== kept).sort((a, b) => programFirst(a) - programFirst(b) || base(b) - base(a));
   const peakOf = new Map<Curve, number>();
   for (const cv of cvs) {
     let peak = 0;
@@ -803,7 +816,8 @@ export function solveNight(input: SolveInput): Solved {
   }
 
   const runs: Run[] = [];
-  const st: { cur: Run | null } = { cur: running ? { cv: running, startIdx: firstIdx, endIdx: firstIdx, overheadMin: 0, expectedMin: 0, pinned: false, ranSlots: Math.max(0, Math.floor((from - input.current!.since) / SLOT_MS)) } : null };
+  const st: { cur: Run | null } = { cur: running ? { cv: running, startIdx: firstIdx, endIdx: firstIdx, overheadMin: 0, expectedMin: 0, pinned: false, ranSlots: ranSlots(input.current!.since) }
+    : kept ? { cv: kept, startIdx: firstIdx, endIdx: firstIdx, overheadMin: input.overheadMin, expectedMin: 0, pinned: false, ranSlots: ranSlots(planned!.start), keepUntil: planned!.end } : null };
   const currentKey = input.current?.key ?? null;
   // only the slots its target is up in yield: a pin can hold a target below the limits (the owner's word), and those minutes are not integration
   const yieldOf = (r: Run, slots: number) => {
@@ -855,7 +869,7 @@ export function solveNight(input: SolveInput): Solved {
     // covered: the GoTo, centring, focus and measurements before stacking are paid for the whole block, and
     // collecting a little past the goal costs nothing more. The locked one keeps its whole block.
     const curUp = !!live && usable(live.cv, i);
-    if (live && ((curUp && curLen < minBlockSlots) || (curUsable && live.cv === running && lockedAt(i)))) {
+    if (live && ((curUp && curLen < minBlockSlots && allSlots[i].t < (live.keepUntil ?? Infinity)) || (curUsable && live.cv === running && lockedAt(i)))) {
       live.endIdx = i + 1;
       continue;
     }
@@ -1297,7 +1311,7 @@ export function solveNight(input: SolveInput): Solved {
 
   // ---- history: the night so far, from the plan that was in force
   // only this window's: a block of another night (a plan filed under the wrong night) is not history
-  const kept = (input.history ?? [])
+  const past = (input.history ?? [])
     .filter((b) => b.end > input.start.getTime() && b.start < from)
     .map((b) => {
       const end = Math.min(b.end, from);
@@ -1306,23 +1320,23 @@ export function solveNight(input: SolveInput): Solved {
       return { ...b, end, past: true, expectedMin: Math.round(b.expectedMin * Math.min(1, share)) };
     });
   const first = blocks[0];
-  const last = kept[kept.length - 1];
+  const last = past[past.length - 1];
   if (first && last && first.kind === last.kind && first.target?.key === last.target?.key && last.end >= first.start - 1000) {
     // one block: what its earlier part yielded and the switch it began with stay part of it
     first.start = last.start;
     first.expectedMin += last.expectedMin;
     first.overheadMin = last.overheadMin;
-    kept.pop();
+    past.pop();
   }
   if (!input.conditions || !settings.useForecast) notes.push('no forecast: scheduled on geometry and the Moon alone');
   if (!input.candidates.some((c) => c.source === 'program')) notes.push('the program is empty: the night is filled from the catalog planner (add targets in the Plan tab)');
 
-  const shown = new Set([...blocks, ...kept].map((b) => b.target?.key).filter(Boolean));
+  const shown = new Set([...blocks, ...past].map((b) => b.target?.key).filter(Boolean));
   const tracks = cvs.filter((cv) => cv.c.source === 'program' || shown.has(cv.c.key)).map((cv) => ({ key: cv.c.key, displayName: cv.c.displayName, source: cv.c.source, alt: Array.from(cv.alt, (a) => Math.round(a)) }));
   return {
     slots: allSlots,
     tracks,
-    blocks: [...kept, ...blocks].filter((b) => b.end > b.start),
+    blocks: [...past, ...blocks].filter((b) => b.end > b.start),
     outlook,
     moon: { illumPct: Math.round(illum * 100), daysFromFull: r1(daysFromFull(illum)) },
     notes,
