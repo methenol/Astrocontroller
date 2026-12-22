@@ -37,9 +37,11 @@ let videoWs = null;
 let retry = 0;
 let stackWasActive = false;
 let serverStreams = {};
-// One camera at a time (capabilities.singleView, the Seestar): one view with a tele/wide/stack switch;
-// the tele shows the live stack while it stacks unless `showLive` (the Tele button pressed while
-// stacking) asks for its own frames. A stack that starts or ends picks Stack or Tele again.
+// One camera at a time (capabilities.singleView, the Seestar): one view with a tele/wide/stack switch.
+// While the Seestar stacks, the tele's own live frames are the live stack (its picture socket pushes
+// the stack), so Stack shows the tele feed: the separate stack feed (get_stacked_img) is not used
+// here. `showLive` is the Tele button pressed while stacking. A stack that starts or ends picks
+// Stack or Tele again.
 let single = false;
 let showLive = false;
 /** when the camera was last picked on this page (the scope's selection is followed otherwise) */
@@ -54,15 +56,19 @@ export function stackActive() {
   return !!s && (RUNNING.has(s.tele?.state) || RUNNING.has(s.wide?.state));
 }
 
-/** The source a slot shows: in the single view the tele's slot shows the live stack while stacking. */
+/** The single view's main slot is on the live stack: the tele while it stacks, Tele not picked over it. */
+function stackOnMain() {
+  return single && views.main === 'tele' && stackActive() && !showLive;
+}
+
+/** The source a slot shows (the single view's live stack is the tele feed itself). */
 function displayed(slot) {
-  if (single && slot === 'main' && views.main === 'tele' && stackActive() && !showLive) return 'stack';
   return views[slot];
 }
 
 function wantedSources() {
   if (document.hidden || !viewOnScreen()) return [];
-  if (single) return [...new Set([views.main, displayed('main')])];
+  if (single) return [views.main];
   // the stack feed only means something while stacking (otherwise it mirrors the tele preview)
   return [...new Set(Object.values(views))].filter((s) => s !== 'stack' || stackActive());
 }
@@ -111,7 +117,7 @@ export function setView(slot, camera) {
   const img = imgOf(slot);
   const fig = img.closest('figure');
   fig.dataset.src = src;
-  $('.view-name', fig).textContent = src === 'stack' && single ? 'Tele · live stack' : src[0].toUpperCase() + src.slice(1);
+  $('.view-name', fig).textContent = slot === 'main' && stackOnMain() ? 'Tele · live stack' : src[0].toUpperCase() + src.slice(1);
   // this source's latest frame at once if there is one; otherwise the placeholder
   if (blobUrls[src]) {
     img.src = blobUrls[src];
@@ -125,7 +131,7 @@ export function setView(slot, camera) {
     state.mainSrc = src;
     // capture defaults to whichever camera is in the main view
     if (camera === 'tele' || camera === 'wide') $('#cap-cam').value = camera;
-    $('#empty-main').textContent = src === 'stack' ? 'no live-stacking image yet' : 'waiting for video…';
+    $('#empty-main').textContent = src === 'stack' || stackOnMain() ? 'no live-stacking image yet' : 'waiting for video…';
     renderSwitch();
   }
   subscribe();
@@ -135,7 +141,7 @@ export function setView(slot, camera) {
 function renderSwitch() {
   const exposing = state.telescope?.camera?.exposing;
   // the single view's Stack is the tele slot showing the live stack; it is offered only while stacking
-  const chosen = single && displayed('main') === 'stack' ? 'stack' : views.main;
+  const chosen = stackOnMain() ? 'stack' : views.main;
   for (const b of $$('[data-swap]')) {
     const on = b.dataset.swap === chosen;
     b.setAttribute('aria-pressed', String(on));
@@ -173,7 +179,7 @@ function swapIntoMain(src) {
       return;
     }
     pickedAt = Date.now();
-    // Tele while stacking: the tele's own frames instead of the stack
+    // Tele while stacking: the same tele feed, picked as Tele rather than as the live stack
     if (src === 'tele') showLive = stackActive();
     setView('main', src);
     return;

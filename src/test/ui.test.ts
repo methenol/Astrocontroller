@@ -731,15 +731,19 @@ test('one camera at a time (the Seestar): a stack that starts picks Stack, its e
   assert.equal(stackBtn.hidden, true, 'no Stack to pick without a stack');
   stacking('running');
   assert.deepEqual(pressed(), ['stack'], 'a stack that starts is picked');
-  assert.equal(shown(), 'stack');
+  // the live stack is the tele's own feed (the Seestar pushes the stack on it), never the get_stacked_img feed
+  assert.equal(shown(), 'tele');
+  assert.equal(ui.$('#view-main .view-name').textContent, 'Tele · live stack');
   assert.equal(stackBtn.hidden, false);
-  assert.deepEqual(lastSubscription(), ['tele', 'stack']);
-  // Tele while stacking: the tele's own frames; Stack: the live stack again
+  assert.deepEqual(lastSubscription(), ['tele']);
+  // Tele while stacking: the same feed, picked as Tele; Stack: the live stack again
   click('[data-swap="tele"]');
   assert.deepEqual(pressed(), ['tele']);
   assert.equal(shown(), 'tele');
+  assert.equal(ui.$('#view-main .view-name').textContent, 'Tele');
   click('[data-swap="stack"]');
   assert.deepEqual(pressed(), ['stack']);
+  assert.deepEqual(lastSubscription(), ['tele']);
   stacking('idle');
   assert.deepEqual(pressed(), ['tele'], 'its end goes back to Tele');
   assert.equal(shown(), 'tele');

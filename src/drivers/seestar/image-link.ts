@@ -508,7 +508,13 @@ export class SeestarImageLink extends SafeEmitter {
     // an answer carries the request's id. Everything else that comes while streaming is a pushed
     // live frame: the app's 65535 id, or (Jpg transfer mode, firmware 9.75) a JPEG stamped with its
     // own running id; a live frame answers every id-less preview waiter
-    const byId = f.header.imageId !== 65535 ? this.waiters.find((w) => w.id === f.header.imageId) : undefined;
+    // A stacked image answers a waiting get_stacked_img even when it does not carry the request's id.
+    // Taken first: while the stream runs (a viewer on the tele or stack view) every id-less frame
+    // counted as live, so the stack's answer only fed the preview waiters and get_stacked_img timed
+    // out every time (2026-12-21, S30 Pro: view_image source=stack 240 s, the stack view black).
+    const byId =
+      (f.header.imageId !== 65535 ? this.waiters.find((w) => w.id === f.header.imageId) : undefined) ??
+      (f.header.imgType === IMG_TYPE.jpegStack || f.header.imgType === IMG_TYPE.rawStack ? this.waiters.find((w) => w.kind === 'stacked') : undefined);
     // burst mode: pictures sent before a stop still come and are shown (they are at most a frame or
     // two behind, see MAX_BEHIND_FRAMES)
     const live = !byId && (isLive(f.header) || this.isStreaming || (this.burst && this.trailing));

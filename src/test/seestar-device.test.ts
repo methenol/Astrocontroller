@@ -364,6 +364,18 @@ describe('Seestar camera selection', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  test('a stacked image is grabbed while a viewer streams the tele, even when its answer does not carry the request id', async () => {
+    const px = Buffer.alloc(2 * 2 * 6, 0x40);
+    // the firmware stamps the answer with its own id (here 3), not the request's
+    fake.frames.stacked = Buffer.concat([encodeHeader({ imgType: IMG_TYPE.rawStack, length: px.length, width: 2, height: 2, imageId: 3 }), px]);
+    fake.event({ Event: 'Stack', state: 'working' });
+    fake.event({ Event: 'Stack', state: 'frame_complete', stacked_frame: 2, dropped_frame: 0 });
+    await until(() => scope.state.stack.stacked === 2);
+    assert.equal(fake.streams.tele, true, 'the tele socket streams for the viewer');
+    const { frame } = await scope.grabImage('tele', 'stacked', 2000);
+    assert.equal(frame.header.imgType, IMG_TYPE.rawStack);
+  });
+
   test('the selected camera is the one the star session exposes with: a stop + start with selected_cam, and its socket streams', async () => {
     assert.equal(scope.selected, 'tele');
     assert.equal(scope.exposing, 'tele');
