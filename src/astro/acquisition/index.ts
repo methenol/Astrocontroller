@@ -22,8 +22,8 @@ import type { Journal } from '../../night/journal.js';
 import { advise, type Recommendation, type SkySlice, type TargetInfo } from './advise.js';
 import { resolveRig, type LiveFacts, type Rig } from './devices.js';
 import { moonToward } from './skyglow.js';
-import { deviceKey, latestSubLength, qualitySamples, siteSeeing, siteSky } from './store.js';
-import { solveQuality, type QualityAnswer } from './quality.js';
+import { deviceKey, deviceQuality, latestSubLength, qualitySamples, siteSeeing, siteSky } from './store.js';
+import { filterCompare, filterEvidence, solveQuality, standardSlices, type QualityAnswer } from './quality.js';
 import { targetKey } from '../rest.js';
 
 export { type Recommendation } from './advise.js';
@@ -131,12 +131,57 @@ export interface AdviseRequest {
   cloudFloor?: number;
 }
 
-/** Settings for one target over one window, everything gathered. */
+export interface TargetFilter {
+  filter: string;
+  /** measured: compared through every filter on the target; model: not yet, the model's under the same moonless sky */
+  source: 'measured' | 'model';
+  /** the filters with a valid cohort on the target */
+  measuredFilters: string[];
+  why: string;
+}
+
+const modelFilters = new Map<string, string>();
+const MODEL_FILTERS_MAX = 20_000;
+
+/**
+ * The filter a target on "auto" is collected through: the one answer for the night plan, the
+ * fillers, the agent's advice, the probes and the goals. It is the target's on this rig and site,
+ * never the night's: neither the Moon, the forecast nor the time asked enters it, so a target is
+ * not started over through another filter as the Moon waxes and wanes.
+ */
+export function targetFilter(r: Pick<AdviseRequest, 'facts' | 'site' | 'target'>, rig = resolveRig(r.facts)): TargetFilter {
+  const { target, site } = r;
+  const zen = zenithSky();
+  const dev = deviceKey(rig.spec.id, rig.serial);
+  const samples = qualitySamples(dev, targetKey(target.name));
+  const ev = samples.length ? filterEvidence({ rig, target, site, zenithSqm: zen.sqm, samples, rigSamples: deviceQuality(dev) }) : null;
+  const measuredFilters = [...(ev?.everMeasured ?? [])];
+  if (ev?.choice) {
+    const { filter } = ev.choice;
+    return { filter, source: 'measured', measuredFilters, why: `${filter} is this target's filter under any Moon, measured on it (moonless, ${filterCompare(ev.choice)})` };
+  }
+  const slices = standardSlices(site, target.decDeg);
+  if (rig.filters.length < 2 || !slices.length) return { filter: rig.filters[0].name, source: 'model', measuredFilters, why: `${rig.filters[0].name}: nothing to compare it with here` };
+  // asked for every filler of every plan, and nothing in it changes with the night: worked out once
+  const key = [dev, rig.mount, rig.filters.map((f) => f.name).join('/'), zen.sqm.toFixed(1), site.lat.toFixed(1), target.name, target.sb, target.emission, target.decDeg.toFixed(1)].join('|');
+  let filter = modelFilters.get(key);
+  if (!filter) {
+    // hourly steps settle a filter; the spec's sky through each: the newest sub-length analysis would bring its night's Moon in
+    const steps = slices.filter((_, k) => k % 4 === 0);
+    filter = advise({ rig, target, site, slices: steps, zenithSqm: zen.sqm, sqmSource: zen.source, usableMin: slices.length * SLICE_MIN }).settings.filter;
+    if (modelFilters.size >= MODEL_FILTERS_MAX) modelFilters.clear();
+    modelFilters.set(key, filter);
+  }
+  return { filter, source: 'model', measuredFilters, why: `${filter} is the model's filter for this target under a moonless sky, until its test cohorts settle it` };
+}
+
+/** Settings for one target over one window, everything gathered; a filter not given is the target's (targetFilter), not the window's. */
 export function adviseFor(r: AdviseRequest): { rig: Rig; rec: Recommendation } {
   const rig = resolveRig(r.facts);
   const slices = slicesFor(r.site, r.target, r.from, r.to, r.conditions);
   if (!slices.length) throw new Error(`${r.target.displayName ?? r.target.name} is not above ${MIN_ALT_DEG}° between ${r.from.toISOString()} and ${r.to.toISOString()}`);
   const zen = zenithSky();
+  const own = r.fixed?.filter ? null : targetFilter(r, rig);
   const seeing = siteSeeing(deviceKey(rig.spec.id, rig.serial));
   const rec = advise({
     rig,
@@ -146,7 +191,7 @@ export function adviseFor(r: AdviseRequest): { rig: Rig; rec: Recommendation } {
     zenithSqm: zen.sqm,
     sqmSource: zen.source,
     measuredFwhmArcsec: seeing?.fwhmArcsec,
-    fixed: r.fixed,
+    fixed: { ...r.fixed, filter: r.fixed?.filter ?? own?.filter },
     // without a block's figure: the part of the window the target is up for
     usableMin: r.usableMin ?? (slices.length / Math.max(1, Math.round((r.to.getTime() - r.from.getTime()) / (SLICE_MIN * 60e3)))) * ((r.to.getTime() - r.from.getTime()) / 60e3),
     collectedMin: r.collectedMin,
@@ -155,6 +200,7 @@ export function adviseFor(r: AdviseRequest): { rig: Rig; rec: Recommendation } {
     swampFactor: config.plan.swampFactor,
     subLength: (filter, gain) => latestSubLength(deviceKey(rig.spec.id, rig.serial), filter, gain),
   });
+  if (own && rig.filters.length > 1) rec.why.push(own.why);
   return { rig, rec };
 }
 
@@ -195,6 +241,7 @@ export function qualityFor(r: QualityRequest): QualityResult {
     slices,
     model,
     samples: qualitySamples(deviceKey(rig.spec.id, rig.serial), key),
+    rigSamples: deviceQuality(deviceKey(rig.spec.id, rig.serial)),
     cloudFloor: r.cloudFloor,
     keepBySubS: keepBySub(r.journal),
     now: r.now,

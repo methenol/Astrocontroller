@@ -411,6 +411,25 @@ describe('Seestar picture socket', () => {
     }
   });
 
+  test('a JPEG stack without the request id answers a stacked grab while plain live frames stream', async () => {
+    const fake = new FakeSeestar();
+    await fake.listen();
+    fake.frames.preview = frame(IMG_TYPE.preview, Buffer.alloc(4 * 2 * 2, 0x20), 4, 2, 65535);
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(30, 0x11)]);
+    fake.frames.stacked = frame(IMG_TYPE.jpegStack, jpeg, 0, 0, 3);
+    const s = new SeestarImageLink('127.0.0.1', fake.imagePort, 'tele');
+    s.setWatched(true);
+    try {
+      s.open();
+      s.startStream();
+      await until(() => s.connected && s.streaming && s.liveFrames > 0);
+      assert.equal((await s.grab('stacked', 2000)).header.imgType, IMG_TYPE.jpegStack);
+    } finally {
+      s.close();
+      await fake.close();
+    }
+  });
+
   test('over the tunnel (burst) a grab gets one frame at a time: the stream stops as it arrives and the next begin waits for the drain', async () => {
     const fake = new FakeSeestar();
     await fake.listen();

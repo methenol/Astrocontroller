@@ -19,8 +19,9 @@ import { config } from '../../config.js';
 import { findObject } from '../catalog.js';
 import type { Site } from '../sky.js';
 import { restSettings } from '../rest.js';
-import { advise, SNR_TIERS, type SkySlice } from './advise.js';
+import { advise, SNR_TIERS } from './advise.js';
 import { resolveRig, type LiveFacts } from './devices.js';
+import { STANDARD_STEP_H, standardSlices } from './quality.js';
 import { deviceKey, latestSubLength } from './store.js';
 import { targetInfo, zenithSky } from './index.js';
 
@@ -66,11 +67,6 @@ export function snrLevel(snr: number): string {
   return label;
 }
 
-/** The hour angles the standard night samples, hours either side of the transit. */
-const HALF_SPAN_H = 1.5;
-const STEP_H = 0.25;
-/** A target that never climbs above this cannot be collected, so has no rate. */
-const MIN_ALT_DEG = 10;
 const MEMO_MS = 60 * 60_000;
 
 export interface SnrRate {
@@ -94,26 +90,9 @@ export function noteRigFacts(facts: Facts | null | undefined): void {
 
 const rigFacts = (): Facts => lastFacts ?? { driver: config.telescope.driver };
 
-/** The target's path within HALF_SPAN_H of its transit, with the Moon down and no forecast. */
-function standardSlices(site: Site, decDeg: number): SkySlice[] {
-  const r = Math.PI / 180;
-  const lat = site.lat * r;
-  const dec = decDeg * r;
-  const out: SkySlice[] = [];
-  for (let h = -HALF_SPAN_H; h <= HALF_SPAN_H + 1e-9; h += STEP_H) {
-    const ha = h * 15 * r;
-    const sinAlt = Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(ha);
-    const alt = Math.asin(Math.max(-1, Math.min(1, sinAlt))) / r;
-    if (alt < MIN_ALT_DEG) continue;
-    const az = (Math.atan2(-Math.cos(dec) * Math.sin(ha), Math.sin(dec) * Math.cos(lat) - Math.cos(dec) * Math.sin(lat) * Math.cos(ha)) / r + 360) % 360;
-    out.push({ at: Math.round(h * 3600e3), altDeg: alt, azDeg: az, moon: null });
-  }
-  return out;
-}
-
 /**
  * The SNR rate of a target on this rig under the standard night, or null when it cannot be said:
- * the target never clears MIN_ALT_DEG here, or the planner has nothing to shoot it with.
+ * the target never climbs high enough here, or the planner has nothing to shoot it with.
  */
 export function snrRate(site: Site, t: { name: string; raHours?: number; decDeg?: number }, filter?: string): SnrRate | null {
   const facts = rigFacts();
@@ -143,7 +122,7 @@ export function snrRate(site: Site, t: { name: string; raHours?: number; decDeg?
         zenithSqm: zen.sqm,
         sqmSource: zen.source,
         fixed: fixed ? { filter: fixed } : undefined,
-        usableMin: slices.length * STEP_H * 60,
+        usableMin: slices.length * STANDARD_STEP_H * 60,
         swampFactor: config.plan.swampFactor,
         subLength: (f, gain) => latestSubLength(deviceKey(rig.spec.id, rig.serial), f, gain),
       });

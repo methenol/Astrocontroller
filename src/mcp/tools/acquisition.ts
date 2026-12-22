@@ -227,7 +227,8 @@ function runningRow(
 /**
  * What the measured settings say of the subs running: 'keep' (they are the measured ones, or the
  * running setting was tested and scores at least RESTART of the best: between that and the tie the
- * engine's pick drifts with the window and forecast, and a restart buys nothing), 'sub' (the filter
+ * engine's pick drifts with the window and forecast, and a restart buys nothing; never through
+ * another filter, whose subs do not stack with the target's), 'sub' (the filter
  * and gain are right, the sub length measurably is not), 'setting' (another filter or gain), or
  * null (nothing measured: the swamp model may speak). check's LENGTHEN comes only on null.
  */
@@ -241,7 +242,8 @@ export function measuredCall(
   const sameSetting = sameFilter(m.filter, running.filter) && (!gainSettable || m.gain === running.gain);
   if (sameSetting && Math.abs(m.subS - running.subS) <= 1e-6) return 'keep';
   const mine = runningRow(running, gainSettable, table);
-  if (mine && mine.relative >= RESTART) return 'keep';
+  // another gain of the same filter within the margin stacks on; another filter never does
+  if (sameFilter(m.filter, running.filter) && mine && mine.relative >= RESTART) return 'keep';
   return sameSetting ? 'sub' : 'setting';
 }
 
@@ -638,7 +640,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
 
   tool(
     'acquisition_quality',
-    `The collection quality engine: settings measured on THIS target with THIS rig instead of guessed. After the target is centred and focused, and before the stack, it shoots a few short test cohorts (one sub each from ${SINGLE_FRAME_FROM_S}s, ${FRAMES_PER_POINT} below, at chosen filter / gain / sub length; ${INITIAL_POINTS_MAX} at most at first) WITHOUT making a dataset — a Seestar takes single raw subs off its live view, a Dwarf a tiny stack that is copied off and deleted from the card; the temp files are removed after and the journal ignores them — and analyses each like sub_length (the sky's level and noise through the filter, the read noise, the background against the range, clipping, the stars' FWHM and roundness). The planner and the engine say when a target needs measuring (the plan's instruction carries the step) and pick the cohorts; the agent may also re-measure any time (refresh=true) and submit more data. From them it solves the filter (both when the program says auto), the gain (where settable) and the sub that collect the most SNR per hour, rescaled to the block's Moon and weather, and asks for a few more cohorts only when the best is at the edge of what was tested or a cloud spoiled a point. Per target; measurements go stale after ${VALID_DAYS} days. plan: what the target's status is (established / needed / more / refresh), the settings to collect with, and the points it would shoot. measure: shoot the engine's points (a background job of minutes: poll status; it needs the scope on the target, focused, not stacking). status: the job's progress and, when done, the settings and how to apply them. cancel. submit: add a cohort of subs you already have (a session or files) as a measurement of the target, e.g. later in the night when the sky or the altitude changed. show: the target's stored cohorts. forget: drop them.`,
+    `The collection quality engine: settings measured on THIS target with THIS rig instead of guessed. After the target is centred and focused, and before the stack, it shoots a few short test cohorts (one sub each from ${SINGLE_FRAME_FROM_S}s, ${FRAMES_PER_POINT} below, at chosen filter / gain / sub length; ${INITIAL_POINTS_MAX} at most at first) WITHOUT making a dataset — a Seestar takes single raw subs off its live view, a Dwarf a tiny stack that is copied off and deleted from the card; the temp files are removed after and the journal ignores them — and analyses each like sub_length (the sky's level and noise through the filter, the read noise, the background against the range, clipping, the stars' FWHM and roundness). The planner and the engine say when a target needs measuring (the plan's instruction carries the step) and pick the cohorts; the agent may also re-measure any time (refresh=true) and submit more data. From them it solves the filter (both when the program says auto), the gain (where settable) and the sub that collect the most SNR per hour, rescaled to the block's Moon and weather. The filter is the target's, not the night's: compared under a moonless sky from all its cohorts, it does not change with the Moon or when measurements age, only when moonless cohorts through both filters clearly say so; only the gain and sub follow the block. It asks for a few more cohorts only when the best is at the edge of what was tested or a cloud spoiled a point. Per target; measurements go stale after ${VALID_DAYS} days. plan: what the target's status is (established / needed / more / refresh), the settings to collect with, and the points it would shoot. measure: shoot the engine's points (a background job of minutes: poll status; it needs the scope on the target, focused, not stacking). status: the job's progress and, when done, the settings and how to apply them. cancel. submit: add a cohort of subs you already have (a session or files) as a measurement of the target, e.g. later in the night when the sky or the altitude changed. show: the target's stored cohorts. forget: drop them.`,
     {
       action: z.enum(['plan', 'measure', 'status', 'cancel', 'submit', 'show', 'forget']),
       target: z.string().optional().describe("catalog name; default: the night plan's current block"),

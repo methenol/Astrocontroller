@@ -42,7 +42,7 @@ import { buildCalendar, type CalendarOptions } from './calendar.js';
 import { solveNight, alternatesAt, rankCandidates, quadrantOf, SLOT_MIN, type Block, type BlockTarget, type Candidate, type Hold, type Quadrant, type Solved, type Alternate, type SolveInput, type TargetAdvice } from './solver.js';
 import { collected, learn, type Learned } from './progress.js';
 import { loadCollectingFilters, recordCollectingFilters } from './collecting-filter.js';
-import { qualityFor, targetInfo, type FactsSource, type LiveFacts } from '../astro/acquisition/index.js';
+import { qualityFor, targetFilter, targetInfo, type TargetFilter as OwnFilter, type FactsSource, type LiveFacts } from '../astro/acquisition/index.js';
 import { pointsDurationS } from '../astro/acquisition/quality.js';
 import { qualityJob } from '../astro/acquisition/probe.js';
 import { calibrationJob } from '../astro/focus-offsets/index.js';
@@ -351,6 +351,16 @@ export class PlanService extends SafeEmitter {
     }
   }
 
+  /** The filter a target on "auto" is collected through on this rig (undefined: the scope's facts or the catalog do not say). */
+  private filterOf(name: string): OwnFilter | undefined {
+    if (!this.lastFacts) return undefined;
+    try {
+      return targetFilter({ facts: this.lastFacts, site: this.site(), target: targetInfo(name) });
+    } catch {
+      return undefined;
+    }
+  }
+
   /** The candidates of a night: the program's targets, then the catalog planner's best as fillers. */
   private candidates(site: sky.Site, w: PlanWindow, settings: PlanSettings, conditions: ((t: Date) => HourConditions | undefined) | null): { list: Candidate[]; excluded: NonNullable<SolveInput['excluded']> } {
     const facts = this.lastFacts;
@@ -363,32 +373,21 @@ export class PlanService extends SafeEmitter {
     // the owner's own say in the target memory (Tonight / Plan: snooze, don't suggest again); a capture's rest is the program's goal here
     const userRests = loadRest().filter((r) => r.role === 'snoozed' || r.role === 'done');
     const restDays = restSettings().restDays;
-    // the collection quality engine's measured filter for the night (the target's own cohorts, any night within VALID_DAYS): it wins over the catalog's guess
-    const measuredOf = (t: ProgramTarget): { filter: string; settled: boolean } | undefined => {
-      if (!facts || (t.filter && t.filter !== 'auto')) return undefined;
-      try {
-        const a = qualityFor({ facts, site, target: targetInfo(t.name), from: w.start, to: w.end, conditions, filterMode: 'auto', journal: this.d.journal, cloudFloor: loadSettings().weatherMinScore, now: this.now() }).answer;
-        return a.settings ? { filter: a.settings.filter, settled: !a.unmeasuredFilters?.length } : undefined;
-      } catch {
-        return undefined;
-      }
-    };
-    // solved before the progress: a target's progress counts only the filter it is collected through, once
-    // every filter it may use is measured (the plan still shoots with the measured answer meanwhile)
-    const measured = new Map<string, string>();
+    // each target's one filter (targetFilter: measured, else the model's, never the night's). A target's
+    // progress counts only the filter it is collected through, once every filter it may use is measured
+    const filters = new Map<string, string>();
     const settledFilters = new Map<string, string>();
     const unsettled: string[] = [];
     for (const t of program) {
-      if (!t.enabled) continue;
-      const m = measuredOf(t);
-      if (!m) continue;
+      if (!t.enabled || (t.filter && t.filter !== 'auto')) continue;
+      const f = this.filterOf(t.name);
+      if (!f) continue;
       const key = targetKey(t.name);
-      measured.set(key, m.filter);
-      if (m.settled) settledFilters.set(key, m.filter);
-      else unsettled.push(key);
+      filters.set(key, f.filter);
+      if (f.source === 'measured') settledFilters.set(key, f.filter);
+      else if (f.measuredFilters.length) unsettled.push(key);
     }
     recordCollectingFilters(settledFilters, this.now(), unsettled);
-    const measuredFilter = (t: ProgramTarget) => measured.get(targetKey(t.name));
     const progress = programProgress(this.d.journal, this.now());
     for (const target of program) {
       const key = targetKey(target.name);
@@ -422,7 +421,7 @@ export class PlanService extends SafeEmitter {
         excluded.push({ ...row, status: 'waiting', reason: `waits until ${t.notBefore}` });
         continue;
       }
-      list.push({ ...this.programCandidate(t, key, got, glassFilters, moonIllum, measuredFilter(t)), ...(project ? { mosaic: { projectId: project.id, panels: project.panels.length, execution: project.execution } } : {}) });
+      list.push({ ...this.programCandidate(t, key, got, glassFilters, moonIllum, filters.get(key)), ...(project ? { mosaic: { projectId: project.id, panels: project.panels.length, execution: project.execution } } : {}) });
     }
     if (settings.fillers) {
       try {
@@ -471,7 +470,8 @@ export class PlanService extends SafeEmitter {
       if (restState(r.name, w.night, userRests)) continue;
       rows.set(key, r);
       const o = findObject(r.name);
-      const f = String(r.suggestedFilter ?? '').split(' (')[0];
+      // the filter its block would be shot through, so the Moon is weighed against the right one
+      const f = (o && this.filterOf(r.name)?.filter) || String(r.suggestedFilter ?? '').split(' (')[0];
       const got = progress.get(key)?.totalMin ?? 0;
       const goal = restGoalOf(r.name, { raHours: r.raHours, decDeg: r.decDeg }) || goalFor(o?.type, r.detectBucket);
       candidates.push({
@@ -486,7 +486,7 @@ export class PlanService extends SafeEmitter {
         ...(started.has(key) && got < goal ? { goalMin: goal, collectedMin: got } : {}),
         filter: f,
         narrowband: classifyFilter(f) !== 'broadband',
-        moonKeep: o ? moonlitKeep(chooseGlass(o, { filters: glassFilters, bortle: defaults.bortle, moonStrength: moonIllum }).d, moonIllum) : 1 - 0.7 * moonIllum,
+        moonKeep: o ? moonlitKeep(detectFor(o, { bortle: defaults.bortle, filter: f || chooseGlass(o, { filters: glassFilters, bortle: defaults.bortle }).filter }), moonIllum) : 1 - 0.7 * moonIllum,
         type: r.type,
         seeingSens: seeingSensitivity(o?.type),
       });
@@ -726,15 +726,15 @@ export class PlanService extends SafeEmitter {
     return (g && setEstimatedGoal(t.id, g.goalMin)) || t;
   }
 
-  private programCandidate(t: ProgramTarget, key: string, got: number, glassFilters: string[], moonIllum: number, measured?: string): Candidate {
+  private programCandidate(t: ProgramTarget, key: string, got: number, glassFilters: string[], moonIllum: number, own?: string): Candidate {
     const o = findObject(t.name);
-    let filter = t.filter && t.filter !== 'auto' ? t.filter : measured;
+    let filter = t.filter && t.filter !== 'auto' ? t.filter : own;
     let keep = 1 - 0.7 * moonIllum;
     if (o) {
       const defaults = planDefaults();
       if (filter) keep = moonlitKeep(detectFor(o, { bortle: defaults.bortle, filter }), moonIllum);
       else {
-        const g = chooseGlass(o, { filters: glassFilters, bortle: defaults.bortle, moonStrength: moonIllum });
+        const g = chooseGlass(o, { filters: glassFilters, bortle: defaults.bortle });
         filter = g.filter;
         keep = moonlitKeep(g.d, moonIllum);
       }

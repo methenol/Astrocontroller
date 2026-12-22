@@ -410,17 +410,20 @@ function darkMinutes(site: Site, start: Date, end: Date): number {
 export interface Glass {
   filters: string[];
   bortle?: number;
-  moonStrength: number;
 }
+
+/** The Moon a filter is judged under, averaged over a month: which glass suits a target does not depend on the night. */
+const GLASS_MOON = 0.5;
 
 /**
  * The filter a target is best shot through, and its detectability through it. A line filter
  * passes only emission light, so continuum targets (galaxies, clusters, reflection nebulae) are
  * judged through the broadband glass alone; emission targets take whichever filter brings them
- * up best, the Moon deciding between equals.
+ * up best, the one that holds up better under an average Moon deciding between equals. The night's
+ * own Moon stays out of it: it weighs on whether to shoot the target, not on its filter.
  */
 export function chooseGlass(o: DsoObject, glass: Glass): { filter: string; d: Detectability } {
-  const { filters, bortle, moonStrength } = glass;
+  const { filters, bortle } = glass;
   if (filters.length === 1) return { filter: filters[0], d: detectFor(o, { bortle, filter: filters[0] }) };
   const continuum = emissionOf(o) === 'broadband';
   const broad = filters.filter((f) => classifyFilter(f) === 'broadband');
@@ -428,7 +431,7 @@ export function chooseGlass(o: DsoObject, glass: Glass): { filter: string; d: De
   let best: { filter: string; d: Detectability; value: number } | undefined;
   for (const filter of eligible) {
     const d = detectFor(o, { bortle, filter });
-    const value = d.score * (1 + moonlitKeep(d, moonStrength));
+    const value = d.score * (1 + moonlitKeep(d, GLASS_MOON));
     if (!best || value > best.value) best = { filter, d, value };
   }
   return best!;
@@ -481,7 +484,7 @@ export function planNight(site: Site, opts: PlanOptions & { now?: Date }): Night
   const moon = moonState(site, new Date((start.getTime() + end.getTime()) / 2));
   const moonStrength = moon.illuminationPercent / 100;
   const bortle = opts.bortle;
-  const glass: Glass = { filters: opts.filter ? [opts.filter] : opts.filters?.length ? opts.filters : ['none'], bortle, moonStrength };
+  const glass: Glass = { filters: opts.filter ? [opts.filter] : opts.filters?.length ? opts.filters : ['none'], bortle };
   const perTarget = glass.filters.length > 1;
   const filter = perTarget ? `${glass.filters.join(' / ')} (best per target)` : glass.filters[0];
   const band = perTarget ? ('per-target' as const) : classifyFilter(filter);

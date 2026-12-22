@@ -577,5 +577,5 @@ describe('the measured sub outranks the swamp rule', () => {
   test('running 10 s at 0.70: change the sub', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'IRCUT', gain: 200, subS: 10 }, false, drift), 'sub'));
   test('running LP 30 s at 0.72: change the setting', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'LP', gain: 200, subS: 30 }, false, drift), 'setting'));
   test('running an untested sub: change', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'IRCUT', gain: 200, subS: 5 }, false, drift), 'sub'));
-  test('another filter scoring inside the restart margin: keep', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'LP', gain: 200, subS: 30 }, false, [...drift, { filter: 'LP', gain: 200, subS: 30, relative: 0.95, tested: true }].filter((t) => t.relative !== 0.72)), 'keep'));
+  test('another filter scoring inside the restart margin: still change, its subs do not stack', () => assert.equal(measuredCall({ filter: 'IRCUT', gain: 200, subS: 30 }, { filter: 'LP', gain: 200, subS: 30 }, false, [...drift, { filter: 'LP', gain: 200, subS: 30, relative: 0.95, tested: true }].filter((t) => t.relative !== 0.72)), 'setting'));
 });

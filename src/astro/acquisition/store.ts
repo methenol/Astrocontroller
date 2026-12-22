@@ -307,6 +307,11 @@ export function qualitySamples(device: string, target: string): QualitySample[] 
     .sort((a, b) => a.at - b.at);
 }
 
+/** Every quality sample of a device, any target, oldest first. */
+export function deviceQuality(device: string): QualitySample[] {
+  return load().quality.filter((x) => sameDevice(x.device, device)).sort((a, b) => a.at - b.at);
+}
+
 /** Forget a target's quality samples on a device (all targets without one); returns how many. */
 export function forgetQuality(device: string, target?: string): number {
   const s = load();

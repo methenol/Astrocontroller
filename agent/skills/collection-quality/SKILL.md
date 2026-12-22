@@ -9,6 +9,9 @@ The settings a target is collected with are **measured on that target with this 
 ## Who decides
 The **planner** drives it. Per target it decides whether the settings must be measured (`needed`: never measured or older than three weeks; `more`: not settled; `refresh`: measured under a very different sky or altitude) and which cohorts to shoot, and it puts the measure step into the target procedure of the plan's instruction (after the focus, before the stack). Run that step when the instruction has it. You may also re-measure or add data yourself whenever you see a reason (below): the engine re-solves from everything it has.
 
+## The filter is the target's, not the night's
+Subs through different filters do not stack. The engine compares the filters under a moonless sky from every cohort the target has, however old, and keeps that filter under any Moon; it moves only when moonless cohorts through both filters clearly favour the other one. Tonight's Moon and weather set the gain and the sub. Never switch a target's filter yourself because the Moon is up.
+
 ## Running the planner's step
 1. The instruction says `acquisition_quality action=measure target=<name>` (perhaps `refresh=true`): run it exactly so, at the point in the procedure where it stands. The points are the planner's (`acquisition_quality action=plan` shows them and `aboutMin`, if you want to know how long it takes).
 2. It runs in the background: no dataset, no journal session, no transfer (Seestar: single raw subs off the live view; Dwarf: a tiny stack copied off the card and deleted from it). Temp files are removed afterwards. It refuses without a focus recorded on the target since its GoTo.
@@ -23,7 +26,7 @@ The **planner** drives it. Per target it decides whether the settings must be me
 
 ## Reading the answer
 - `settings.source`: `measured on this target`, or `model (not measured yet)`.
-- `table`: every setting scored relative to the best; `note` names what limited it (stars soft or trailed, sky over 25% of the range, clipping).
+- `table`: every setting scored relative to the best (the other filter as it does under a moonless sky); `note` names what limited it (stars soft or trailed, sky over 25% of the range, clipping).
 - `moon`: the Moon's measured scattering through the filter (once a moon-down and a moon-up cohort exist) and how much it brightens this block.
 - `set.invalid`: cohorts spoiled by cloud or an obstruction (gaps it filled or could not fill).
 

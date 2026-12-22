@@ -192,6 +192,8 @@ describe('focus offsets: the calibration job', () => {
         return `wheel → ${f}`;
       },
       sweep: async ({ center }) => {
+        // a sweep takes time: the reference is interpolated to the moment of each one
+        await new Promise((r) => setTimeout(r, 10));
         st.sweeps++;
         st.base += 0.5;
         const c = Math.round(center ?? st.pos);

@@ -41,8 +41,6 @@ const OPENING_NIGHTS = 120;
 const DEFAULT_LIMIT = 60;
 const MAX_LIMIT = 200;
 const PINNED_LIMIT = 200;
-/** with no goal to decide it by, the glass is chosen for a half-lit Moon */
-const SEASON_MOON = 0.5;
 const YIELD_EVERY = 8;
 
 export type NightRun = [number, number];
@@ -233,7 +231,7 @@ const narrowbandOf = (o: DsoObject | null, filter: string | undefined): boolean 
   if (!o) return false;
   const d = planDefaults();
   const filters = d.filter ? [d.filter] : d.filters.length ? d.filters : ['none'];
-  return classifyFilter(chooseGlass(o, { filters, bortle: d.bortle, moonStrength: SEASON_MOON }).filter) !== 'broadband';
+  return classifyFilter(chooseGlass(o, { filters, bortle: d.bortle }).filter) !== 'broadband';
 };
 
 export interface CalendarOptions {

@@ -63,7 +63,7 @@ Most of the numbers the planner and the agent use are measured on your own scope
   - how much of the frame is clipped
   - the stars' size and roundness at that sub length, which shows trailing, wind and focus
 
-  The settings that collect the most signal-to-noise per hour are solved from those results. The measurements are kept per target and per mount for three weeks, and repeated when the sky changes a lot (the Moon, a much lower altitude, the season). Test subs are thrown away afterwards: they never reach your library and never count as integration.
+  The settings that collect the most signal-to-noise per hour are solved from those results. The filter is chosen once for the target, for a moonless sky, and does not change with the Moon: subs through different filters do not stack. It moves only if later moonless measurements clearly favour the other filter. The gain and sub length follow each night's sky. The measurements are kept per target and per mount, repeated after three weeks, and also when the sky changes a lot (the Moon, a much lower altitude, the season). Test subs are thrown away afterwards: they never reach your library and never count as integration.
 - **Sensor and sky** (`acquisition_measure`). Darks and light subs measure:
   - read noise, offset and dark current
   - gain in e⁻/ADU and the clip level

@@ -8,6 +8,7 @@ import { resolveRig } from '../astro/acquisition/devices.js';
 import { INITIAL_POINTS_MAX, VALID_DAYS, initialPoints, skyNoiseRate, solveQuality, validate, type QualityInput } from '../astro/acquisition/quality.js';
 import { forgetQuality, qualitySamples, recordQuality, resetStoreCache, type QualitySample } from '../astro/acquisition/store.js';
 import { probing, qualityJob, startQualityJob, stopQualityJob, whileProbing } from '../astro/acquisition/probe.js';
+import { adviseFor, qualityFor, targetFilter, targetInfo } from '../astro/acquisition/index.js';
 import type { SkySlice, TargetInfo } from '../astro/acquisition/advise.js';
 import { Journal } from '../night/journal.js';
 import { JournalRecorder, type ScopeSnapshot } from '../night/recorder.js';
@@ -193,6 +194,80 @@ describe('collection quality: it learns across nights', () => {
     const lit = [15, 30, 60].map((s, k) => sample({ subS: s, nSky: 5, round: s === 60 ? 0.5 : 0.9, moon, at: NOW - NIGHT + k * 60e3 }));
     const moonless = solveQuality(input([...dark, ...lit]));
     assert.notEqual(moonless.status, 'refresh', moonless.why.join(' | '));
+  });
+});
+
+describe('collection quality: the filter is the target\'s, not the night\'s', () => {
+  const DAY = 86400e3;
+  const t: TargetInfo = { ...target, name: 'IC 1848', type: 'HII', emission: 'Ha_dominant' };
+  const full = { alt: 55, sep: 37, illum: 0.94 };
+  const fullMoon = slices(8, { moon: { altDeg: 55, sepDeg: 37, phaseAngleDeg: 28 } as SkySlice['moon'] });
+  // a sky so dark that Astro's extra light beats Duo-Band's darker sky, and a Moon that floods Astro
+  const moonless = (at: number, astro = 0.05, duo = 0.045) => [sample({ subS: 60, nSky: astro, at }), sample({ filter: 'Duo-Band', subS: 60, nSky: duo, at: at + 120e3 })];
+  const moonlit = (at: number) => [sample({ subS: 60, nSky: 12, moon: full, at }), sample({ filter: 'Duo-Band', subS: 60, nSky: 0.8, moon: full, at: at + 120e3 })];
+  const solve = (s: QualitySample[], o: Partial<QualityInput> = {}) => solveQuality(input(s, { target: t, filterMode: 'auto', ...o }));
+
+  test('a full Moon over the block does not change it', () => {
+    const s = moonless(NOW - 2 * DAY);
+    assert.equal(solve(s).settings?.filter, 'Astro', JSON.stringify(solve(s).table));
+    assert.equal(solve(s, { slices: fullMoon }).settings?.filter, 'Astro', JSON.stringify(solve(s, { slices: fullMoon }).table));
+  });
+
+  test('nor do cohorts shot under the Moon, nor the moonless ones turning three weeks old (Soul Nebula, 2026-12-21)', () => {
+    const s = [...moonless(NOW - (VALID_DAYS + 0.1) * DAY), ...moonlit(NOW - 1800e3)];
+    const a = solve(s, { slices: fullMoon });
+    assert.equal(a.settings?.filter, 'Astro', JSON.stringify(a.table));
+    assert.deepEqual(a.unmeasuredFilters, []);
+    assert.ok(a.table.filter((r) => r.filter === 'Duo-Band').every((r) => r.relative <= 1), 'the other filter never tops the table');
+  });
+
+  test('every cohort stale: measured again, collected through the same filter meanwhile', () => {
+    const a = solve(moonless(NOW - (VALID_DAYS + 5) * DAY), { slices: fullMoon });
+    assert.equal(a.status, 'needed');
+    assert.ok(a.points.length);
+    assert.equal(a.settings?.filter, 'Astro');
+  });
+
+  test('moonless cohorts through both filters that clearly say otherwise do move it', () => {
+    const a = solve([...moonless(NOW - 3 * DAY), ...[1, 2].flatMap((d) => moonless(NOW - d * DAY, 6, 0.045))]);
+    assert.equal(a.settings?.filter, 'Duo-Band', JSON.stringify(a.table));
+  });
+
+  test('a near-tie keeps the filter the target has', () => {
+    const first = solve(moonless(NOW - 5 * DAY)).settings!.filter;
+    for (const duo of [0.03, 0.04, 0.05]) assert.equal(solve([...moonless(NOW - 5 * DAY), ...moonless(NOW - DAY, 0.055, duo)]).settings?.filter, first);
+  });
+
+  test('one answer everywhere, every night of a month: targetFilter, the advice and the engine agree', () => {
+    resetStoreCache();
+    const facts = { driver: 'dwarf' as const, model: 'DWARF3', eqMode: true };
+    const info = targetInfo('IC 1848');
+    const key = 'ic 1848';
+    const night = (d: number) => sky.nightWindow(SITE, new Date(NOW + d * DAY));
+    const ask = (d: number) => {
+      const w = night(d);
+      const r = { facts, site: SITE, target: info, from: w.darkStart!, to: w.darkEnd!, conditions: null, journal: null };
+      return { own: targetFilter({ facts, site: SITE, target: info }), advice: adviseFor(r).rec.settings.filter, quality: qualityFor({ ...r, filterMode: 'auto', now: w.darkEnd!.getTime() }) };
+    };
+    const dev = qualityFor({ facts, site: SITE, target: info, from: night(0).darkStart!, to: night(0).darkEnd!, conditions: null, journal: null }).rig.spec.id;
+    forgetQuality(dev);
+    // not measured yet: the model's filter, the same whatever the Moon
+    const model = new Set(Array.from({ length: 30 }, (_, d) => ask(d).advice));
+    assert.equal(model.size, 1, [...model].join(', '));
+    for (const s of moonless(NOW - DAY)) recordQuality({ ...s, device: dev, target: key });
+    const chosen = new Set<string>();
+    for (let d = 0; d < 30; d++) {
+      const a = ask(d);
+      assert.equal(a.own.source, 'measured');
+      for (const f of [a.own.filter, a.advice, a.quality.answer.settings?.filter ?? 'none']) chosen.add(f);
+    }
+    assert.equal(chosen.size, 1, [...chosen].join(', '));
+    forgetQuality(dev);
+  });
+
+  test('a cohort without a star is cloud, whatever sitting showed the stars', () => {
+    const s = [{ ...sample({ filter: 'Duo-Band', subS: 60, stars: 0, at: NOW - 5 * DAY }), fwhmArcsec: undefined, roundness: undefined }, sample({ subS: 60, at: NOW - 2 * DAY })];
+    assert.deepEqual(solve(s).unmeasuredFilters, ['Duo-Band']);
   });
 });
 

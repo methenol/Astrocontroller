@@ -512,9 +512,13 @@ export class SeestarImageLink extends SafeEmitter {
     // Taken first: while the stream runs (a viewer on the tele or stack view) every id-less frame
     // counted as live, so the stack's answer only fed the preview waiters and get_stacked_img timed
     // out every time (2026-12-21, S30 Pro: view_image source=stack 240 s, the stack view black).
+    // A raw stack is always one. A JPEG is one only when the stream is not itself made of JPEGs (Jpg
+    // transfer mode pushes the live frames with the stack's type): there a live frame would pass for the stack.
+    const jpegIsStack = this.isStreaming || (this.burst && this.trailing) ? this.lastLive?.header.imgType === IMG_TYPE.preview : true;
+    const isStack = f.header.imgType === IMG_TYPE.rawStack || (f.header.imgType === IMG_TYPE.jpegStack && jpegIsStack);
     const byId =
       (f.header.imageId !== 65535 ? this.waiters.find((w) => w.id === f.header.imageId) : undefined) ??
-      (f.header.imgType === IMG_TYPE.jpegStack || f.header.imgType === IMG_TYPE.rawStack ? this.waiters.find((w) => w.kind === 'stacked') : undefined);
+      (isStack ? this.waiters.find((w) => w.kind === 'stacked') : undefined);
     // burst mode: pictures sent before a stop still come and are shown (they are at most a frame or
     // two behind, see MAX_BEHIND_FRAMES)
     const live = !byId && (isLive(f.header) || this.isStreaming || (this.burst && this.trailing));

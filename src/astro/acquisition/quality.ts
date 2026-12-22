@@ -17,6 +17,14 @@
  * clipping the subs showed. Only the target's own signal e_t is the model's (one sub cannot
  * measure a faint target), and it is the same factor for every sub length.
  *
+ * The filter is the target's, not the night's (chooseFilter): subs through different filters do not
+ * stack, so a choice that follows the Moon or the calendar starts the target over. It is scored
+ * under one fixed sky (the target near its transit, no Moon, no forecast) from every cohort of the
+ * target, however old, and moves only when moonless cohorts through every filter say so by a clear
+ * margin. The block's own sky, Moon and weather set the gain and the sub through that filter.
+ * (Soul Nebula, S50 Pro: LP under the full Moon of 11-22, IRCUT from 11-30, LP again on 12-21 — the
+ * block's Moon in the score, and the only moonless IRCUT cohort turned 21 days old that evening.)
+ *
  * What it asks for:
  * Everything is per target (and per device and mount): one target's cohorts never settle another's.
  *
@@ -77,6 +85,8 @@ const EDGE_GAIN = 1.03;
 const SKY_OUTLIER = 2;
 /** a cohort with fewer than this share of its filter's median star count saw cloud or an obstruction */
 const STARS_OUTLIER = 0.3;
+/** moonless cohorts of the rig through a filter before their median stands for its sky */
+const RIG_MOONLESS_MIN = 3;
 const CELL_PX = 4;
 const CORE_CLIP_KEEP = 0.8;
 const DEFAULT_KEEP = 0.95;
@@ -132,6 +142,11 @@ export interface QualityInput {
   model: Pick<Recommendation, 'settings' | 'alternatives'>;
   /** every quality sample of this target on this device */
   samples: QualitySample[];
+  /**
+   * every quality sample of this device, any target: how a filter's moonless sky here compares with
+   * the model's, for the filter choice of a target whose own cohorts all saw the Moon
+   */
+  rigSamples?: QualitySample[];
   cloudFloor?: number;
   keepBySubS?: Record<string, number>;
   /** points of the set already shot, valid or not (the budget) */
@@ -143,6 +158,29 @@ const median = (xs: number[]): number => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length % 2 ? s[s.length >> 1] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
 };
+/** The hour angles the standard night samples, hours either side of the transit. */
+const HALF_SPAN_H = 1.5;
+export const STANDARD_STEP_H = 0.25;
+/** A target that never climbs above this cannot be collected. */
+const STANDARD_MIN_ALT_DEG = 10;
+
+/** The standard night: the target's path within HALF_SPAN_H of its transit, with the Moon down and no forecast. */
+export function standardSlices(site: Pick<Site, 'lat'>, decDeg: number): SkySlice[] {
+  const r = Math.PI / 180;
+  const lat = site.lat * r;
+  const dec = decDeg * r;
+  const out: SkySlice[] = [];
+  for (let h = -HALF_SPAN_H; h <= HALF_SPAN_H + 1e-9; h += STANDARD_STEP_H) {
+    const ha = h * 15 * r;
+    const sinAlt = Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(ha);
+    const alt = Math.asin(Math.max(-1, Math.min(1, sinAlt))) / r;
+    if (alt < STANDARD_MIN_ALT_DEG) continue;
+    const az = (Math.atan2(-Math.cos(dec) * Math.sin(ha), Math.sin(dec) * Math.cos(lat) - Math.cos(dec) * Math.sin(lat) * Math.cos(ha)) / r + 360) % 360;
+    out.push({ at: Math.round(h * 3600e3), altDeg: alt, azDeg: az, moon: null });
+  }
+  return out;
+}
+
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 const clamp = (x: number, [lo, hi]: [number, number]) => Math.min(hi, Math.max(lo, x));
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -216,6 +254,12 @@ export function validate(set: QualitySample[], rig: Rig): Array<QualitySample & 
     for (const s of group) if (!s.gapWhy && s.stars === 0 && s.fwhmArcsec === undefined && group.some((x) => x !== s && x.stars > 10)) s.gapWhy = 'no stars: cloud or an obstruction';
   }
   return out;
+}
+
+/** Cohorts without a single star, on a target whose other cohorts (any sitting, any filter) show them: cloud, not a sky measurement. */
+function starless<T extends QualitySample & { gapWhy?: string }>(sits: T[][]): T[][] {
+  if (!sits.some((x) => x.some((s) => s.stars > 10))) return sits;
+  return sits.map((x) => x.map((s) => (!s.gapWhy && s.stars === 0 && s.fwhmArcsec === undefined ? { ...s, gapWhy: 'no stars: cloud or an obstruction' } : s)));
 }
 
 /**
@@ -361,89 +405,69 @@ export function skyNoiseRate(s: Pick<QualitySample, 'skyVarAduPerS' | 'skyAduPer
   return r >= NOISE_TO_LEVEL_RANGE[0] && r <= NOISE_TO_LEVEL_RANGE[1] ? fromScatter : fromLevel;
 }
 
-/** The solve: groups by filter and gain, every offered sub scored over the block, and what more would settle it. */
-export function solveQuality(i: QualityInput): QualityAnswer {
-  const { rig, target, site, zenithSqm } = i;
-  const now = i.now ?? Date.now();
-  // a capture the scope refused (stored by an earlier version as a gap) is no measurement of the sky
-  i = { ...i, samples: i.samples.filter((s) => s.valid || !/^the capture failed/.test(s.invalidWhy ?? '')) };
-  // every sitting within VALID_DAYS counts: what earlier nights measured is kept and refined, never started over
-  const set = i.samples.filter((s) => s.cond.mount === rig.mount && now - s.at < VALID_DAYS * 86400e3).sort((a, b) => a.at - b.at);
-  const maxPoints = INITIAL_POINTS_MAX + EXTRA_POINTS_MAX;
-  if (!set.length) {
-    const points = initialPoints(i);
-    return {
-      status: points.length ? 'needed' : 'unsolvable',
-      settings: null,
-      points,
-      why: [points.length ? `not measured on this target${rig.mount === 'eq' ? ' in EQ' : ' in alt-az'} within ${VALID_DAYS} days: ${points.length} test cohorts (one sub each from ${SINGLE_FRAME_FROM_S}s, ${FRAMES_PER_POINT} below) settle the filter, gain and sub` : 'no sub length on offer to test (no dark masters?)'],
-      table: [],
-      moon: null,
-      set: null,
-      budget: { used: 0, max: INITIAL_POINTS_MAX },
-    };
+/** The model's sky a sample was shot under. */
+const sampleSky = (rig: Rig, f: Rig['filters'][number], zenithSqm: number, s: QualitySample) => modelSky(rig, f, zenithSqm, { altDeg: s.cond.altDeg, moon: condMoon(s.cond), transparencyIdx: s.cond.transparencyIdx });
+/** Whether a sample saw the filter's sky without the Moon in it. */
+const isMoonless = (m: { moonless: number; moon: number }) => m.moon < 0.1 * m.moonless;
+
+/** One filter and gain, from its valid cohorts. rigS0: this filter's moonless sky over the model's, measured on other targets, for a group without a moonless cohort of its own. */
+function buildGroup(rig: Rig, f: Rig['filters'][number], gain: number, gs: QualitySample[], zenithSqm: number, rigS0?: number): Group {
+  const sensor = rig.sensorAt(gain);
+  const darkE = sensor.darkCurrentEPerS;
+  const noiseE = (s: QualitySample) => skyNoiseRate(s, darkE);
+  const models = (s: QualitySample) => sampleSky(rig, f, zenithSqm, s);
+  // the target's moon-down and moon-up cohorts calibrate the Moon's part
+  const dark = gs.filter((s) => isMoonless(models(s)));
+  const lit = gs.filter((s) => { const m = models(s); return m.moon >= 0.5 * m.moonless; });
+  let s0: number;
+  let moonK: number;
+  let moonKMeasured = false;
+  if (dark.length) {
+    s0 = median(dark.map((s) => noiseE(s) / models(s).moonless));
+    if (lit.length) {
+      moonK = clamp(median(lit.map((s) => { const m = models(s); return (noiseE(s) - s0 * m.moonless) / m.moon; })), MOON_K_RANGE);
+      moonKMeasured = true;
+    } else moonK = s0;
+  } else {
+    s0 = rigS0 ?? median(gs.map((s) => { const m = models(s); return noiseE(s) / (m.moonless + m.moon); }));
+    moonK = s0;
   }
-  // each sitting validated on its own: another night's sky is not this one's cloud
-  const sits = sittings(set);
-  const checkedBySitting = sits.map((x) => validate(x, rig));
-  const checked = checkedBySitting.flat();
-  const valid = checked.filter((s) => !s.gapWhy);
-  const validKeys = new Set(valid.map((s) => pointKey(s, rig)));
-  // a gap still open: a point no sitting measured (the newest spoiled try of it)
-  const invalid = [...new Map(checked.filter((s) => s.gapWhy && !validKeys.has(pointKey(s, rig))).map((s) => [pointKey(s, rig), s])).values()];
-  // tonight's sitting (the newest, while it is still going): the point budget and the retries are its own
-  const latest = sits[sits.length - 1];
-  const tonight = now - latest[latest.length - 1].at <= SET_HOURS * 3600e3 ? latest : [];
-  const wantedFilters = probeFilters(rig, i.filterMode, i.model);
-  // the same target's moon-down and moon-up cohorts (any sitting within VALID_DAYS) calibrate the Moon's part
-  const history = valid;
+  const levelPerNoise = median(gs.map((s) => (s.skyAduPerS > 0 ? s.skyAduPerS / noiseE(s) : 1 / Math.max(1e-6, s.ePerAdu))));
+  const rnE = median(gs.map((s) => s.readNoiseAdu * s.ePerAdu));
+  const clip = [...new Map(gs.map((s) => [s.subS, median(gs.filter((x) => x.subS === s.subS).map((x) => x.clippedPct))])).entries()].map(([t, pct]) => ({ t, pct })).sort((a, b) => a.t - b.t);
+  const mags = gs.map((s) => s.skyMag).filter((m): m is number => m !== null && Number.isFinite(m));
+  return { filter: f, gain, samples: gs, s0, moonK, moonKMeasured, levelPerNoise, rnE, darkE, range: Math.max(1, sensor.saturationAdu - sensor.blackAdu), clip, setSkyMag: mags.length ? median(mags) : null };
+}
+
+/** The groups of the given filters, one per filter and gain with a valid cohort. */
+function buildGroups(rig: Rig, filters: string[], valid: QualitySample[], zenithSqm: number, rigS0?: Map<string, number>): Group[] {
   const groups: Group[] = [];
-  for (const fName of wantedFilters) {
+  for (const fName of filters) {
     const f = findFilter(rig.filters, fName);
     if (!f) continue;
-    const gains = [...new Set(valid.filter((s) => filterName(rig, s.filter) === f.name).map((s) => s.gain))];
-    for (const gain of gains) {
-      const gs = valid.filter((s) => filterName(rig, s.filter) === f.name && (!rig.gainSettable || s.gain === gain));
-      if (!gs.length) continue;
-      const sensor = rig.sensorAt(gain);
-      const darkE = sensor.darkCurrentEPerS;
-      const noiseE = (s: QualitySample) => skyNoiseRate(s, darkE);
-      const models = (s: QualitySample) => modelSky(rig, f, zenithSqm, { altDeg: s.cond.altDeg, moon: condMoon(s.cond), transparencyIdx: s.cond.transparencyIdx });
-      const hist = history.filter((s) => filterName(rig, s.filter) === f.name && (!rig.gainSettable || s.gain === gain));
-      const dark = hist.filter((s) => { const m = models(s); return m.moon < 0.1 * m.moonless; });
-      const lit = hist.filter((s) => { const m = models(s); return m.moon >= 0.5 * m.moonless; });
-      let s0: number;
-      let moonK: number;
-      let moonKMeasured = false;
-      if (dark.length) {
-        s0 = median(dark.map((s) => noiseE(s) / models(s).moonless));
-        if (lit.length) {
-          moonK = clamp(median(lit.map((s) => { const m = models(s); return (noiseE(s) - s0 * m.moonless) / m.moon; })), MOON_K_RANGE);
-          moonKMeasured = true;
-        } else moonK = s0;
-      } else {
-        s0 = median(gs.map((s) => { const m = models(s); return noiseE(s) / (m.moonless + m.moon); }));
-        moonK = s0;
-      }
-      const levelPerNoise = median(gs.map((s) => (s.skyAduPerS > 0 ? s.skyAduPerS / noiseE(s) : 1 / Math.max(1e-6, s.ePerAdu))));
-      const rnE = median(gs.map((s) => s.readNoiseAdu * s.ePerAdu));
-      const clip = [...new Map(gs.map((s) => [s.subS, median(gs.filter((x) => x.subS === s.subS).map((x) => x.clippedPct))])).entries()].map(([t, pct]) => ({ t, pct })).sort((a, b) => a.t - b.t);
-      const mags = gs.map((s) => s.skyMag).filter((m): m is number => m !== null && Number.isFinite(m));
-      groups.push({ filter: f, gain, samples: gs, s0, moonK, moonKMeasured, levelPerNoise, rnE, darkE, range: Math.max(1, sensor.saturationAdu - sensor.blackAdu), clip, setSkyMag: mags.length ? median(mags) : null });
+    const mine = valid.filter((s) => filterName(rig, s.filter) === f.name);
+    for (const gain of [...new Set(mine.map((s) => s.gain))]) {
+      const gs = mine.filter((s) => !rig.gainSettable || s.gain === gain);
+      groups.push(buildGroup(rig, f, gain, gs, zenithSqm, rigS0?.get(f.name)));
+      if (!rig.gainSettable) break;
     }
   }
+  return groups;
+}
 
-  const used = tonight.length;
-  const testedKeys = new Set(checked.map((s) => pointKey(s, rig)));
-  const retried = new Set(tonight.filter((s) => tonight.filter((x) => pointKey(x, rig) === pointKey(s, rig)).length > 1).map((s) => pointKey(s, rig)));
+interface Stars {
+  sq: Array<{ t: number; q: number }>;
+  fwhmPx: number;
+  capFactor: number;
+}
 
-  // the stars: each sitting against its own sharpest (seeing differs night to night), merged per sub
+/** The stars: each sitting against its own sharpest (seeing differs night to night), merged per sub, and what they say of the trailing limit. */
+function starsOf(rig: Rig, site: Site, validBySitting: QualitySample[][], ref: QualitySample): Stars {
   const sqBySub = new Map<number, number[]>();
-  for (const sit of checkedBySitting) for (const p of starQuality(sit.filter((s) => !s.gapWhy))) sqBySub.set(p.t, [...(sqBySub.get(p.t) ?? []), p.q]);
+  for (const sit of validBySitting) for (const p of starQuality(sit)) sqBySub.set(p.t, [...(sqBySub.get(p.t) ?? []), p.q]);
   const sq = [...sqBySub.entries()].map(([t, qs]) => ({ t, q: median(qs) })).sort((a, b) => a.t - b.t);
-  const sharpest = checkedBySitting.map((sit) => sit.filter((s) => !s.gapWhy && s.fwhmArcsec !== undefined).map((s) => s.fwhmArcsec!)).filter((xs) => xs.length).map((xs) => Math.min(...xs));
+  const sharpest = validBySitting.map((sit) => sit.filter((s) => s.fwhmArcsec !== undefined).map((s) => s.fwhmArcsec!)).filter((xs) => xs.length).map((xs) => Math.min(...xs));
   const fwhmPx = (sharpest.length ? median(sharpest) : starFwhm(rig, 2)) / rig.plateScale;
-  const ref = valid[valid.length - 1] ?? set[set.length - 1];
   const capProbe = trailCap(rig, site.lat, { altDeg: ref.cond.altDeg, azDeg: ref.cond.azDeg, windKmh: ref.cond.windKmh }, fwhmPx)?.capS ?? Infinity;
   let capFactor = 1;
   if (Number.isFinite(capProbe) && sq.length) {
@@ -453,11 +477,16 @@ export function solveQuality(i: QualityInput): QualityAnswer {
     if (fail.length && Math.min(...fail) < capProbe) capFactor = (Math.min(...fail) / capProbe) * 0.95;
     capFactor = clamp(capFactor, CAP_FACTOR_RANGE);
   }
+  return { sq, fwhmPx, capFactor };
+}
 
+type Scored = { g: Group; t: number; merit: number; tested: boolean; beyond: 'below' | 'above' | null; note: string[] };
+
+/** Every offered sub of every group scored over the slices: SNR² per wall hour. */
+function scoreGroups(i: Pick<QualityInput, 'rig' | 'target' | 'site' | 'zenithSqm' | 'cloudFloor' | 'keepBySubS'>, groups: Group[], slices: SkySlice[], { sq, fwhmPx, capFactor }: Stars): Scored[] {
+  const { rig, target, site, zenithSqm } = i;
   // per slice of the block: the model sky (moonless, Moon), the target's light, the trailing cap
   const sb = target.sb !== null && Number.isFinite(target.sb) ? (target.sb as number) : NOMINAL_SB;
-  const slices = i.slices.length ? i.slices : [{ at: now, altDeg: ref.cond.altDeg, azDeg: ref.cond.azDeg, moon: condMoon(ref.cond), transparencyIdx: ref.cond.transparencyIdx, windKmh: ref.cond.windKmh, observability: ref.cond.observability } as SkySlice];
-  type Scored = { g: Group; t: number; merit: number; tested: boolean; beyond: 'below' | 'above' | null; note: string[] };
   const scored: Scored[] = [];
   for (const g of groups) {
     const keepT = targetKeep(target.emission, g.filter.band, g.filter.skyFraction);
@@ -505,6 +534,156 @@ export function solveQuality(i: QualityInput): QualityAnswer {
       scored.push({ g, t, merit, tested: tested.has(t), beyond: interpAt([...tested].sort((a, b) => a - b).map((x) => ({ t: x, v: 0 })), t).beyond, note });
     }
   }
+  return scored;
+}
+
+/**
+ * How each filter's moonless sky compares with the model's on this rig, from the moonless cohorts of
+ * every target: the site's sky through the glass, not a target's property. A lit cohort cannot say
+ * it (the Moon's part swamps it), and guessing it from one picked LP under a bright Moon for
+ * targets IRCUT collects faster once the Moon is down.
+ */
+function rigMoonless(i: Pick<QualityInput, 'rig' | 'zenithSqm' | 'rigSamples'>): Map<string, number> {
+  const { rig, zenithSqm } = i;
+  const out = new Map<string, number>();
+  for (const f of rig.filters) {
+    const rs = (i.rigSamples ?? [])
+      .filter((s) => s.valid && s.stars > 0 && s.cond.mount === rig.mount && filterName(rig, s.filter) === f.name)
+      .map((s) => ({ s, m: sampleSky(rig, f, zenithSqm, s) }))
+      .filter(({ m }) => isMoonless(m) && m.moonless > 0)
+      .map(({ s, m }) => skyNoiseRate(s, rig.sensorAt(s.gain).darkCurrentEPerS) / m.moonless);
+    if (rs.length >= RIG_MOONLESS_MIN) out.set(f.name, median(rs));
+  }
+  return out;
+}
+
+export interface FilterChoice {
+  filter: string;
+  /** each filter's best rate under the standard night, relative to the best filter's */
+  relative: Record<string, number>;
+  /** moonless: every filter has a moonless cohort of this target; moonlit: some filter's moonless sky is the rig's, or inferred */
+  basis: 'moonless' | 'moonlit';
+}
+
+/** How the other filters compare with the choice, in words; one slightly ahead is why the margin exists. */
+export function filterCompare({ filter, relative }: FilterChoice): string {
+  return Object.keys(relative)
+    .filter((f) => f !== filter)
+    .map((f) => {
+      const r = relative[f] / relative[filter];
+      return r > 1.005 ? `${f} would be ${Math.round((r - 1) * 100)}% faster, too little to start over` : `${f} collects at ${Math.round(r * 100)}% of its rate`;
+    })
+    .join('; ');
+}
+
+/**
+ * The filter a target is collected through: the one with the most SNR per hour under the standard
+ * night, from all its valid cohorts. Null until every filter has one. Worked out sitting by sitting, so
+ * the answer depends on the measurements alone (not on when it is asked): the first complete comparison
+ * decides, and a later one overturns it only from moonless cohorts of this target through every
+ * filter, with the choice under RESTART of the other's rate.
+ */
+export function chooseFilter(i: Pick<QualityInput, 'rig' | 'target' | 'site' | 'zenithSqm' | 'rigSamples' | 'keepBySubS'>, validBySitting: QualitySample[][], filters: string[]): FilterChoice | null {
+  const { rig, site, zenithSqm } = i;
+  const std = standardSlices(site, i.target.decDeg);
+  if (!std.length || filters.length < 2) return null;
+  const rigS0 = rigMoonless(i);
+  let choice: FilterChoice | null = null;
+  for (let k = 1; k <= validBySitting.length; k++) {
+    const sits = validBySitting.slice(0, k);
+    if (!sits[k - 1].length) continue;
+    const valid = sits.flat();
+    const groups = buildGroups(rig, filters, valid, zenithSqm, rigS0);
+    if (filters.some((f) => !groups.some((g) => g.filter.name === f))) continue;
+    const scored = scoreGroups({ ...i, cloudFloor: undefined }, groups, std, starsOf(rig, site, sits, valid[valid.length - 1]));
+    const rate = new Map(filters.map((f) => [f, Math.max(0, ...scored.filter((c) => c.g.filter.name === f).map((c) => c.merit))]));
+    const top = Math.max(...rate.values());
+    if (!(top > 0)) continue;
+    const moonless = filters.every((f) => groups.some((g) => g.filter.name === f && g.samples.some((s) => isMoonless(sampleSky(rig, g.filter, zenithSqm, s)))));
+    const best = filters.reduce((x, y) => (rate.get(y)! > rate.get(x)! ? y : x));
+    const held: string | undefined = choice?.filter;
+    const filter: string = held === undefined || (moonless && rate.get(held)! < RESTART * top) ? best : held;
+    choice = { filter, relative: Object.fromEntries(filters.map((f) => [f, rate.get(f)! / top])), basis: moonless ? 'moonless' : 'moonlit' };
+  }
+  return choice;
+}
+
+export interface FilterEvidence {
+  /** every sitting of the target on this mount, gaps marked, and the cohorts of each that saw the sky */
+  allSits: Array<Array<QualitySample & { gapWhy?: string }>>;
+  okBySitting: QualitySample[][];
+  everMeasured: Set<string>;
+  /** the filters compared for the target */
+  wantedFilters: string[];
+  /** null: the owner's filter, or a comparison not complete yet */
+  choice: FilterChoice | null;
+}
+
+/** What the target's cohorts, of any age, say of its filter: the one reading of it, for the solve and for targetFilter (index.ts). */
+export function filterEvidence(i: Pick<QualityInput, 'rig' | 'target' | 'site' | 'zenithSqm' | 'filterMode' | 'samples' | 'rigSamples' | 'keepBySubS'> & { model?: QualityInput['model'] }): FilterEvidence {
+  const { rig } = i;
+  // a capture the scope refused (stored by an earlier version as a gap) is no measurement of the sky
+  const mine = i.samples.filter((s) => s.cond.mount === rig.mount && (s.valid || !/^the capture failed/.test(s.invalidWhy ?? '')));
+  // each sitting validated on its own: another night's sky is not this one's cloud
+  const allSits = starless(sittings(mine).map((x) => validate(x, rig)));
+  const okBySitting = allSits.map((x) => x.filter((s) => !s.gapWhy));
+  const everMeasured = new Set(okBySitting.flat().map((s) => filterName(rig, s.filter)));
+  // on auto the filters compared are the ones measured on the target, once two are
+  const auto = !i.filterMode || i.filterMode === 'auto';
+  const measured = rig.filters.map((f) => f.name).filter((f) => everMeasured.has(f));
+  const wantedFilters = auto && measured.length >= 2 ? measured : i.model ? probeFilters(rig, i.filterMode, i.model) : measured;
+  return { allSits, okBySitting, everMeasured, wantedFilters, choice: auto ? chooseFilter(i, okBySitting, wantedFilters) : null };
+}
+
+/** The solve: groups by filter and gain, every offered sub scored over the block, and what more would settle it. */
+export function solveQuality(i: QualityInput): QualityAnswer {
+  const { rig, target, site, zenithSqm } = i;
+  const now = i.now ?? Date.now();
+  const maxPoints = INITIAL_POINTS_MAX + EXTRA_POINTS_MAX;
+  const { allSits, okBySitting, everMeasured, wantedFilters, choice } = filterEvidence(i);
+  const mine = allSits.flat();
+  // the gain and sub: what the last VALID_DAYS measured, or the chosen filter's older cohorts where they are all there is
+  const isRecent = (s: QualitySample) => now - s.at < VALID_DAYS * 86400e3;
+  const anyRecent = mine.some(isRecent);
+  const keepAged = (f: string) => everMeasured.has(f) && !okBySitting.flat().some((s) => isRecent(s) && filterName(rig, s.filter) === f);
+  const agedFilters = (choice ? [choice.filter] : anyRecent ? [] : wantedFilters).filter(keepAged);
+  const checkedBySitting = allSits.map((x) => x.filter((s) => isRecent(s) || (!s.gapWhy && agedFilters.includes(filterName(rig, s.filter))))).filter((x) => x.length);
+  const sits = checkedBySitting;
+  const set = checkedBySitting.flat();
+  if (!set.length) {
+    const points = initialPoints(i);
+    return {
+      status: points.length ? 'needed' : 'unsolvable',
+      settings: null,
+      points,
+      why: [points.length ? `not measured on this target${rig.mount === 'eq' ? ' in EQ' : ' in alt-az'}: ${points.length} test cohorts (one sub each from ${SINGLE_FRAME_FROM_S}s, ${FRAMES_PER_POINT} below) settle the filter, gain and sub` : 'no sub length on offer to test (no dark masters?)'],
+      table: [],
+      moon: null,
+      set: null,
+      budget: { used: 0, max: INITIAL_POINTS_MAX },
+    };
+  }
+  const checked = set;
+  const valid = checked.filter((s) => !s.gapWhy);
+  const validKeys = new Set(valid.map((s) => pointKey(s, rig)));
+  // a gap still open: a point no sitting measured (the newest spoiled try of it)
+  const invalid = [...new Map(checked.filter((s) => s.gapWhy && !validKeys.has(pointKey(s, rig))).map((s) => [pointKey(s, rig), s])).values()];
+  // tonight's sitting (the newest, while it is still going): the point budget and the retries are its own
+  const latest = sits[sits.length - 1];
+  const tonight = now - latest[latest.length - 1].at <= SET_HOURS * 3600e3 ? latest : [];
+  const groups = buildGroups(rig, wantedFilters, valid, zenithSqm);
+
+  const used = tonight.length;
+  const testedKeys = new Set(checked.map((s) => pointKey(s, rig)));
+  const retried = new Set(tonight.filter((s) => tonight.filter((x) => pointKey(x, rig) === pointKey(s, rig)).length > 1).map((s) => pointKey(s, rig)));
+
+  const ref = valid[valid.length - 1] ?? set[set.length - 1];
+  const stars = starsOf(rig, site, checkedBySitting.map((sit) => sit.filter((s) => !s.gapWhy)), ref);
+  const { capFactor } = stars;
+  const slices = i.slices.length ? i.slices : [{ at: now, altDeg: ref.cond.altDeg, azDeg: ref.cond.azDeg, moon: condMoon(ref.cond), transparencyIdx: ref.cond.transparencyIdx, windKmh: ref.cond.windKmh, observability: ref.cond.observability } as SkySlice];
+  let scored = scoreGroups(i, groups, slices, stars);
+  // a block the chosen filter cannot use at any sub (its sky over the limit throughout) still gets that filter's standard settings
+  if (choice && !scored.some((c) => c.g.filter.name === choice.filter && c.merit > 0)) scored = scoreGroups(i, groups, standardSlices(site, target.decDeg), stars);
 
   const invalidList = invalid.map((s) => ({ filter: s.filter, gain: s.gain, subS: s.subS, why: s.gapWhy! }));
   const setInfo = { at: set[set.length - 1].at, points: set.length, valid: valid.length, invalid: invalidList, sittings: sits.length };
@@ -515,9 +694,26 @@ export function solveQuality(i: QualityInput): QualityAnswer {
     return { status: again.length ? 'more' : 'unsolvable', settings: null, points: again, why: [`no cohort of the set saw the sky (${invalidList.map((x) => `${x.filter} ${x.subS}s: ${x.why}`).join('; ') || 'none valid'})`], table: [], moon: null, set: setInfo, budget: { used, max: maxPoints } };
   }
 
+  // the other filters stand in the table as the target's choice rates them (the standard night), not tonight's Moon
+  if (choice) {
+    const topOf = (f: string) => Math.max(0, ...scored.filter((c) => c.g.filter.name === f).map((c) => c.merit));
+    const own = topOf(choice.filter);
+    const tops = new Map(wantedFilters.map((f) => [f, topOf(f)]));
+    // never above the choice: a filter kept within the restart margin is still the one to collect with
+    scored = scored.map((c) => {
+      const f = c.g.filter.name;
+      const top = tops.get(f) ?? 0;
+      return f === choice.filter || !(top > 0) ? c : { ...c, merit: (c.merit / top) * own * Math.min(1, choice.relative[f] / choice.relative[choice.filter]) };
+    });
+  }
+  // until every filter is measured the model's filter stands, when it is a measured one: the first point shot does not decide
+  const first = choice?.filter ?? filterName(rig, i.model.settings.filter);
+  const own = scored.filter((c) => c.g.filter.name === first && c.merit > 0);
+  const pickable = own.length ? own : scored;
+
   // the best: measured merit, near-ties to the shorter sub (more frames, less to lose to a gust or a cloud)
-  const best0 = Math.max(...scored.map((c) => c.merit));
-  const pool = scored.filter((c) => c.merit >= TIE * best0).sort((a, b) => Number(b.tested) - Number(a.tested) || a.t - b.t);
+  const best0 = Math.max(...pickable.map((c) => c.merit));
+  const pool = pickable.filter((c) => c.merit >= TIE * best0).sort((a, b) => Number(b.tested) - Number(a.tested) || a.t - b.t);
   const best = pool[0];
   const table = [...scored]
     .sort((a, b) => b.merit - a.merit)
@@ -551,7 +747,7 @@ export function solveQuality(i: QualityInput): QualityAnswer {
   }
   // a filter of the program never measured in this set (auto)
   for (const fName of wantedFilters) {
-    if (!valid.some((s) => filterName(rig, s.filter) === fName)) addMore({ filter: fName, gain: best.g.gain, subS: best.t, why: `${fName} not measured on this target yet` });
+    if (!everMeasured.has(fName)) addMore({ filter: fName, gain: best.g.gain, subS: best.t, why: `${fName} not measured on this target yet` });
   }
 
   // the Moon: measured scattering, and what it does to the block through the chosen filter
@@ -572,13 +768,15 @@ export function solveQuality(i: QualityInput): QualityAnswer {
   const setMoonUp = best.g.samples.some((s) => (s.cond.moonAltDeg ?? -90) > 0);
   const blockMoonUp = slices.some((s) => (s.moon?.altDeg ?? -90) > 0);
   if (Math.abs(dMag) > REFRESH_SKY_DMAG && !(best.g.moonKMeasured && setMoonUp !== blockMoonUp)) refresh.push(`the block's sky through ${best.g.filter.name} is ${r2(Math.abs(dMag))} mag ${dMag < 0 ? 'brighter' : 'darker'} than any measurement${blockMoonUp && !setMoonUp ? ' (the Moon is up now)' : ''}`);
+  if (agedFilters.includes(best.g.filter.name)) refresh.push(`its ${best.g.filter.name} measurements are over ${VALID_DAYS} days old`);
   if (rig.mount === 'alt-az' && Math.abs(dAlt) > REFRESH_ALT_DEG) refresh.push(`the target is ${Math.round(Math.abs(dAlt))}° ${dAlt < 0 ? 'lower' : 'higher'} than when measured`);
 
   const nights = sits.length > 1 ? ` over ${sits.length} sittings` : '';
   why.push(`measured: ${valid.length} cohort(s)${nights}, newest ${new Date(setInfo.at).toISOString().slice(0, 16).replace('T', ' ')} UTC${invalid.length ? `, ${invalid.length} spoiled (${invalidList.map((x) => `${x.filter} ${x.subS}s`).join(', ')})` : ''}`);
   why.push(`${best.g.filter.name}${rig.gainSettable ? ` gain ${best.g.gain}` : ''} ${best.t}s: the most SNR per hour from the measured sky (${best.g.setSkyMag !== null ? `${r2(best.g.setSkyMag)} mag/arcsec² there` : 'its level'}), read noise ${r2(best.g.rnE)} e⁻ and stars${best.tested ? '' : ' (interpolated between tested subs)'}`);
   const otherF = table.find((r) => r.filter !== best.g.filter.name);
-  if (otherF) why.push(`${otherF.filter}: ${Math.round(otherF.relative * 100)}% of the rate at its best (${otherF.subS}s)`);
+  if (otherF && choice) why.push(`${choice.filter} is this target's filter whatever the night's Moon: under a moonless sky ${filterCompare(choice)}${choice.basis === 'moonless' ? ', measured through both' : ' (not measured moonless through every filter on this target yet)'}`);
+  else if (otherF) why.push(`${otherF.filter}: ${Math.round(otherF.relative * 100)}% of the rate at its best (${otherF.subS}s)`);
   if (capFactor !== 1) why.push(`the stars held ${capFactor > 1 ? 'longer' : 'less long'} than the model's trailing limit (×${r2(capFactor)})`);
   if (moon.deltaMagBlock) why.push(`the Moon brightens the block's sky by ${Math.abs(moon.deltaMagBlock)} mag through ${best.g.filter.name} (${moon.basis})`);
   if (more.length) why.push(`not settled: ${more.map((p) => p.why).join('; ')}`);
@@ -597,13 +795,17 @@ export function solveQuality(i: QualityInput): QualityAnswer {
     ...(dMag < 0 && n.below !== undefined ? [{ filter: best.g.filter.name, gain: best.g.gain, subS: n.below, why: 'a brighter sky: a shorter sub' }] : n.above !== undefined ? [{ filter: best.g.filter.name, gain: best.g.gain, subS: n.above, why: 'a longer sub' }] : []),
     ...(wantedFilters.length > 1 ? [{ filter: wantedFilters.find((f) => f !== best.g.filter.name)!, gain: best.g.gain, subS: best.t, why: 'the other filter under the sky now' }] : []),
   ].slice(0, REFRESH_POINTS_MAX);
-  if (status === 'established' && refresh.length) {
+  if (!anyRecent && initialPoints(i).length) {
+    // nothing recent: a new set, collected meanwhile with what the old one said
+    status = 'needed';
+    points = initialPoints(i);
+  } else if (status === 'established' && refresh.length) {
     status = 'refresh';
     points = refreshPoints;
   } else if (budgetLeft <= 0 && (beyondUp || beyondDown) && !best.tested) {
     why.push('the point budget is spent: the best is extrapolated');
   }
-  const unmeasuredFilters = wantedFilters.filter((fName) => !valid.some((s) => filterName(rig, s.filter) === fName));
+  const unmeasuredFilters = wantedFilters.filter((fName) => !everMeasured.has(fName));
   return { status, settings: { filter: best.g.filter.name, gain: best.g.gain, subS: best.t }, points, refreshPoints, why, table: table.slice(0, 12), moon, set: setInfo, budget: { used, max: status === 'refresh' ? used + REFRESH_POINTS_MAX : maxPoints }, unmeasuredFilters };
 }
 

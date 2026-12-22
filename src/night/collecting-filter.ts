@@ -1,6 +1,6 @@
 /**
  * The filter each "auto" program target is being collected through: the collection quality
- * engine's measured choice, as the night plan last solved it. Subs through different filters do
+ * engine's measured choice (quality.ts chooseFilter: the target's, whatever the Moon), as the night plan last solved it. Subs through different filters do
  * not stack together, so a target's progress towards its goal counts only this filter's
  * (progress.ts). Without it, the Soul Nebula's 11.75 h of LP still counted towards its goal after
  * the engine moved it to IRCUT (S50 Pro, 2026-11-30).
