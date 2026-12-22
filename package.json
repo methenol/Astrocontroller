@@ -2,7 +2,7 @@
   "name": "astrocontroller",
   "version": "0.1.0",
   "private": true,
-  "description": "AI-driven control of a DWARFLAB Dwarf 3 smart telescope: MCP server, live web UI, and an Oh My Pi agent.",
+  "description": "Planning and unattended imaging for smart telescopes (DWARFLAB, ZWO Seestar): by a built-in autopilot, an optional LLM agent, or by hand.",
   "type": "module",
   "license": "MIT",
   "engines": {
