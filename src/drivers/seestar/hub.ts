@@ -18,7 +18,7 @@ import { autoStretch, toJpeg } from '../../media/images.js';
 import { displayJpeg } from '../../mcp/tools/common.js';
 import type { VideoHub } from '../../web/telescope.js';
 import type { Seestar } from './device.js';
-import { frameImage, JPEG_SOI, type Camera, type Frame } from './frames.js';
+import { frameImage, IMG_TYPE, isLive, JPEG_SOI, type Camera, type Frame } from './frames.js';
 import type { GrabKind } from './image-link.js';
 
 const log = logger('seestar.live');
@@ -33,6 +33,8 @@ const RTSP_KILL_MS = 3_000;
 const STACK_POLL_MS = 30_000;
 const STACK_GRAB_TIMEOUT_MS = 20_000;
 const STACK_MAX_SIZE = 1600;
+/** a stack frame pushed this recently makes the get_stacked_img poll unnecessary */
+const STACK_PUSHED_FRESH_MS = 3 * 60_000;
 const RTSP_MODES = new Set(['moon', 'planet']);
 
 /** A camera's live picture. */
@@ -179,17 +181,33 @@ export class SeestarCameraSource extends Source {
   }
 }
 
-/** The stacked image, fetched from the tele's picture socket as the stack grows. */
+/**
+ * The stacked image. While a stack runs, the tele's picture socket pushes the stack itself as its
+ * live JPEG (the Seestar app shows the same): those frames are the feed. get_stacked_img is asked
+ * for only when none has come lately (a viewer that joins mid-stack, a stack with the stream
+ * paused). It alone left the view black: from 2026-12-21 03:08 UTC the S30 Pro (firmware 10.03, over
+ * ZWO) stopped answering it at all, while the tele view showed the growing stack.
+ */
 export class SeestarStackSource extends Source {
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
+  private pushedAt = 0;
   private readonly onEvent = (e: { Event?: string; state?: unknown }) => {
     if (this.running && e.Event === 'Stack' && (e.state === 'frame_complete' || e.state === 'working')) void this.poll();
+  };
+  private readonly onTeleFrame = (f: Frame, kind: GrabKind | null) => {
+    // a grab's answer is the poll's own; a RAW frame (a tool's sub) is not the stack
+    if (kind || !this.running || !this.scope.isStacking() || !f.payload.subarray(0, 2).equals(JPEG_SOI)) return;
+    if (f.header.imgType !== IMG_TYPE.jpegStack && !isLive(f.header)) return;
+    this.pushedAt = Date.now();
+    this.note = null;
+    this.frame(f.payload);
   };
 
   constructor(private readonly scope: Seestar) {
     super('stack');
     scope.on('event', this.onEvent);
+    scope.images.tele.on('frame', this.onTeleFrame);
   }
 
   protected startSource(): void {
@@ -213,6 +231,7 @@ export class SeestarStackSource extends Source {
 
   shutdown(): void {
     this.scope.off('event', this.onEvent);
+    this.scope.images.tele.off('frame', this.onTeleFrame);
     this.forceStop();
   }
 
@@ -220,6 +239,8 @@ export class SeestarStackSource extends Source {
     const st = this.scope.state;
     if (this.busy || !st.connected || st.released) return;
     if (!this.scope.isStacking() && !st.stack.stacked) return;
+    // the pushed stack frames are coming: no need to pull a (bin-1, large) stacked image as well
+    if (this.scope.isStacking() && Date.now() - this.pushedAt < STACK_PUSHED_FRESH_MS) return;
     // paused: no stacked image over the link either (a bin-1 stack is tens of MB)
     if (this.scope.streamPaused) {
       this.note = 'live stream paused (press play to resume)';
