@@ -16,7 +16,7 @@
  *   or Starfront's autonomous nights do when the roof opens (agent/starfront.ts).
  */
 import { pickDevice } from '../astro/acquisition/devices.js';
-import { driverSteps } from './procedure.js';
+import { driverSteps, type TargetSettings } from './procedure.js';
 import { refocusDue } from '../astro/focus-model/index.js';
 import { existingProject, ensureProject, isMosaicOn, loadProjects, mosaicProgress, panelFilters, parentKey, type MosaicProject } from './mosaics.js';
 import fs from 'node:fs';
@@ -39,7 +39,7 @@ import { addTarget, loadProgram, loadSettings, setEstimatedGoal, type PlanSettin
 import { generalGoalMin, goalForSnr, noteRigFacts, snrAfter, snrLevel, snrRate } from '../astro/acquisition/snr-goal.js';
 import { planWindow, nightKey, journalNight, hm, dur, type PlanWindow } from './clock.js';
 import { buildCalendar, type CalendarOptions } from './calendar.js';
-import { solveNight, alternatesAt, rankCandidates, quadrantOf, SLOT_MIN, type Block, type BlockTarget, type Candidate, type Hold, type Quadrant, type Solved, type Alternate, type SolveInput, type TargetAdvice } from './solver.js';
+import { solveNight, alternatesAt, rankCandidates, quadrantOf, SLOT_MIN, type Block, type BlockTarget, type Candidate, type Hold, type HoldBy, type Quadrant, type Solved, type Alternate, type SolveInput, type TargetAdvice } from './solver.js';
 import { collected, learn, type Learned } from './progress.js';
 import { loadCollectingFilters, recordCollectingFilters } from './collecting-filter.js';
 import { qualityFor, targetFilter, targetInfo, type TargetFilter as OwnFilter, type FactsSource, type LiveFacts } from '../astro/acquisition/index.js';
@@ -150,6 +150,40 @@ export interface TargetFilter {
   maxSizeArcmin?: number;
 }
 
+/** What the plan wants done now, typed: the instruction is this in the driver's words, the autopilot acts on it. */
+export type PlanAction =
+  /** nothing to collect: before or after the night, or no usable target; `until` when that changes */
+  | { kind: 'wait'; why: 'before' | 'after' | 'no-target' | 'weather'; until: number | null }
+  /** the focus-calibration block on its field */
+  | { kind: 'calibrate'; gotoName: string; displayName: string; until: number; running: boolean }
+  /** the scope is on the block's target */
+  | { kind: 'stay'; target: ActionTarget; until: number }
+  /** go to the block's target; `leaving` is what the scope is on instead */
+  | { kind: 'target'; target: ActionTarget; until: number; leaving: string | null };
+
+export interface ActionTarget {
+  key: string;
+  name: string;
+  gotoName: string;
+  displayName: string;
+  /** what to collect with, and whether it must be measured first */
+  settings: TargetSettings;
+  /** worked panel by panel, or by the firmware's own mosaic */
+  mosaic?: { projectId: string; execution: string };
+  /** the forecast is below the floor over the block (advisory) */
+  cloudsForecast: boolean;
+}
+
+/** What the journal says about the stack running now, typed (sessionChecks renders it for the agent). */
+export interface SessionChecks {
+  /** none: no focus recorded this session; due: the focus model or the age and temperature say so */
+  focus: 'ok' | 'none' | 'due';
+  focusWhy?: string;
+  /** most of the last frames were rejected */
+  rejecting: { rejected: number; frames: number; from: number; to: number } | null;
+  lines: string[];
+}
+
 export interface NowView {
   night: string;
   phase: 'before' | 'night' | 'after';
@@ -160,6 +194,7 @@ export interface NowView {
   /** what the scope is on now, from the journal */
   scopeOn: string | null;
   onPlan: boolean | null;
+  action: PlanAction;
   instruction: string;
 }
 
@@ -1007,7 +1042,7 @@ export class PlanService extends SafeEmitter {
    * - a cloud drifts with the wind, not with the sky: nothing is learned about the site, and the
    *   target is held for a while (minutes, or HOLD_DEFAULT_MIN) and then tried again.
    */
-  async obscured(ref: string, o: { cause?: Hold['cause']; minutes?: number; until?: number; reason?: string; by: 'user' | 'agent' }): Promise<{ hold: Hold; now: NowView }> {
+  async obscured(ref: string, o: { cause?: Hold['cause']; minutes?: number; until?: number; reason?: string; by: HoldBy }): Promise<{ hold: Hold; now: NowView }> {
     const t = this.resolve(ref);
     if (!t) throw new Error(`"${ref}" is neither in the program, the catalog nor tonight's plan`);
     const site = this.site();
@@ -1030,7 +1065,7 @@ export class PlanService extends SafeEmitter {
       } else note = soon.altitude < aa.altitude ? `setting (${side}): it only sinks further behind the obstruction, out for the rest of the night` : 'does not clear the obstruction before the plan ends';
       if (given === null) until = clear ? clear.getTime() : null;
     } else {
-      until = this.weatherHoldUntil(now, until, o.by);
+      until = this.weatherHoldUntil(now, until, o.by, cause);
       note = `${cause === 'cloud' ? 'cloud' : 'held'}: tried again at ${hm(until)}`;
     }
     const hold = this.addHold({ kind: 'hold', target: t.key, displayName: t.displayName, from: now, until, reason: o.reason ?? `obscured (${cause})`, note, by: o.by, cause, markedAlt: Math.round(aa.altitude * 10) / 10, markedAz: Math.round(aa.azimuth) });
@@ -1039,12 +1074,13 @@ export class PlanService extends SafeEmitter {
   }
 
   /** when a cloud / sky hold ends: what was asked, else the default; the agent's never past its cap */
-  private weatherHoldUntil(now: number, asked: number | null, by: 'user' | 'agent'): number {
+  private weatherHoldUntil(now: number, asked: number | null, by: HoldBy, cause: Hold['cause'] = 'cloud'): number {
     const until = asked ?? now + HOLD_DEFAULT_MIN * 60e3;
-    return by === 'agent' ? Math.min(until, now + AGENT_WEATHER_HOLD_MAX_MIN * 60e3) : until;
+    // the autopilot's longer holds are for a target that keeps failing: a cloud is looked at again as soon as the agent would
+    return by === 'agent' || (by === 'autopilot' && cause === 'cloud') ? Math.min(until, now + AGENT_WEATHER_HOLD_MAX_MIN * 60e3) : until;
   }
 
-  async skip(ref: string, o: { reason?: string; by: 'user' | 'agent' }): Promise<Hold> {
+  async skip(ref: string, o: { reason?: string; by: HoldBy }): Promise<Hold> {
     const t = this.resolve(ref);
     if (!t) throw new Error(`"${ref}" is not known`);
     const hold = this.addHold({ kind: 'skip', target: t.key, displayName: t.displayName, from: this.now(), until: null, reason: o.reason ?? 'skipped tonight', by: o.by });
@@ -1053,7 +1089,7 @@ export class PlanService extends SafeEmitter {
   }
 
   /** Put a target in a time (default: from now for the minimum block). It need not be in the program. */
-  async pin(ref: string, o: { from?: number; until?: number; reason?: string; by: 'user' | 'agent'; addToCandidates?: boolean }): Promise<Hold> {
+  async pin(ref: string, o: { from?: number; until?: number; reason?: string; by: HoldBy; addToCandidates?: boolean }): Promise<Hold> {
     const t = this.resolve(ref);
     if (!t) throw new Error(`"${ref}" is not known`);
     const from = o.from ?? this.now();
@@ -1069,7 +1105,7 @@ export class PlanService extends SafeEmitter {
     return hold;
   }
 
-  async skyHold(quadrant: Quadrant, o: { minutes?: number; until?: number; reason?: string; by: 'user' | 'agent' }): Promise<Hold> {
+  async skyHold(quadrant: Quadrant, o: { minutes?: number; until?: number; reason?: string; by: HoldBy }): Promise<Hold> {
     const now = this.now();
     const until = this.weatherHoldUntil(now, o.until ?? (o.minutes ? now + o.minutes * 60e3 : null), o.by);
     const hold = this.addHold({ kind: 'sky', quadrant, from: now, until, reason: o.reason ?? `the ${quadrant} sky is out (cloud)`, by: o.by, cause: 'cloud' });
@@ -1111,17 +1147,29 @@ export class PlanService extends SafeEmitter {
     const phase: NowView['phase'] = at < plan.window.start ? 'before' : at >= plan.window.end ? 'after' : 'night';
     const onPlan = block?.target && scopeOn ? targetKey(scopeOn) === block.target.key : null;
     const minutesLeft = block ? Math.round((block.end - at) / 60e3) : null;
-    const go = (b: Block) => {
-      const acq = b.target!.advice?.acquisition;
+    const actionTarget = (b: Block): ActionTarget => {
+      const t = b.target!;
+      const acq = t.advice?.acquisition;
       const q = acq?.quality;
       const measure = q && (q.status === 'needed' || q.status === 'more' || q.status === 'refresh') ? q.status : undefined;
-      return driverSteps().target(b.target!.gotoName, { filter: b.target!.filter, subS: acq?.subS, gain: acq?.gain, gainFixed: config.telescope.driver === 'seestar', measure, name: b.target!.name, dark: acq?.dark ?? undefined });
+      return {
+        key: t.key,
+        name: t.name,
+        gotoName: t.gotoName,
+        displayName: t.displayName,
+        settings: { filter: t.filter, subS: acq?.subS, gain: acq?.gain, gainFixed: config.telescope.driver === 'seestar', measure, name: t.name, dark: acq?.dark ?? undefined },
+        mosaic: t.mosaic ? { projectId: t.mosaic.projectId, execution: t.mosaic.execution } : undefined,
+        cloudsForecast: !!b.clouds,
+      };
     };
+    const go = (t: ActionTarget) => driverSteps().target(t.gotoName, t.settings);
     // a focus calibration still to come before the next target: it is the agent's next job, not the target
     const nextCal = blocks.find((b) => b.kind === 'calibration' && b.calibration && !b.past && b.start > at && (!next || b.start <= next.start)) ?? null;
     const calNote = (b: Block) => `the focus calibration (${hm(b.start)}–${hm(b.end)}) on ${b.calibration!.field.displayName} near the zenith — this telescope's filter focus offsets still need measuring; placed in ${b.calibration!.why}`;
+    let action: PlanAction;
     let instruction: string;
     if (phase === 'before') {
+      action = { kind: 'wait', why: 'before', until: plan.window.start };
       const first = blocks.find((b) => (b.kind === 'target' || (b.kind === 'calibration' && b.calibration)) && !b.past && b.end > at);
       if (first?.kind === 'calibration') {
         const after = blocks.find((b) => b.kind === 'target' && !b.past && b.start >= first.end);
@@ -1130,27 +1178,36 @@ export class PlanService extends SafeEmitter {
         const cal = blocks.find((b) => b.kind === 'calibration' && b.calibration && !b.past && b.end > at);
         instruction = `The plan starts at ${hm(plan.window.start)} with ${first?.target ? `${first.target.displayName} (${hm(first.start)}–${hm(first.end)})` : 'no target'}${cal ? `; ${calNote(cal)}` : ''}. Nothing is stacked before then; get ready (connect, open the arm).`;
       }
-    } else if (phase === 'after') instruction = "The plan's night has ended.";
-    else if (block?.kind === 'calibration' && block.calibration) {
+    } else if (phase === 'after') {
+      action = { kind: 'wait', why: 'after', until: null };
+      instruction = "The plan's night has ended.";
+    } else if (block?.kind === 'calibration' && block.calibration) {
       const c = block.calibration;
       const j = calibrationJob();
+      action = { kind: 'calibrate', gotoName: c.field.gotoName, displayName: c.field.displayName, until: block.end, running: j?.status === 'running' };
       const then = next?.target ? `; then ${next.target.displayName} at ${hm(next.start)}` : '';
       if (j?.status === 'running') instruction = `Focus calibration running on ${j.field ?? c.field.displayName} (${j.done}/${j.planned} sweeps${j.current ? `, now ${j.current}` : ''}): wait for it (focus_offsets action=status); no stack, GoTo or focus meanwhile${then}.`;
       else instruction = `Focus calibration now (${hm(block.start)}–${hm(block.end)}, ${dur(minutesLeft ?? 0)} left): the filter focus offsets of this telescope, measured on ${c.field.displayName} near the zenith (alt ${Math.round(c.field.altDeg)}°) — ${driverSteps().calibrate(c.field.gotoName)}${then}.`;
     } else if (!block || block.kind !== 'target') {
       // 'weather' blocks come only from plans solved before the forecast floor became advisory
+      action = { kind: 'wait', why: block?.kind === 'weather' ? 'weather' : 'no-target', until: block?.end ?? next?.start ?? null };
       const why = block?.kind === 'weather' ? 'the forecast is below the floor' : 'no target is usable';
       instruction = `${why} until ${block ? hm(block.end) : '?'}${nextCal ? `; then ${calNote(nextCal)}` : ''}${next?.target ? `; then ${next.target.displayName} at ${hm(next.start)}` : ''}. Check the sky (sky_check) and, if part of it is clear, night_plan action=alternates.`;
     } else if (onPlan) {
+      action = { kind: 'stay', target: actionTarget(block), until: block.end };
       instruction = `On plan: ${block.target!.displayName} until ${hm(block.end)} (${dur(minutesLeft ?? 0)} left)${nextCal ? `; then the focus calibration at ${hm(nextCal.start)}` : ''}${next?.target ? `; next ${next.target.displayName} at ${hm(next.start)}` : ''}.`;
     } else if (scopeOn) {
-      instruction = `The scope is on ${scopeOn} but the plan says ${block.target!.displayName} since ${hm(block.start)} (until ${hm(block.end)}): ${driverSteps().stop}, then ${go(block)}. If ${block.target!.displayName} is clouded: night_plan action=obscured target=${block.target!.gotoName} cause=cloud; blocked by something on the ground: cause=obstruction.`;
+      const target = actionTarget(block);
+      action = { kind: 'target', target, until: block.end, leaving: scopeOn };
+      instruction = `The scope is on ${scopeOn} but the plan says ${block.target!.displayName} since ${hm(block.start)} (until ${hm(block.end)}): ${driverSteps().stop}, then ${go(target)}. If ${block.target!.displayName} is clouded: night_plan action=obscured target=${block.target!.gotoName} cause=cloud; blocked by something on the ground: cause=obstruction.`;
     } else {
-      instruction = `Now: ${block.target!.displayName} (${hm(block.start)}–${hm(block.end)}, ${dur(minutesLeft ?? 0)} left): ${go(block)}.`;
+      const target = actionTarget(block);
+      action = { kind: 'target', target, until: block.end, leaving: null };
+      instruction = `Now: ${block.target!.displayName} (${hm(block.start)}–${hm(block.end)}, ${dur(minutesLeft ?? 0)} left): ${go(target)}.`;
     }
     if (phase === 'night' && block?.target && block.clouds) instruction += ` Clouds forecast (${block.clouds.sky}/100, below the ${block.clouds.floor}/100 floor; advisory): sky_check first; if ${block.target.displayName} is obscured, night_plan action=obscured target=${block.target.gotoName} cause=cloud for an alternate.`;
     if (phase === 'night' && block?.target?.notes) instruction += ` Owner's note on it: ${block.target.notes}`;
-    return { night: plan.night, phase, at, block, next, minutesLeft, scopeOn, onPlan, instruction };
+    return { night: plan.night, phase, at, block, next, minutesLeft, scopeOn, onPlan, action, instruction };
   }
 
   /** The plan's lines in a duty sample. */
@@ -1179,7 +1236,7 @@ export class PlanService extends SafeEmitter {
     }
     const alts = v.block?.alternates ?? [];
     if (v.phase === 'night' && alts.length) lines.push(`- plan alternates now: ${alts.slice(0, 3).map((a) => `${a.gotoName} (${a.quadrant}, alt ${a.alt}°)`).join(', ')}`);
-    if (v.phase === 'night') lines.push(...this.sessionChecks(at));
+    if (v.phase === 'night') lines.push(...this.sessionChecks(at).lines);
     const holds = plan.holds.filter((h) => h.until === null || h.until > at);
     if (holds.length) lines.push(`- plan holds: ${holds.map((h) => `${h.kind} ${h.displayName ?? h.quadrant ?? ''}${h.until ? ` until ${hm(h.until)}` : ' for the night'}${h.note ? ` (${h.note})` : ''}`).join('; ')}`);
     return lines;
@@ -1189,18 +1246,21 @@ export class PlanService extends SafeEmitter {
    * What the journal says about the stack running now: a focus that is due (the temperature has
    * moved since it, or it is old), none at all, or a stack that is rejecting most of its frames.
    */
-  private sessionChecks(at: number): string[] {
+  sessionChecks(at = this.now()): SessionChecks {
+    const checks: SessionChecks = { focus: 'ok', rejecting: null, lines: [] };
     const act = this.d.active?.();
-    if (!act) return [];
+    if (!act) return checks;
     const s = act.session;
     const lastStart = [...s.marks].reverse().find((m) => m.kind === 'stack-start');
     const lastEnd = [...s.marks].reverse().find((m) => m.kind === 'stack-end');
-    if (!lastStart || (lastEnd && lastEnd.at > lastStart.at)) return [];
-    const out: string[] = [];
+    if (!lastStart || (lastEnd && lastEnd.at > lastStart.at)) return checks;
+    const out = checks.lines;
     const focus = [...s.marks].reverse().find((m) => m.kind === 'focus-done' || m.kind === 'finefocus-done');
     const tempAt = (t: number) => this.lastConditions?.(new Date(t))?.temperatureC;
-    if (!focus) out.push(`- focus: none recorded for ${s.displayName ?? s.target} tonight; if the stars look soft (analyze_subs): ${driverSteps().refocus}`);
-    else {
+    if (!focus) {
+      checks.focus = 'none';
+      out.push(`- focus: none recorded for ${s.displayName ?? s.target} tonight; if the stars look soft (analyze_subs): ${driverSteps().refocus}`);
+    } else {
       const ageMin = Math.round((at - focus.at) / 60e3);
       const t0 = tempAt(focus.at);
       const t1 = tempAt(at);
@@ -1208,9 +1268,15 @@ export class PlanService extends SafeEmitter {
       // the focus model, when it can tell: the fitted slope times the temperature change since the focus
       const model = refocusDue(focus.at, at);
       if (model) {
-        if (model.due) out.push(`- refocus due: ${model.line}; ${driverSteps().refocus}`);
+        if (model.due) {
+          checks.focus = 'due';
+          checks.focusWhy = model.line;
+          out.push(`- refocus due: ${model.line}; ${driverSteps().refocus}`);
+        }
       } else if ((dT !== null && Math.abs(dT) >= REFOCUS_DELTA_C) || ageMin >= REFOCUS_MAX_MIN) {
         const why = dT !== null && Math.abs(dT) >= REFOCUS_DELTA_C ? `the forecast temperature has ${dT < 0 ? 'fallen' : 'risen'} ${Math.abs(dT).toFixed(1)} °C since the focus at ${hm(focus.at)}` : `the last focus was ${dur(ageMin)} ago (${hm(focus.at)})`;
+        checks.focus = 'due';
+        checks.focusWhy = why;
         out.push(`- refocus due: ${why}${focus.value !== undefined ? ` at position ${focus.value}` : ''}; check analyze_subs, and if the stars have grown: ${driverSteps().refocus}`);
       }
     }
@@ -1221,10 +1287,11 @@ export class PlanService extends SafeEmitter {
       const kept = b.stacked - a.stacked;
       const rej = b.rejected - a.rejected;
       if (kept + rej >= REJECT_MIN_FRAMES && rej / (kept + rej) > REJECT_FLAG) {
+        checks.rejecting = { rejected: rej, frames: kept + rej, from: a.at, to: b.at };
         out.push(`- stack rejecting: ${rej} of the last ${kept + rej} frames rejected (${hm(a.at)}–${hm(b.at)}); look (view_camera, analyze_subs): cloud → night_plan action=obscured cause=cloud; trailing or wind → check tracking; soft stars → refocus`);
       }
     }
-    return out;
+    return checks;
   }
 
   /** Ranked targets to take instead of the plan's from a moment: other quadrants first. */

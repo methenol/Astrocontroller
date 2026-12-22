@@ -229,6 +229,8 @@ export const config = {
   },
   agent: {
     enabled: env.bool('AGENT_ENABLED', true),
+    /** who runs the nights until the profile's own switch is used (autopilot/controller.ts) */
+    nightController: env.oneOf('NIGHT_CONTROLLER', S.NIGHT_CONTROLLER.choices, S.NIGHT_CONTROLLER.default),
     /** Wake the agent to park, transfer and shut down when the telescope is plugged in to charge with sessions still on its SD card. */
     promptOnCharge: env.bool('PROMPT_TRANSFER_ON_CHARGE', S.PROMPT_TRANSFER_ON_CHARGE.default),
     /** Duty loop: default time between automatic wakes while on duty (the agent can pick 30 s–15 min per wake). */

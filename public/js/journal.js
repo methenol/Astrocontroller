@@ -145,7 +145,7 @@ function sessionCard(s) {
   const cell = (label, v) => (v == null || v === '' ? '' : `<div><span>${esc(label)}</span>${v}</div>`);
   const status = s.status === 'active' ? (s.id === data.active ? '<span class="badge uploading">now</span>' : '<span class="badge waiting">unfinished</span>') : s.status === 'done' ? '<span class="badge done">done</span>' : `<span class="badge ${s.status === 'failed' ? 'failed' : 'waiting'}">${esc(s.status)}</span>`;
   return `<div class="card jr-session">
-    <div class="row-head"><h3>${esc(s.displayName ?? s.target)}</h3>${status}${s.planned ? '<span class="badge">planned</span>' : '<span class="badge" title="not one of the night plan\'s blocks">unplanned</span>'}<span class="muted small">${esc(hm(s.startedAt))}–${s.endedAt ? esc(hm(s.endedAt)) : 'now'}${s.endReason ? ` · ${esc(s.endReason)}` : ''}</span></div>
+    <div class="row-head"><h3>${esc(s.displayName ?? s.target)}</h3>${status}${s.planned ? '<span class="badge">planned</span>' : '<span class="badge" title="not one of the night plan\'s blocks">unplanned</span>'}${s.controller ? `<span class="badge" title="who ran the night">${s.controller === 'autopilot' ? 'Autopilot' : 'Agent'}</span>` : ''}<span class="muted small">${esc(hm(s.startedAt))}–${s.endedAt ? esc(hm(s.endedAt)) : 'now'}${s.endReason ? ` · ${esc(s.endReason)}` : ''}</span></div>
     ${timeline(s)}
     <div class="jr-legend muted small"><span><i class="goto"></i>getting on target</span><span><i class="focus"></i>focus</span><span><i class="stack"></i>stacking</span><span><i class="rej"></i>rejections</span></div>
     <div class="jr-stats">

@@ -51,14 +51,14 @@ const TOTAL_CLOUD_WEIGHT = 0.85;
 /** 7Timer transparency from this value on is poor. */
 const POOR_TRANSPARENCY = 6;
 /** Effective cloud (%) from which the hour is cloudy, or partly cloudy. */
-const CLOUDY = 70;
+export const CLOUDY = 70;
 const PARTLY_CLOUDY = 30;
 /** Precipitation probability (%) → what is left of the score. */
 const RAIN_LIKELY = { pct: 50, keep: 0.2 } as const;
 const RAIN_CHANCE = { pct: 25, keep: 0.7 } as const;
 /** Gusts (km/h) → points off: the mount shakes in the first, subs smear in the second. */
 const STRONG_GUSTS = { kmh: 40, off: 40 } as const;
-const GUSTY = { kmh: 25, off: 15 } as const;
+export const GUSTY = { kmh: 25, off: 15 } as const;
 /** Dew-point spread (°C): fog under the first, dew on the optics under the second. */
 const FOG_SPREAD_C = 1.5;
 const DEW_SPREAD_C = 3;
@@ -68,9 +68,12 @@ const POOR_TRANSPARENCY_OFF = 10;
 const HAZE_KM = 5;
 const HAZE_OFF = 15;
 
+/** The cover that matters to a stack: thin high cloud counts for less. */
+export const effectiveCloud = (h: Pick<HourForecast, 'cloudLow' | 'cloudMid' | 'cloudHigh' | 'cloudTotal'>): number => Math.min(100, Math.max(h.cloudLow, h.cloudMid, h.cloudHigh * HIGH_CLOUD_WEIGHT, h.cloudTotal * TOTAL_CLOUD_WEIGHT));
+
 export function scoreHour(h: HourInputs, transparency?: number, u: UnitFormat = unitFormat('metric')): { score: number; issues: string[] } {
   const issues: string[] = [];
-  const effCloud = Math.min(100, Math.max(h.cloudLow, h.cloudMid, h.cloudHigh * HIGH_CLOUD_WEIGHT, h.cloudTotal * TOTAL_CLOUD_WEIGHT));
+  const effCloud = effectiveCloud(h);
   let score = 100 - effCloud;
   if (effCloud >= CLOUDY) issues.push(`cloudy (${h.cloudTotal}%)`);
   else if (effCloud >= PARTLY_CLOUDY) issues.push(`partly cloudy (${h.cloudTotal}%, low ${h.cloudLow}% / mid ${h.cloudMid}% / high ${h.cloudHigh}%)`);

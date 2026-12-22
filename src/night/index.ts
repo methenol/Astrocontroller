@@ -50,7 +50,7 @@ export function createNight(d: NightDeps): NightServices {
     const s = d.site();
     return s ? weather.conditionsAt(s, tz) : null;
   };
-  const recorder = new JournalRecorder({ journal, probe: d.probe, site: d.site, conditions, planBlockFor: (t, at) => plan?.blockFor(t, at) ?? null });
+  const recorder = new JournalRecorder({ journal, probe: d.probe, site: d.site, conditions, planBlockFor: (t, at) => plan?.blockFor(t, at) ?? null, controller: () => (d.duty.status().status === 'active' ? d.duty.controller : undefined) });
   plan = new PlanService({
     site: d.site,
     fovArcmin: d.fovArcmin,

@@ -68,12 +68,16 @@ export function fail(err: unknown): Result {
   return { isError: true, content: [{ type: 'text', text: `Error: ${msg}` }] };
 }
 
+/** Awaited before a tool runs, from the agent or the web UI: the autopilot lets go of the scope for one that uses it. */
+export const toolGate: { before: ((name: string, args?: unknown) => Promise<void>) | null } = { before: null };
+
 export function makeTool(server: McpServer): ToolFn {
   return (name, description, shape, fn) => {
     const run = async (args: never): Promise<Result> => {
       const started = Date.now();
       toolEvents.emit('call', { name, args, at: started });
       try {
+        await toolGate.before?.(name, args);
         const r = await fn(args);
         toolEvents.emit('done', { name, ok: !r.isError, ms: Date.now() - started });
         return r;

@@ -25,11 +25,34 @@ export interface MosaicDriver {
 
 const summary = (p: MosaicProject) => ({ project: p.id, target: p.displayName, layout: `${p.nx} × ${p.ny}`, execution: p.execution, overlapPct: Math.round(p.overlap * 100), orientation: p.orientation, filter: p.filter, goalPerPanelMin: Math.round(p.goalPerPanelS / 60), coverage: p.studio?.coveragePct });
 
+const panelProgressMap = (night: Pick<NightServices, 'journal'>) => {
+  const filters = new Map(panelFilters());
+  return collected(night.journal, { filterOf: (k) => filters.get(k) });
+};
+
+/** The panel of a mosaic to shoot now, and for how long (get_next_mosaic_panel). */
+export function nextMosaicPanel(night: Pick<NightServices, 'journal' | 'recorder'>, p: MosaicProject) {
+  const m = mosaicProgress(p, panelProgressMap(night));
+  const prog = findProgramTarget(p.name);
+  if (p.execution === 'native') return ({ project: p.id, execution: 'native', complete: m.complete, instruction: m.complete ? 'complete' : 'start_native_mosaic; the scope moves between its fields itself' });
+  const act = night.recorder.active();
+  const onPanel = act && parentKey(act.session.target) === p.targetKey ? p.panels.find((x) => targetKey(x.name) === targetKey(act.session.target)) : undefined;
+  const n = nextPanel(m, { currentId: onPanel?.id, keepCollecting: prog?.keepCollecting });
+  if (!n) return ({ project: p.id, complete: true, instruction: 'every panel has its integration: nothing more to shoot' });
+  return ({
+    project: p.id,
+    panel: n.panel.id,
+    goto: { name: n.panel.name, ra_hours: n.panel.raHours, dec_deg: n.panel.decDeg },
+    stack_minutes: n.stackMinutes,
+    stay: n.panel.id === onPanel?.id,
+    revisit: n.panel.revisit,
+    accepted_min: Math.round(n.panel.acceptedS / 60),
+    remaining_min: Math.round(n.panel.remainingS / 60),
+  });
+}
+
 export function registerMosaicTools(tool: ToolFn, night: NightServices, d: MosaicDriver): void {
-  const progressMap = () => {
-    const filters = new Map(panelFilters());
-    return collected(night.journal, { filterOf: (k) => filters.get(k) });
-  };
+  const progressMap = () => panelProgressMap(night);
   const context = async () => {
     const facts = await d.facts().catch(() => null);
     const mount: MountMode = facts?.eqMode === true ? 'eq' : facts?.eqMode === false ? 'altaz' : 'unknown';
@@ -119,24 +142,7 @@ export function registerMosaicTools(tool: ToolFn, night: NightServices, d: Mosai
     "The panel to shoot now: its name, position and how many minutes to stack before asking again. goto_target with exactly that name, ra_hours and dec_deg (the name is how the panel's sessions are counted), then start_stacking. A native project is started with start_native_mosaic instead.",
     { project: z.string().describe('a project id or target') },
     async ({ project }) => {
-      const p = need(project);
-      const m = mosaicProgress(p, progressMap());
-      const prog = findProgramTarget(p.name);
-      if (p.execution === 'native') return text({ project: p.id, execution: 'native', complete: m.complete, instruction: m.complete ? 'complete' : 'start_native_mosaic; the scope moves between its fields itself' });
-      const act = night.recorder.active();
-      const onPanel = act && parentKey(act.session.target) === p.targetKey ? p.panels.find((x) => targetKey(x.name) === targetKey(act.session.target)) : undefined;
-      const n = nextPanel(m, { currentId: onPanel?.id, keepCollecting: prog?.keepCollecting });
-      if (!n) return text({ project: p.id, complete: true, instruction: 'every panel has its integration: nothing more to shoot' });
-      return text({
-        project: p.id,
-        panel: n.panel.id,
-        goto: { name: n.panel.name, ra_hours: n.panel.raHours, dec_deg: n.panel.decDeg },
-        stack_minutes: n.stackMinutes,
-        stay: n.panel.id === onPanel?.id,
-        revisit: n.panel.revisit,
-        accepted_min: Math.round(n.panel.acceptedS / 60),
-        remaining_min: Math.round(n.panel.remainingS / 60),
-      });
+      return text(nextMosaicPanel(night, need(project)));
     },
   );
 

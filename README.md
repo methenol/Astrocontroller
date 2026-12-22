@@ -1,10 +1,10 @@
 # Astrocontroller
 
-An agentic harness for smart telescope operation and planning that can now be operated by a human. This project was created because I love good astro data almost as much as I need to sleep at night and wanted more measurements, visibility, and control than the first-party applications offer. 
+An agentic harness for smart telescope operation and planning that can now be operated by a human, or by no LLM at all. This project was created because I love good astro data almost as much as I need to sleep at night and wanted more measurements, visibility, and control than the first-party applications offer. 
 
-Astrocontroller puts a large language model on duty at your telescope. The model does not drive the mount or guess at exposures by itself: it is given a set of **deterministic tools** (an MCP server that controls the scope, measures frames, solves the night, reads the forecast and manages the data) and a web UI you share with it. You tell it what you want collected and how much it matters, and it runs the night: it points, focuses, stacks, watches the subs, reacts when something goes wrong, moves the data off the scope and hands it to processing. You can chat with it at any time, or ignore it and drive the scope by hand from the same page.
+Astrocontroller puts a large language model on duty at your telescope. The model does not drive the mount or guess at exposures by itself: it is given a set of **deterministic tools** (an MCP server that controls the scope, measures frames, solves the night, reads the forecast and manages the data) and a web UI you share with it. You tell it what you want collected and how much it matters, and it runs the night: it points, focuses, stacks, watches the subs, reacts when something goes wrong, moves the data off the scope and hands it to processing. You can chat with it at any time, or ignore it and drive the scope by hand from the same page. If you have no LLM, or do not want one near your telescope, [Autopilot](#autopilot-nights-without-an-llm) runs the same night plan without it.
 
-> **A hobby project inside a hobby.** I made this for myself, for the telescopes I own, and I am sharing it in case anyone wants to use it, build on it, or contribute. The vast majority of the code was written with AI assistance. It is not production software: there are rough edges, things that have only been exercised on my hardware, and parts that have never seen a clear sky. Technical knowledge is required to set it up and run it (Docker, `.env` files, a network you understand, and a vision-capable LLM you can point it at). If that sounds like you, welcome.
+> **A hobby project inside a hobby.** I made this for myself, for the telescopes I own, and I am sharing it in case anyone wants to use it, build on it, or contribute. The vast majority of the code was written with AI assistance. It is not production software: there are rough edges, things that have only been exercised on my hardware, and parts that have never seen a clear sky. Technical knowledge is required to set it up and run it (Docker, `.env` files, a network you understand, and, for the agent, a vision-capable LLM you can point it at). If that sounds like you, welcome.
 >
 > **Hosting a Seestar at Starfront Observatories?** Start with [Starfront Observatories: step-by-step setup](#starfront-observatories-step-by-step-setup), and see [Updating Astrocontroller](#updating-astrocontroller) to keep it current.
 >
@@ -33,6 +33,36 @@ While the agent is on duty it samples the scope on its own schedule and reacts t
 - **Dawn or the end time.** It stops, parks, transfers everything still on the card, confirms processing is queued, and writes the night up in the journal.
 
 You can talk to it the whole time. A message during its turn steers it at the next step, a queued message waits for the turn to end, and you can always take the controls yourself.
+
+## Autopilot: nights without an LLM
+
+The LLM is optional. **Autopilot** is a second controller that runs the same night plan with the same tools and measurements, by a fixed procedure and rules instead of a model. You add targets, press **Run tonight's plan**, and go to bed.
+
+**Switching.** Every profile has an **Agent | Autopilot** switch, in the bar on the Agent tab and at the top of the Plan tab. It is saved with the profile and needs no restart. Flip it during a night and the night is handed over: the one that has the scope lets go first, and a stack running on the plan's target is kept. One of them runs the night at a time. While Autopilot does, nothing wakes the agent, though you can still chat with it.
+
+**What it does,** for each target in the plan:
+
+1. **GoTo**, then a check that the target is really in view: the scope's plate solve on a Seestar, stars in the tele camera on a Dwarf.
+2. **Focus** from the learned focus model, checked on a frame, with a sweep when the model is not sure. It never stacks on a focus that was not confirmed.
+3. **Measure** the filter, gain and sub length when the plan asks for it, take a dark if one is missing (on a scope that can), and start the stack.
+4. **Watch it:** check the first subs, refocus when the temperature or the stars say so, and follow the plan to the next target.
+
+**When something is in the way,** it looks twice before it says why. Cloud is only recorded when it is seen and it lasts; a dark or starless frame alone is never called cloud. A blocked target is held and the planner gives another. A sky that is lost is waited for, for as long as the night lasts. Trailed subs are weighed against the forecast: passing gusts and cloud are left to the scope's own rejections, and the sub is shortened at most once per target, only when most frames are being lost and it is not going to pass.
+
+**If you use the scope yourself,** by a control, a tool or a request to the agent in chat, Autopilot holds off, and carries on 30 minutes after you last touched it or when you press **Resume**.
+
+**The Autopilot card** shows what it is doing and why, with **Pause** and **Skip target**. It is on the Plan tab and under the switch on the Agent tab, and is shown only while the switch is on Autopilot. It has:
+
+- **Decisions:** everything it decided, with the measurement, the forecast it was weighed with, and the frame it judged where one was saved.
+- **Pre-flight:** what is missing before you leave it alone (location, obstruction map, darks, battery, and so on).
+- **Settings and rules:** steps on or off, limits, and WHEN/THEN rules such as *when the battery is below 20%, stop and park*. No rule can override the E-Stop, Sun avoidance, a closed roof or the confirmed focus, and none can delete files.
+- **Shadow mode** (a setting, off by default): during agent nights it logs what Autopilot *would* have done, without sending anything to the scope. Turn it on in the card's settings, then switch back to Agent; its log is in the card when you next switch to Autopilot. It is a good way to judge it before you trust it.
+
+**When the target disappears mid-stack.** At each sample Autopilot checks that light still arrives. If the stars have faded below 35% of the target's first subs (Dwarf, from its raw subs), or the telescope rejects nine frames in ten for something other than trails (both brands), at two samples in a row, it stops the stack and looks. If the target is hidden at two looks, it is held and the plan's next one is taken; if it is in view, it is focused and collected again. The Seestar has only the second sign while it stacks, because its live preview is already processed and says nothing about brightness.
+
+**What it will not do.** It cannot follow an objective in your own words or the notes you write on a target (pre-flight lists the targets that have them). It does not do daytime, wildlife, Moon or planet sessions, or research. If it meets something no measurement covers, it holds that target, moves on, and says so in the log. An agent may work such a thing out.
+
+**Setting up without any LLM:** set `AGENT_ENABLED=false` in `.env` (or in one profile's extra variables) and leave the `LLM_*` lines as they are. The chat, Skills and Research are then hidden and Autopilot runs the nights.
 
 ## Maximizing what you collect
 
@@ -83,6 +113,7 @@ The first nights with a new scope spend some time measuring: focus sweeps, test 
 ## What you can do with it
 
 - **Put the agent on duty** with an objective and an end time (dawn, a time, or none), or run tonight's plan with one button.
+- **Leave the LLM out**: switch a telescope to [Autopilot](#autopilot-nights-without-an-llm), which runs the night plan by procedure and rules.
 - **Chat** with the agent: ask what last night did, have it research a target (SIMBAD, Wikipedia, a reference image framed to your field), ask it to image something, steer it mid-turn.
 - **Drive the scope by hand** from the same page: live tele and wide views, a joystick pad, focus controls including a star-sharpness sweep, mode and exposure, photo, burst, timelapse, record, stack, home, level, park, polar alignment.
 - **Keep a program** and let the Plan tab show you the solved night, each target's season, what tonight adds, why something is or is not scheduled, and what was held back and why.
@@ -125,7 +156,7 @@ On a phone the same page becomes one screen at a time, with a capture bar and a 
 | **DWARFLAB Dwarf 3** (STA mode on your LAN) | Primary target. Verified on hardware: control, both cameras, motors, focus, photo/video, live stacking, album, transfers, weather and planning, the agent end to end. Plate-solve GoTo, EQ polar alignment, Sun/Moon tracking, sentry mode and the star-focus sweep are implemented from the protocol and tested against simulators; see [Validation status](#validation-status). |
 | **ZWO Seestar S30 / S50 (and Pro)** on the LAN | Native JSON-RPC driver: live views, GoTo with plate solve, stacking, autofocus, focus sweep, park, album, transfers, obstruction survey, the duty loop and the agent. Verified on an S50 Pro. |
 | **Seestar over ZWO Telescope Network** (a remote or hosted scope) | Through the bundled, modified [seestar-portfwd](https://github.com/Phaeilo/seestar-portfwd) tunnel, supervised so the scope's single remote session is taken on Connect, released on Disconnect, reconnected when it drops, and never left occupied. Several remote Seestars at once. |
-| **Starfront Observatories** autonomous nights | For a Seestar hosted at Starfront: the roof opening wakes the agent, the night's duty starts before dark, the roof closing or dawn stops and parks it; nothing is transferred while the roof is open (Starfront asks that files wait for the morning), and the whole night is transferred once it closes, then the scope is released. Can be left on for weeks. |
+| **Starfront Observatories** autonomous nights | For a Seestar hosted at Starfront: the roof opening wakes the agent (or [Autopilot](#autopilot-nights-without-an-llm)), the night's duty starts before dark, the roof closing or dawn stops and parks it; nothing is transferred while the roof is open (Starfront asks that files wait for the morning), and the whole night is transferred once it closes, then the scope is released. Can be left on for weeks. |
 | **Processing** | Optional pairing with [AstroPhoto Studio](https://github.com/methenol/AstroPhoto-Studio) over its job API; the server reads the subs from the shared library (the NAS). |
 | **Planned** | DWARFLAB **Draco**, **ZWO ASIAIR**, and **NINA** as a driver for conventional rigs. I am limited to the hardware I have access to for testing, so these depend on access to the devices or on contributors who have them. |
 
@@ -137,6 +168,7 @@ Device specs for the Dwarf 3, Dwarf Mini, Seestar S30, S30 Pro, S50 and S50 Pro 
 
 - **An MCP server** (TypeScript, Node 22) exposes the telescope, the cameras, focus, planning, weather, image analysis, the night solver, the journal, the library and processing as tools. Other MCP clients can use it too (`http://<host>:8080/mcp`, Streamable HTTP).
 - **[Oh My Pi](https://github.com/can1357/oh-my-pi)** (`omp`, a fork of the Pi coding agent) runs headless as the agent against your own OpenAI-compatible, vision-capable LLM. Its workspace holds the agent's system prompt, skills and notes, which it updates as it goes to improve over time.
+- **Autopilot** (`src/autopilot`) carries out the night plan without an LLM, through the same functions the agent's tools call.
 - **A web UI** served as plain HTML/CSS/JS: live views, controls, the agent chat with reasoning and tool calls streamed live, the Plan, Journal, Tonight, Weather, Database, Stellarium, Album, Library, Skills and Log tabs, and a profile hub for several telescopes.
 - **Drivers** (`src/drivers/dwarf`, `src/drivers/seestar`) translate the shared tool set onto each telescope's protocol. A control a telescope cannot do is greyed out and says so.
 
@@ -147,7 +179,7 @@ Everything runs in Docker from one `docker-compose.yml`. The agent's data (`./da
 - **Technical comfort.** You will edit a `.env` file, run Docker Compose, read logs, and possibly extract a key from an APK. Nothing here is a one-click install.
 - **Docker** with Compose (Docker Engine on Linux, Docker Desktop on Windows and macOS).
 - **A telescope on your network** (Dwarf 3 in STA mode, or a Seestar on the LAN or on ZWO Telescope Network) and outbound internet for the forecast, the catalog services and the agent's research tools.
-- **A vision-capable LLM on an OpenAI-compatible chat-completions endpoint.** The agent looks at live frames, stacks and FITS subs, so vision is not optional. Any provider or local server that speaks the OpenAI API works (vLLM, llama.cpp, LM Studio, OpenRouter, OpenAI itself).
+- **For the agent, a vision-capable LLM on an OpenAI-compatible chat-completions endpoint.** Not needed for [Autopilot](#autopilot-nights-without-an-llm). The agent looks at live frames, stacks and FITS subs, so vision is not optional. Any provider or local server that speaks the OpenAI API works (vLLM, llama.cpp, LM Studio, OpenRouter, OpenAI itself).
   - **Self-hosted:** a Qwen3.8-27b class general-purpose model with at least 128k of context is the recommended minimum. Smaller models lose track of the procedures over a long night.
   - **Hosted:** tested with GPT-6 Terra and Luna as well.
 - **Close the official vendor app** while Astrocontroller is connected. A Dwarf drops every other control connection while the DWARFLAB app holds a session, and a Seestar serves one remote session at a time.
@@ -227,8 +259,8 @@ This section takes you from nothing to a Seestar at [Starfront Observatories](ht
 - **A computer that stays on all night.** It runs Astrocontroller and talks to the scope over the internet, so it does not need to be anywhere near Starfront. A home server, NAS, mini PC or desktop works; a laptop that goes to sleep does not. Linux, macOS and Windows all work (see [Installation](#installation)). It needs Docker, a few GB of free disk space for the containers, and room for your images.
 - **Your Seestar at Starfront, on your ZWO account.** This is the e-mail and password you sign in to the Seestar app with. If your account has more than one Seestar, you also need the serial number of the one at Starfront. The Seestar app shows it in the device's information.
 - **The Seestar app's Android `.xapk` (or `.apk`) download**, to extract the connection key from (Step 2). You need the Android file even if you use an iPhone. You also need **Python 3.11 or newer** to run the extractor.
-- **A vision-capable AI model** on an OpenAI-compatible endpoint: your own server, or a hosted provider such as OpenRouter or OpenAI. See [Requirements](#requirements).
-- **Your building number at Starfront** (optional but recommended). With it, Astrocontroller follows your own roof.
+- **A vision-capable AI model** on an OpenAI-compatible endpoint: your own server, or a hosted provider such as OpenRouter or OpenAI. See [Requirements](#requirements). **You can do without:** [Autopilot](#autopilot-nights-without-an-llm) runs autonomous nights with no AI model.
+- **Your building number at Starfront** (optional but recommended). With it, Astrocontroller follows your own roof. Set it if you use Autopilot: the agent can work out which roof is yours by looking up, and Autopilot does not try.
 - **The site's details:** Starfront's latitude, longitude and elevation (a map pin on the observatory is accurate enough), and its time zone. The Texas site is on Central time, `America/Chicago`.
 
 ### Step 1: Install Docker and download Astrocontroller
@@ -333,7 +365,7 @@ UNITS=metric
 
 **Your Seestar's optics: nothing to do.** Astrocontroller reads the model from the scope (S30, S30 Pro, S50 or S50 Pro) and takes the filters (IRCUT and LP), aperture and plate scale from its device file, so leave `PLAN_FILTERS`, `PLAN_APERTURE_MM`, `PLAN_PLATE_SCALE_ARCSEC` and `PLAN_READ_NOISE_E` empty. One choice is yours: if your scope runs in **EQ mode** on a wedge at Starfront, set `PLAN_MOUNT=eq`. The night plan's sub-length advice depends on it.
 
-**The AI model:**
+**The AI model** (no AI model? Add the line `AGENT_ENABLED=false`, skip this block, and Autopilot runs your nights):
 
 ```ini
 # your endpoint, e.g. https://openrouter.ai/api/v1 or http://192.168.1.50:8000/v1
@@ -421,6 +453,8 @@ There is no need to press **Run tonight's plan**. That button runs one night by 
 3. That is all. You can close the browser; Astrocontroller keeps running in Docker. Autonomous nights stay on across nights and across restarts of Astrocontroller until you press the button again.
 
 If you don't see **Auto nights**, the profile is not in Starfront mode. Go to **Profiles → Edit**, tick *Starfront mode*, and save.
+
+**Agent or Autopilot?** The switch in the same bar says who runs the nights, and what follows applies to both. Flipping it mid-night hands tonight over and stays for the nights after. On Autopilot there are two differences: it does not look up to confirm a roof, so it goes by Starfront's roof status and leaves the scope parked until its night begins; and if that status has not updated for 10 minutes, it stops and parks rather than guess.
 
 **What happens each night:**
 
@@ -516,6 +550,8 @@ Everything is in `.env` (copy `.env.example`; it documents every variable). The 
 | `PLAN_MIN_ALTITUDE_DEG`, `PLAN_BORTLE`, `PLAN_FILTERS`, `PLAN_APERTURE_MM`, `PLAN_READ_NOISE_E`, `PLAN_MOUNT`, `PLAN_GUIDED`, `PLAN_SKY_SQM`, `PLAN_DEVICE` | What the planner judges every target against. `PLAN_BORTLE` is the one number that moves every threshold until the sky has been measured. |
 | `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | Your OpenAI-compatible endpoint. |
 | `LLM_CONTEXT_WINDOW` / `LLM_MAX_TOKENS` / `REASONING_EFFORT` / `LLM_THINKING_FORMAT` / `LLM_VISION` | Model limits and request shape (`qwen` for Qwen on vLLM, `openai-responses` for OpenAI reasoning models). |
+| `AGENT_ENABLED` | `false` runs without an LLM: the chat, Skills and Research are hidden and Autopilot runs the nights. |
+| `NIGHT_CONTROLLER` | `agent` or `autopilot`: who runs a profile's nights. The same choice as the switch in the UI; whichever was changed last wins. |
 | `DUTY_INTERVAL_S` | Default time between duty samples (300). The agent can pick 30 s to 15 min per sample. |
 | `LIBRARY_PATH` / `DATA_PATH` / `WEB_PORT` / `PUID` / `PGID` | Where things live on the host and who owns them. |
 | `ASTROPHOTO_URL` and the other `ASTROPHOTO_*` | AstroPhoto Studio pairing (see below). Empty means processing off. |
@@ -586,6 +622,8 @@ Panels are planned as squares of the frame's short side unless the scope is in E
 **Cropping.** When a target spans at most `roiCropMaxFillPct` of the frame, the processing request carries `roi_crop_percent`: the percentage of the frame's width and height to keep, from the catalog size plus `roiCropMarginPct`, so there is room to frame it tighter afterwards. AstroPhoto Studio does the crop.
 
 ## Validation status
+
+**Autopilot** is new. Its decisions are tested over simulated nights (cloud, wind, trees, focus drift, a hung scope, roof closures, restarts, hand-overs) and its commands against simulated telescopes. Its reading of the wide camera was replayed over 444 night frames from three telescopes: it called no clear star field blocked and no frame cloud, and where it was unsure it said so, which was often on the Seestars' dark wide frames. **It has not yet run a night on a real telescope.** Try shadow mode first, and stay nearby for its first real night.
 
 **Dwarf 3** (firmware 1.5.3): connection, notifications and time/location sync; motors, joystick mapping and stop; both live streams and full-resolution grabs; every camera parameter read back from the device; photo, burst, video, autofocus, single-step and infinity focus; object tracking; album, FITS viewing and analysis, session listing and transfer with calibration frames; live stacking with the preview stream; weather, planning and lookup; the agent end to end with tool calls and vision. Plate-solve GoTo, real stacking captures, astro autofocus, EQ polar alignment, sentry mode, Sun/Moon tracking, timelapse and the star-focus pair are implemented from the protocol and tested against synthetic star fields and a simulated focuser; they had not all been exercised under a real sky when this was written.
 

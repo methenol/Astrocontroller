@@ -80,7 +80,7 @@ const NEEDS: Record<ControlAction['action'], [keyof Capabilities, string]> = {
   rgb: ['rgb', 'The ring light'],
 };
 
-export function controlRoutes({ scope, duty }: WebContext, dew?: DewAuto): Router {
+export function controlRoutes({ scope, duty, controller }: WebContext, dew?: DewAuto): Router {
   const api = express.Router();
 
   // the dew heater's Auto mode (dew-auto.ts): on by default, it keeps the heater on while dew is possible
@@ -115,6 +115,7 @@ export function controlRoutes({ scope, duty }: WebContext, dew?: DewAuto): Route
           if (alt < MIN_GOTO_ALTITUDE_DEG) throw badRequest(`${o.id} is below the horizon (altitude ${alt.toFixed(1)}°)`);
           const label = gotoLabel(o);
           duty.event(`the user started a GoTo to ${label} from the web UI`, true);
+          await controller?.userTook(`GoTo ${label}`);
           return { result: await scope.goto({ kind: 'position', label, raHours: o.raHours, decDeg: o.decDeg, oneClick: b.oneClick !== false }) };
         }
         case 'goto_sky': {
@@ -128,6 +129,7 @@ export function controlRoutes({ scope, duty }: WebContext, dew?: DewAuto): Route
           if (alt < MIN_GOTO_ALTITUDE_DEG) throw badRequest(`${t.label} is below the horizon (altitude ${alt.toFixed(1)}°)`);
           const framing = t.kind === 'catalog' && t.framed ? ` framed off-centre at RA ${sky.hoursToHms(t.raHours)} Dec ${sky.degToDms(t.decDeg)}` : '';
           duty.event(`the user started a GoTo to ${t.label}${framing} from the Stellarium tab`, true);
+          await controller?.userTook(`GoTo ${t.label}`);
           const go = t.kind === 'body' ? { kind: 'body' as const, body: t.body, label: t.label, oneClick } : { kind: 'position' as const, label: t.label, raHours: t.raHours, decDeg: t.decDeg, oneClick };
           return { result: await scope.goto(go), target: t.label };
         }
@@ -151,6 +153,7 @@ export function controlRoutes({ scope, duty }: WebContext, dew?: DewAuto): Route
           const able = astroAf ? scope.capabilities.autofocusAstro : gainOnly ? scope.capabilities.gain || scope.capabilities.exposure : scope.capabilities[cap];
           if (!able) throw unsupported(scope, astroAf ? 'Astro autofocus' : what);
           if (b.action === 'polar_align') duty.event('the user started an EQ polar alignment measurement from the web UI', true);
+          if (b.action !== 'settings') await controller?.userTook(b.action.replace(/_/g, ' '));
           const r = await scope.control(b);
           if (b.action === 'reboot') duty.event(`the user rebooted the telescope from the web UI (it reconnects in about a minute${scope.driver === 'dwarf' ? '; then motors_home and sync_time_and_location' : ''})`, true);
           if (b.action === 'shutdown') duty.event('the user shut the telescope down from the web UI', true);

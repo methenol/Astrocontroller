@@ -371,6 +371,7 @@ function renderCards() {
         p.seestar.starfront ? ['Building', p.seestar.building ? String(p.seestar.building) : 'unknown (the telescope checks the roof)'] : null,
         p.driver === 'seestar' && p.seestar.zwo ? ['ZWO key', p.keyFile ?? 'not set'] : null,
         ['Location', fmtLoc(p.location)],
+        p.controller ? ['Nights run by', p.controller === 'autopilot' ? 'Autopilot (no LLM)' : 'Agent'] : null,
         ['Status', p.active ? `${phaseText[s.phase]}${s.phase === 'failed' || s.phase === 'restarting' ? ` (${s.lastExit})` : ''}` : 'deactivated'],
       ].filter(Boolean);
       return el(

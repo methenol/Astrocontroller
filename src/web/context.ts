@@ -1,6 +1,7 @@
 /** What every web route module is given. */
 import type { AgentBridge } from '../agent/omp.js';
 import type { DutyLoop } from '../agent/duty.js';
+import type { Autopilot, NightController } from '../autopilot/index.js';
 import type { NightServices } from '../night/index.js';
 import { config, observerLocation, telescopeHostInfo } from '../config.js';
 import { withoutCredentials } from '../util/url.js';
@@ -14,6 +15,9 @@ export interface WebContext {
   duty: DutyLoop;
   /** the night plan, the program and the journal */
   night?: NightServices | null;
+  /** who runs the nights (the Agent / Autopilot switch), and the autopilot itself */
+  controller?: NightController | null;
+  autopilot?: Autopilot | null;
   /** the agent's tools (the driver's MCP server), which the web UI runs too: /api/tools */
   tools?: McpSpec;
   /** Send a message to every connected UI over the state socket. */
@@ -31,6 +35,8 @@ export function publicConfig(scope: WebTelescope) {
     nudgeCurve: scope.nudgeCurve ?? null,
     // Starfront's autonomous nights: offered on the agent tab only when this is on
     starfront: config.starfront.available,
+    // without the LLM the page hides what only it can do
+    agentEnabled: config.agent.enabled,
     telescope: host.host,
     telescopeHost: host,
     observer: loc ? { ...loc, timezone: config.observer.timezone } : null,

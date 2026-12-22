@@ -6,6 +6,8 @@ export const state = {
   agent: null,
   /** the duty loop status */
   duty: null,
+  /** who runs the nights (the Agent / Autopilot switch), and what the autopilot is doing */
+  controller: null,
   /** server config: telescopeHost, observer, minAltitude… */
   config: null,
   /** the chat history */

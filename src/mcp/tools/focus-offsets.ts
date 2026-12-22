@@ -18,12 +18,44 @@ export interface FocusOffsetContext {
   night?: NightServices | null;
 }
 
+const calibrationDevice = async (ctx: FocusOffsetContext) => {
+  const d = await ctx.calibration.device();
+  noteDevice(d.key, { label: d.label, reference: d.reference, filters: d.filters });
+  return d;
+};
+
+/** Start the bracketed sweeps on the field the scope is on (focus_offsets action=calibrate). */
+export async function beginCalibration(ctx: FocusOffsetContext, a: { field?: string; filters?: string[] }) {
+  const night = ctx.night ?? null;
+  const j = await startCalibration({
+    driver: ctx.calibration,
+    night: () => night?.nightOf() ?? new Date().toISOString().slice(0, 10),
+    field: a.field,
+    filters: a.filters,
+    note: (t) => {
+      const n = night?.nightOf();
+      if (n) night!.journal.event(n, 'focus', t, Date.now());
+    },
+    ended: () => night?.plan.changed('the focus calibration ended'),
+  });
+  night?.plan.changed('the focus calibration started');
+  return j;
+}
+
+/** Pass on tonight's calibration block (focus_offsets action=skip): the plan goes on with collection. */
+export async function skipCalibration(ctx: FocusOffsetContext, reason?: string): Promise<string> {
+  const d = await calibrationDevice(ctx);
+  if (calibrating()) throw new Error('a calibration is running: action=cancel stops it (what it measured so far is kept)');
+  const night = ctx.night?.nightOf() ?? new Date().toISOString().slice(0, 10);
+  const why = reason ?? 'skipped';
+  recordAttempt(d.key, { id: `fo-skip-${Date.now().toString(36)}`, at: Date.now(), endedAt: Date.now(), night, status: 'skipped', valid: 0, note: `skipped: ${why}` });
+  if (ctx.night) ctx.night.journal.event(night, 'focus', `focus offset calibration skipped tonight: ${why}`, Date.now());
+  ctx.night?.plan.changed('the focus calibration was skipped');
+  return why;
+}
+
 export function registerFocusOffsetTools(tool: ToolFn, ctx: FocusOffsetContext): void {
-  const device = async () => {
-    const d = await ctx.calibration.device();
-    noteDevice(d.key, { label: d.label, reference: d.reference, filters: d.filters });
-    return d;
-  };
+  const device = () => calibrationDevice(ctx);
   tool(
     'focus_offsets',
     "The filter focus offsets of this telescope: how far the best focus through each filter lies from the best focus through the reference filter (the Seestar's IRCUT, the Dwarf's VIS), measured once and then applied by itself whenever the tele filter changes (set_camera_setting filter, live_stacking filter=, the quality probe): the focuser moves by the difference so a focus found through one filter stays the best through the other. action status: the offsets, how well each is known, and whether the planner still schedules a calibration. action calibrate: on the night plan's focus-calibration block, once the scope is on its star field near the zenith and focused (autofocus, star_focus) — reference, filter, reference … sweeps in the background (~5 sweeps, the Dwarf ~45 min, the Seestar ~15); poll action=status until done; the plan moves on by itself. action convert: position through from_filter → the equivalent through to_filter. action skip reason=<why>: pass on tonight's calibration block (clouded, the field blocked) — the plan goes on with collection and tries another night. action cancel | forget (filter= one filter's brackets, else all) | show (every bracket).",
@@ -54,28 +86,11 @@ export function registerFocusOffsetTools(tool: ToolFn, ctx: FocusOffsetContext):
         });
       }
       if (a.action === 'calibrate') {
-        const night = ctx.night ?? null;
-        const j = await startCalibration({
-          driver: ctx.calibration,
-          night: () => night?.nightOf() ?? new Date().toISOString().slice(0, 10),
-          field: a.field,
-          filters: a.filters,
-          note: (t) => {
-            const n = night?.nightOf();
-            if (n) night!.journal.event(n, 'focus', t, Date.now());
-          },
-          ended: () => night?.plan.changed('the focus calibration ended'),
-        });
-        night?.plan.changed('the focus calibration started');
+        const j = await beginCalibration(ctx, { field: a.field, filters: a.filters });
         return text({ job: j, next: `running in the background (${j.planned} sweeps, ~${j.aboutMin} min): focus_offsets action=status until done; set duty action=next_check accordingly. Do not stack, move or focus while it runs.` });
       }
       if (a.action === 'skip') {
-        if (calibrating()) throw new Error('a calibration is running: action=cancel stops it (what it measured so far is kept)');
-        const night = ctx.night?.nightOf() ?? new Date().toISOString().slice(0, 10);
-        const why = a.reason ?? 'skipped';
-        recordAttempt(d.key, { id: `fo-skip-${Date.now().toString(36)}`, at: Date.now(), endedAt: Date.now(), night, status: 'skipped', valid: 0, note: `skipped: ${why}` });
-        if (ctx.night) ctx.night.journal.event(night, 'focus', `focus offset calibration skipped tonight: ${why}`, Date.now());
-        ctx.night?.plan.changed('the focus calibration was skipped');
+        const why = await skipCalibration(ctx, a.reason);
         return text(`tonight's focus calibration skipped (${why}): the plan goes on with collection; it is scheduled again on another night`);
       }
       if (a.action === 'cancel') return text(cancelCalibration() ? 'cancelling: the sweep in progress finishes, the filter is put back' : 'no focus calibration is running');

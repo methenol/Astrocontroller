@@ -123,7 +123,7 @@ export function nightRoutes({ night, duty, scope }: WebContext): Router {
       const n = need();
       const plan = await n.plan.plan();
       if (Date.now() >= plan.window.end) throw new Error("tonight's plan has ended");
-      return duty.start({ objective: planObjective(), until: new Date(plan.window.end).toISOString(), by: 'user' });
+      return duty.start({ objective: planObjective(), until: new Date(plan.window.end).toISOString(), by: 'user', plan: true });
     }),
   );
 

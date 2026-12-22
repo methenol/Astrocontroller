@@ -30,6 +30,8 @@ export interface ChargeWatchOptions {
   /** Folders on the SD card with subs that are not in the library yet. */
   pendingSessions?: () => Promise<string[]>;
   now?: () => number;
+  /** the autopilot's own end of session, while it runs this profile's nights: the agent is not woken then */
+  autopilot?: { current: string; endSession(why: string): Promise<void> };
 }
 
 async function untransferredSessions(): Promise<string[]> {
@@ -61,6 +63,7 @@ export class ChargeWatch {
   private readonly cooldownMs: number;
   private readonly pending: () => Promise<string[]>;
   private readonly now: () => number;
+  private readonly autopilot: ChargeWatchOptions['autopilot'];
   private readonly onState = () => this.follow();
 
   constructor(
@@ -72,6 +75,7 @@ export class ChargeWatch {
     this.cooldownMs = opts.cooldownMs ?? COOLDOWN_MS;
     this.pending = opts.pendingSessions ?? untransferredSessions;
     this.now = opts.now ?? Date.now;
+    this.autopilot = opts.autopilot;
   }
 
   start(): void {
@@ -132,6 +136,12 @@ export class ChargeWatch {
       log.info('plugged in to charge; every session is already in the library');
       return false;
     }
+    if (this.autopilot?.current === 'autopilot') {
+      this.lastFired = this.now();
+      log.info(`plugged in to charge: the autopilot puts the telescope away (${pending.length} session(s) to copy)`);
+      await this.autopilot.endSession('plugged in to charge');
+      return true;
+    }
     try {
       this.agent.note('info', `Telescope plugged in to charge: ${pending.length} session(s) to transfer, starting the end-of-session routine`);
       await this.agent.prompt(endOfSessionPrompt(this.dwarf.state.battery, pending));
@@ -146,9 +156,9 @@ export class ChargeWatch {
 }
 
 /** Start watching when PROMPT_TRANSFER_ON_CHARGE is on; returns the watch (to stop at shutdown), or null. */
-export function watchCharging(dwarf: Dwarf, agent: AgentBridge): ChargeWatch | null {
+export function watchCharging(dwarf: Dwarf, agent: AgentBridge, autopilot?: ChargeWatchOptions['autopilot']): ChargeWatch | null {
   if (!config.agent.promptOnCharge) return null;
-  const w = new ChargeWatch(dwarf, agent);
+  const w = new ChargeWatch(dwarf, agent, { autopilot });
   w.start();
   return w;
 }

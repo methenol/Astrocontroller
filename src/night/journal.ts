@@ -113,6 +113,8 @@ export interface JournalSession {
   /** the plan block it was carrying out, when the plan had one for it */
   planBlockId?: string;
   planned?: boolean;
+  /** who ran the night when it began; absent: nobody was on duty (or it is older than this record) */
+  controller?: 'agent' | 'autopilot';
   marks: Mark[];
   /** the stack every few minutes: frames kept and rejected, altitude */
   samples: Array<{ at: number; stacked: number; rejected: number; alt?: number }>;
@@ -122,7 +124,7 @@ export interface JournalSession {
 export interface JournalNote {
   id: string;
   at: number;
-  author: 'user' | 'agent';
+  author: 'user' | 'agent' | 'autopilot';
   text: string;
   target?: string;
 }
@@ -267,7 +269,7 @@ export class Journal extends SafeEmitter {
     this.changed(night);
   }
 
-  addNote(night: string, o: { text: string; author: 'user' | 'agent'; target?: string; at?: number }): JournalNote {
+  addNote(night: string, o: { text: string; author: 'user' | 'agent' | 'autopilot'; target?: string; at?: number }): JournalNote {
     const text = o.text.trim();
     if (!text) throw new Error('a note needs text');
     const note: JournalNote = { id: id('note'), at: o.at ?? Date.now(), author: o.author, text: text.slice(0, 4000), ...(o.target ? { target: o.target } : {}) };
@@ -297,7 +299,7 @@ export class Journal extends SafeEmitter {
     this.changed(night);
   }
 
-  openSession(night: string, o: { target: string; displayName?: string; at?: number; planBlockId?: string; planned?: boolean }): JournalSession {
+  openSession(night: string, o: { target: string; displayName?: string; at?: number; planBlockId?: string; planned?: boolean; controller?: JournalSession['controller'] }): JournalSession {
     const s: JournalSession = {
       id: id('ses'),
       target: o.target,
@@ -306,6 +308,7 @@ export class Journal extends SafeEmitter {
       status: 'active',
       planBlockId: o.planBlockId,
       planned: o.planned,
+      controller: o.controller,
       marks: [],
       samples: [],
       stats: {},

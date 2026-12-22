@@ -227,6 +227,12 @@ export class StarfrontNights extends SafeEmitter {
     return start === null ? null : start - (this.d.connectLeadMin ?? config.starfront.connectLeadMin) * 60_000;
   }
 
+  /** The roof for a controller that cannot look for itself: a status too old to trust is no status. */
+  roofNow(maxAgeMs = 10 * 60_000): boolean | null {
+    if (this.roofAt === null || this.now() - this.roofAt > maxAgeMs) return null;
+    return this.roofOpen();
+  }
+
   /** Our roof as the API reports it: the building's, or (unknown building) any of the candidates'. */
   roofOpen(): boolean | null {
     if (!this.roofs) return null;
@@ -261,7 +267,7 @@ export class StarfrontNights extends SafeEmitter {
 
     // the roof changed during a night already started: tell the agent at once
     if (night.engagedAt && this.wasOpen !== null && open !== null && open !== this.wasOpen && duty.status !== 'off') {
-      this.d.duty.order(open ? ROOF_REOPENED_ORDER : ROOF_CLOSING_ORDER, { urgent: !open });
+      this.d.duty.order(open ? ROOF_REOPENED_ORDER : ROOF_CLOSING_ORDER, { urgent: !open, kind: open ? 'roof-reopened' : 'roof-closing' });
     }
     if (open !== null) {
       if (this.wasOpen !== null && open !== this.wasOpen) this.changedAt = now;
@@ -293,7 +299,7 @@ export class StarfrontNights extends SafeEmitter {
       if (open === true && !night.verifyAskedAt && !night.checkResult) {
         night.verifyAskedAt = now;
         log.info(`roof open before dark: asking the agent to verify it (the duty starts at ${localHm(dutyAt!)})`);
-        this.d.duty.order(VERIFY_PROMPT(localHm(now), localHm(dutyAt!)));
+        this.d.duty.order(VERIFY_PROMPT(localHm(now), localHm(dutyAt!)), { kind: 'verify-roof' });
         this.save();
         return;
       }
@@ -306,7 +312,7 @@ export class StarfrontNights extends SafeEmitter {
     if (open === null && !night.checkedAt && now >= sky.parseLocal(`${key}T${checkAt}`, config.observer.timezone).getTime()) {
       night.checkedAt = now;
       log.info(`roof status unknown at ${checkAt}: asking the agent to check it with the telescope`);
-      this.d.duty.order(ROOF_CHECK_PROMPT(localHm(now), dutyAt && !time ? localHm(dutyAt) : undefined));
+      this.d.duty.order(ROOF_CHECK_PROMPT(localHm(now), dutyAt && !time ? localHm(dutyAt) : undefined), { kind: 'roof-check' });
       this.save();
       return;
     }
@@ -323,7 +329,7 @@ export class StarfrontNights extends SafeEmitter {
       return;
     }
     try {
-      this.d.duty.start({ objective: NIGHT_OBJECTIVE, until: 'dawn', by: 'user', via: "Starfront's autonomous nights" });
+      this.d.duty.start({ objective: NIGHT_OBJECTIVE, until: 'dawn', by: 'user', via: "Starfront's autonomous nights", plan: true });
       night.engagedAt = this.now();
       night.engagedBy = why;
       night.transferDue = true;
@@ -378,7 +384,7 @@ export class StarfrontNights extends SafeEmitter {
     }
     const nights = due.join(', ');
     log.info(`night ${nights} over and the roof ${open === false ? 'closed' : 'status unknown'}: asking the agent to transfer it`);
-    this.d.duty.order(ROOF_CLOSED_TRANSFER_ORDER(nights));
+    this.d.duty.order(ROOF_CLOSED_TRANSFER_ORDER(nights), { kind: 'transfer-night' });
     this.save();
     return true;
   }

@@ -25,9 +25,19 @@ import { dwarfCalibrationDriver } from '../drivers/dwarf/focus-offsets.js';
 import { registerFocusOffsetTools } from './tools/focus-offsets.js';
 import { registerFocusModelTools } from './tools/focus-model.js';
 import { dwarfFocusModel } from '../drivers/dwarf/focus-model.js';
+import { pickDevice } from '../astro/acquisition/devices.js';
+import type { MosaicProject } from '../night/mosaics.js';
 import { observeSweep, setFocusModelDriver } from '../astro/focus-model/index.js';
 
 export { toolEvents, type ToolContext } from './tools/common.js';
+
+/** The Dwarf's own mosaic for a project made for it (start_native_mosaic). wireScale: its device spec's unless given. */
+export async function startDwarfMosaic(dwarf: ToolContext['dwarf'], project: MosaicProject, wireScale?: number): Promise<string> {
+  const w = wireScale ?? pickDevice(await dwarfFacts(dwarf)()).spec.mosaic?.native?.wireScale ?? 1;
+  await dwarf.gotoRaDec(project.footprint.raHours, project.footprint.decDeg, project.gotoName, true);
+  await dwarf.startMosaic({ horizontalScale: Math.round(project.nativeScale!.x * w), verticalScale: Math.round(project.nativeScale!.y * w), rotation: Math.round(project.footprint.angleDeg) });
+  return 'the Dwarf started its own mosaic';
+}
 
 export function registerTools(server: McpServer, ctx: ToolContext): void {
   const tool = makeTool(server);
@@ -51,12 +61,7 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
         return { w: f.h * 60, h: f.v * 60 };
       },
       facts: dwarfFacts(ctx.dwarf),
-      startNative: async (project, native) => {
-        const w = native.wireScale ?? 1;
-        await ctx.dwarf.gotoRaDec(project.footprint.raHours, project.footprint.decDeg, project.gotoName, true);
-        await ctx.dwarf.startMosaic({ horizontalScale: Math.round(project.nativeScale!.x * w), verticalScale: Math.round(project.nativeScale!.y * w), rotation: Math.round(project.footprint.angleDeg) });
-        return 'the Dwarf started its own mosaic';
-      },
+      startNative: (project, native) => startDwarfMosaic(ctx.dwarf, project, native.wireScale),
     });
   }
   registerStellariumTools(tool);

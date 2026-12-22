@@ -108,3 +108,14 @@ describe('charge watch', () => {
     assert.equal(t.prompts.length, 0);
   });
 });
+
+test('while the autopilot runs the nights, it puts the telescope away and the agent is not woken', async () => {
+  const ev = new EventEmitter();
+  const device = { state: { connected: true, charging: true, battery: 40 }, isBusy: () => null, isTracking: () => false, on: ev.on.bind(ev), off: ev.off.bind(ev) } as unknown as ChargeDevice;
+  const prompts: string[] = [];
+  const ended: string[] = [];
+  const agent = { note: () => undefined, prompt: async (t: string) => void prompts.push(t) } as unknown as ChargeAgent;
+  const w = new ChargeWatch(device, agent, { pendingSessions: async () => ['S1'], autopilot: { current: 'autopilot', endSession: async (why) => void ended.push(why) } });
+  assert.equal(await w.check(), true);
+  assert.deepEqual([prompts.length, ended], [0, ['plugged in to charge']]);
+});

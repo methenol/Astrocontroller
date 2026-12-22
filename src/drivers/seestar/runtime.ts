@@ -23,7 +23,15 @@ import { seestarProbe } from './journal.js';
 import { createNight, withNightPlan, type NightServices } from '../../night/index.js';
 import { NOMINAL_FOV } from './focus.js';
 import { seestarFacts } from './acquisition.js';
-import { installSeestarFilterFocus } from './focus-offsets.js';
+import { installSeestarFilterFocus, seestarCalibrationDriver } from './focus-offsets.js';
+import { seestarFocusModel } from './focus-model.js';
+import { seestarOperator } from './operator.js';
+import { seestarProbeDriver } from './probe.js';
+import { createController } from '../../autopilot/index.js';
+import { recordSweep } from '../../astro/focus-model/index.js';
+import { pickDevice } from '../../astro/acquisition/devices.js';
+import { findProject } from '../../night/mosaics.js';
+import { startSeestarMosaic } from './mcp.js';
 
 function create({ agent }: DriverDeps): DriverRuntime {
   const scope = new Seestar();
@@ -59,19 +67,52 @@ function create({ agent }: DriverDeps): DriverRuntime {
     duty,
     facts: seestarFacts(scope),
   });
+  const focusModel = seestarFocusModel(scope, night);
+  const acquisition = {
+    site: () => scope.requireLocation(),
+    facts: seestarFacts(scope),
+    night,
+    sessionSubs: (folder: string) => media.storage.sessionSubs(folder),
+    darkFrames: () => media.storage.darkFrames(),
+    probe: seestarProbeDriver(scope, media, () => pickDevice({ driver: 'seestar', model: scope.state.device.model, focalLengthMm: scope.state.device.focalLengthMm, chip: scope.state.device.chipSize }).spec.gain.default),
+  };
+  const calibration = seestarCalibrationDriver(scope);
+  const sweep = calibration.sweep;
+  // the calibration's sweeps go into the focus model, as they do when the agent runs them
+  calibration.sweep = async (o) => {
+    const r = await sweep(o);
+    await recordSweep(focusModel, r, { source: 'calibration', filter: o.filter });
+    return r;
+  };
+  const { controller, autopilot } = createController({
+    device: seestarOperator(scope, media, { focusModel, acquisition }),
+    night,
+    duty,
+    agent,
+    acquisition,
+    calibration: { calibration, night },
+    startNative: async (id) => {
+      const p = findProject(id);
+      if (!p) throw new Error(`no mosaic project ${id}`);
+      await startSeestarMosaic(scope, p);
+    },
+    starfront: nights,
+  });
   const web = seestarWeb(scope, media, nights);
   const mcp = seestarMcpSpec(scope, duty, media, nights, night);
   return {
     device: scope,
     mcp,
-    mountWeb: (app: Express, server: http.Server) => mountWeb(app, server, { scope: web, agent, duty, night, tools: mcp }),
+    mountWeb: (app: Express, server: http.Server) => mountWeb(app, server, { scope: web, agent, duty, night, controller, autopilot, tools: mcp }),
     start: () => {
       scope.start();
       nights?.start();
       night?.start();
+      controller.start();
     },
     shutdownSteps: () => [
       ['transfers', () => void cancelActiveJobs()],
+      ['autopilot', () => controller.stop()],
       ['starfront', () => nights?.stop()],
       ['night plan', () => night?.stop()],
       ['timelapse', () => media.capture.stop()],

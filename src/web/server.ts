@@ -21,6 +21,7 @@ import { stellariumRoutes } from './routes/stellarium.js';
 import { researchRoutes } from './routes/research.js';
 import { weatherRoutes } from './routes/weather.js';
 import { nightRoutes } from './routes/night.js';
+import { autopilotRoutes } from './routes/autopilot.js';
 import { toolRoutes } from './routes/tools.js';
 import { RainGuard } from '../astro/weather/guard.js';
 import * as weather from '../astro/weather.js';
@@ -56,6 +57,10 @@ export function mountWeb(app: Express, server: http.Server, deps: Omit<WebContex
   const ctx: WebContext = { ...deps, broadcast: sockets.broadcast };
   const thumbs = new ThumbCache();
   guard.start();
+  deps.autopilot?.setRainAlarm(() => {
+    const s = guard.status();
+    return s.armed ? s.state === 'alarm' : null;
+  });
   dew.start();
   if (estop.engaged) {
     log.warn('starting with the E-Stop engaged (CONTROL_ENABLED_ON_STARTUP=false): no telescope control until Enable Control is pressed');
@@ -71,6 +76,7 @@ export function mountWeb(app: Express, server: http.Server, deps: Omit<WebContex
   api.use(estopRoutes(ctx));
   api.use(controlRoutes(ctx, dew));
   api.use(agentRoutes(ctx));
+  api.use(autopilotRoutes(ctx));
   api.use(stellariumRoutes());
   api.use(researchRoutes());
   api.use(weatherRoutes(ctx, guard));

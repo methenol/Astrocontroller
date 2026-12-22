@@ -50,6 +50,72 @@ export function skyVerdict(o: { blank: boolean; background: number; stars: numbe
   return 'cloudy (no usable stars)';
 }
 
+/** sky_check's still and measurement: one wide frame at night settings, the camera put back after it. */
+export async function skyCheck({ dwarf, hub, site }: { dwarf: Dwarf; hub: StreamHub; site: () => { lat: number; lon: number; elev: number } }, o: { exposureS?: number; gain?: number } = {}) {
+  const exp = o.exposureS ?? SKY_CHECK_EXPOSURE_S;
+  // per model: gain 60 is right for the Dwarf 3's wide and black on the mini's (2026-12-11)
+  const g = o.gain ?? wideStillGain(dwarfModel(dwarf.state.device));
+  // refused before the gain changes: the still inside would refuse only after it
+  dwarf.assertCameraFree('wide', 'a sky check');
+  // one operation: nothing else may change the wide camera between the gain change and its restore
+  const { img, pos, restoredTo } = await dwarf.exclusive('checking the sky', async () => {
+    const pos = await dwarf.readMotorPositions().catch(() => null);
+    const settings = await dwarf.cameraSettings('wide');
+    const prevGain = (settings.settings.gain as { current?: unknown } | undefined)?.current;
+    // exposure goes back to the previous known value below 1 s, else auto: a long manual
+    // exposure left on the wide camera stops its live video entirely
+    const prevExpRaw = (settings.settings.exposure as { current?: unknown } | undefined)?.current;
+    const prevExp = typeof prevExpRaw === 'string' && !prevExpRaw.startsWith('unknown') && !(Number(prevExpRaw) >= 1) ? prevExpRaw : 'auto';
+    let img: FloatImage;
+    // a restore that fails is reported: the result must not claim settings the camera does not have
+    const restoreErrors: string[] = [];
+    await dwarf.setSetting('wide', 'gain', g);
+    try {
+      ({ img } = await loadImage('wide', hub, { exposureS: exp }));
+    } catch (err) {
+      throw new Error(`sky_check could not take its still, so the sky is UNKNOWN (not cloudy): ${errMsg(err)}`);
+    } finally {
+      if (typeof prevGain === 'number') await dwarf.setSetting('wide', 'gain', prevGain).catch((e) => restoreErrors.push(`gain: ${errMsg(e)}`));
+      await dwarf.setSetting('wide', 'exposure', prevExp).catch((e) => restoreErrors.push(`exposure: ${errMsg(e)}`));
+    }
+    const restoredTo = restoreErrors.length
+      ? `NOT restored (${restoreErrors.join('; ')}): set the wide exposure back to ${prevExp} and gain to ${typeof prevGain === 'number' ? prevGain : 'its previous value'} with set_camera_setting`
+      : `${prevExp} / gain ${typeof prevGain === 'number' ? prevGain : '?'}`;
+    return { img, pos, restoredTo };
+  });
+  const a = analyze(img, 'wide');
+  const stars = a.stars.count;
+  const bg = a.stats.median;
+  // pitch is altitude only on the alt-az head: tilted onto a wedge (EQ) it is a polar-axis angle,
+  // and a "below the horizon" verdict from it is false (2026-10-19: EQ pointing at 43° read as -15°)
+  const altAz = dwarf.state.bodyMode !== 'eq';
+  const altitudeDeg = altAz && pos?.pitchDeg !== undefined ? pos.pitchDeg - HORIZON_PITCH_DEG : undefined;
+  const sunAlt = (() => {
+    try {
+      return sky.bodyAlt(site(), 'Sun', new Date());
+    } catch {
+      return undefined;
+    }
+  })();
+  const verdict = skyVerdict({ blank: a.assessment.some((x) => x.startsWith('FLAT')), background: bg, stars, sunAltDeg: sunAlt, altitudeDeg });
+  // the wide still is the camera's own JPEG: shown as shot. Stretched, its sky noise read as a
+  // bright, washed-out frame (2026-12-06); only linear data is stretched for display
+  const jpeg = await displayJpeg(img, 1024);
+  const saved = saveCapture(jpeg, 'sky_check');
+  const summary = {
+    verdict,
+    stars,
+    backgroundMedian: bg,
+    medianHfrPx: a.stars.medianHfrPx,
+    pointing: pos ? { rotationDeg: pos.rotationDeg, pitchDeg: pos.pitchDeg, altitudeDeg: altitudeDeg !== undefined ? Math.round(altitudeDeg) : undefined } : undefined,
+    settingsUsed: `${exp}s, gain ${g} (camera ${restoredTo.startsWith('NOT') ? restoredTo : `restored to ${restoredTo}`})`,
+    captured: capturedLine(img),
+    image: `captures/${saved}`,
+    notes: altAz && pos?.pitchDeg !== undefined && pos.pitchDeg < LOW_POINTING_PITCH_DEG ? 'pointing is low (< 30° altitude): trees, houses and haze will reduce the star count' : undefined,
+  };
+  return { img, jpeg, image: saved, verdict, summary };
+}
+
 export interface PlanningContext {
   site(): { lat: number; lon: number; elev: number };
   /** the tele field in degrees, or null for the nominal Dwarf 3 one */
@@ -136,67 +202,7 @@ export function registerPlanningTools(all: ToolFn, o: PlanningContext): void {
       gain: z.number().min(0).max(240).optional().describe("default: the model's night gain (Dwarf 3 60, Dwarf mini 240)"),
     },
     async ({ exposure_s, gain }) => {
-      const exp = exposure_s ?? SKY_CHECK_EXPOSURE_S;
-      // per model: gain 60 is right for the Dwarf 3's wide and black on the mini's (2026-12-11)
-      const g = gain ?? wideStillGain(dwarfModel(dwarf.state.device));
-      // refused before the gain changes: the still inside would refuse only after it
-      dwarf.assertCameraFree('wide', 'a sky check');
-      // one operation: nothing else may change the wide camera between the gain change and its restore
-      const { img, pos, restoredTo } = await dwarf.exclusive('checking the sky', async () => {
-        const pos = await dwarf.readMotorPositions().catch(() => null);
-        const settings = await dwarf.cameraSettings('wide');
-        const prevGain = (settings.settings.gain as { current?: unknown } | undefined)?.current;
-        // exposure goes back to the previous known value below 1 s, else auto: a long manual
-        // exposure left on the wide camera stops its live video entirely
-        const prevExpRaw = (settings.settings.exposure as { current?: unknown } | undefined)?.current;
-        const prevExp = typeof prevExpRaw === 'string' && !prevExpRaw.startsWith('unknown') && !(Number(prevExpRaw) >= 1) ? prevExpRaw : 'auto';
-        let img: FloatImage;
-        // a restore that fails is reported: the result must not claim settings the camera does not have
-        const restoreErrors: string[] = [];
-        await dwarf.setSetting('wide', 'gain', g);
-        try {
-          ({ img } = await loadImage('wide', hub, { exposureS: exp }));
-        } catch (err) {
-          throw new Error(`sky_check could not take its still, so the sky is UNKNOWN (not cloudy): ${errMsg(err)}`);
-        } finally {
-          if (typeof prevGain === 'number') await dwarf.setSetting('wide', 'gain', prevGain).catch((e) => restoreErrors.push(`gain: ${errMsg(e)}`));
-          await dwarf.setSetting('wide', 'exposure', prevExp).catch((e) => restoreErrors.push(`exposure: ${errMsg(e)}`));
-        }
-        const restoredTo = restoreErrors.length
-          ? `NOT restored (${restoreErrors.join('; ')}): set the wide exposure back to ${prevExp} and gain to ${typeof prevGain === 'number' ? prevGain : 'its previous value'} with set_camera_setting`
-          : `${prevExp} / gain ${typeof prevGain === 'number' ? prevGain : '?'}`;
-        return { img, pos, restoredTo };
-      });
-      const a = analyze(img, 'wide');
-      const stars = a.stars.count;
-      const bg = a.stats.median;
-      // pitch is altitude only on the alt-az head: tilted onto a wedge (EQ) it is a polar-axis angle,
-      // and a "below the horizon" verdict from it is false (2026-10-19: EQ pointing at 43° read as -15°)
-      const altAz = dwarf.state.bodyMode !== 'eq';
-      const altitudeDeg = altAz && pos?.pitchDeg !== undefined ? pos.pitchDeg - HORIZON_PITCH_DEG : undefined;
-      const sunAlt = (() => {
-        try {
-          return sky.bodyAlt(site(), 'Sun', new Date());
-        } catch {
-          return undefined;
-        }
-      })();
-      const verdict = skyVerdict({ blank: a.assessment.some((x) => x.startsWith('FLAT')), background: bg, stars, sunAltDeg: sunAlt, altitudeDeg });
-      // the wide still is the camera's own JPEG: shown as shot. Stretched, its sky noise read as a
-      // bright, washed-out frame (2026-12-06); only linear data is stretched for display
-      const jpeg = await displayJpeg(img, 1024);
-      const saved = saveCapture(jpeg, 'sky_check');
-      const summary = {
-        verdict,
-        stars,
-        backgroundMedian: bg,
-        medianHfrPx: a.stars.medianHfrPx,
-        pointing: pos ? { rotationDeg: pos.rotationDeg, pitchDeg: pos.pitchDeg, altitudeDeg: altitudeDeg !== undefined ? Math.round(altitudeDeg) : undefined } : undefined,
-        settingsUsed: `${exp}s, gain ${g} (camera ${restoredTo.startsWith('NOT') ? restoredTo : `restored to ${restoredTo}`})`,
-        captured: capturedLine(img),
-        image: `captures/${saved}`,
-        notes: altAz && pos?.pitchDeg !== undefined && pos.pitchDeg < LOW_POINTING_PITCH_DEG ? 'pointing is low (< 30° altitude): trees, houses and haze will reduce the star count' : undefined,
-      };
+      const { jpeg, summary } = await skyCheck({ dwarf, hub, site }, { exposureS: exposure_s, gain });
       return withImage(jpeg, JSON.stringify(summary, null, 1));
     },
   );

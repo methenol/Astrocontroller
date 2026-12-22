@@ -23,6 +23,7 @@ import { errMsg, logger } from '../log.js';
 import { body, jsonErrors, notFound, rejectCrossSite, route } from '../web/http.js';
 import { Instance, type InstanceSpec } from './instances.js';
 import { usesLibraryRoot, moveOffLibraryRoot } from './library-migration.js';
+import { savedController } from '../autopilot/saved.js';
 import { childEnv, editorSettings, seestarKeyPath, seestarKeyProblem, usesSeestarKey, legacyProfile, ProfileInput, ProfileStore, profileDataDir, profileLibraryDir, publicProfile, type HubPaths, type Profile } from './profiles.js';
 import { guard, proxyRequest, proxyUpgrade, refuseUpgrade, splitPrefixed, type UpstreamFailure } from './proxy.js';
 import { TunnelManager } from './tunnels.js';
@@ -125,7 +126,10 @@ function view(p: Profile) {
   } catch {
     /* none set from the telescope's own System panel */
   }
-  return { ...publicProfile(p, paths), status, hostOverride, tunnelProblem: tunnels.problem(p.id), keyFile: usesSeestarKey(p) ? seestarKeyPath(env) || null : null, keyProblem: seestarKeyProblem(p, env) };
+  const vars = childEnv(p, env, { paths, port: status.port, tunnelHost: TUNNEL_HOST, cwd: process.cwd() });
+  const setting = vars.NIGHT_CONTROLLER === 'autopilot' ? 'autopilot' : 'agent';
+  const controller = savedController(path.join(profileDataDir(p, paths), 'controller.json'), { agentEnabled: !/^(0|false|no|off)$/i.test(vars.AGENT_ENABLED ?? ''), setting });
+  return { ...publicProfile(p, paths), status, controller, hostOverride, tunnelProblem: tunnels.problem(p.id), keyFile: usesSeestarKey(p) ? seestarKeyPath(env) || null : null, keyProblem: seestarKeyProblem(p, env) };
 }
 
 const need = (id: string): Profile => {

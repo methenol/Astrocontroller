@@ -4,6 +4,7 @@
  * holds of the night, and the plan settings. The server solves the plan (night/solver.ts) and
  * keeps it fresh; this screen shows it and edits what it is solved from.
  */
+import { preflightText } from './autopilot.js';
 import { $, esc, toast, busy } from './dom.js';
 import { api, apiToast, seg } from './api.js';
 import { on } from './bus.js';
@@ -105,6 +106,8 @@ function render() {
 
 // ---------------------------------------------------------------- the head: the night, now, the duty
 
+const runner = () => (state.controller?.controller === 'autopilot' ? 'autopilot' : 'agent');
+
 function renderHead() {
   const p = last.plan;
   const n = last.now;
@@ -120,7 +123,7 @@ function renderHead() {
       <span class="muted small">${esc(hm(p.window.start))} → ${esc(hm(p.window.end))} · Moon ${esc(p.moon.illumPct)}% ${esc(p.moon.phase)}</span>
       <span class="spacer"></span>
       <button type="button" class="ghost" id="np-replan" title="Solve the rest of the night again now">Re-plan</button>
-      <button type="button" class="${running ? 'ghost' : 'primary'}" id="np-run" ${onDuty ? 'disabled' : ''} title="${onDuty ? `A duty is on: ${esc((duty.objective ?? '').split('\n')[0])}` : "Put the agent on duty to carry out tonight's plan until its end"}">${running ? 'Plan running' : onDuty ? 'Duty on' : 'Run tonight’s plan'}</button>
+      <button type="button" class="${running ? 'ghost' : 'primary'}" id="np-run" ${onDuty ? 'disabled' : ''} title="${onDuty ? `A duty is on: ${esc((duty.objective ?? '').split('\n')[0])}` : `Put the ${runner()} on duty to carry out tonight's plan until its end`}">${running ? 'Plan running' : onDuty ? 'Duty on' : 'Run tonight’s plan'}</button>
     </div>
     <div class="np-now ${n?.onPlan === false ? 'off' : ''}">${esc(n?.instruction ?? '')}</div>
     <div class="stack-stats">
@@ -136,7 +139,7 @@ function renderHead() {
     ${notes}`;
   $('#np-replan').onclick = (e) => busy(e.target, () => loadPlan(true));
   $('#np-run').onclick = async (e) => {
-    if (!confirm("Put the agent on duty to carry out tonight's plan until its end?")) return;
+    if (!confirm(`Put the ${runner()} on duty to carry out tonight's plan until its end?${runner() === 'autopilot' ? await preflightText() : ''}`)) return;
     const r = await busy(e.target, () => apiToast('plan/run', {}));
     if (r) toast('On duty: following the night plan');
   };
@@ -945,6 +948,13 @@ const reloadSoon = () => {
 on('plan-changed', reloadSoon);
 on('program-changed', () => isPanelActive('plan') && loadProgram());
 on('duty', () => isPanelActive('plan') && last && renderHead());
+let drawnFor = '';
+on('controller', (c) => {
+  // the autopilot reports every step: the head, which names who runs the plan, is drawn again only when that changed
+  if (c?.controller === drawnFor) return;
+  drawnFor = c?.controller;
+  if (isPanelActive('plan') && last) renderHead();
+});
 on('tab', (name) => {
   if (name !== 'plan') return;
   loadPlan();

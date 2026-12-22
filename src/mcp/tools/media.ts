@@ -4,12 +4,50 @@ import { z } from 'zod';
 import { round } from '../../drivers/dwarf/device.js';
 import * as http from '../../drivers/dwarf/http.js';
 import { listDir } from '../../drivers/dwarf/ftp.js';
-import { analyze, crop as cropImage, loadImage } from '../../media/images.js';
+import { analyze, crop as cropImage, loadImage, type FloatImage } from '../../media/images.js';
 import * as library from '../../library/transfer.js';
 import { median } from '../../util/stats.js';
 import { cameraArg, capturedLine, cropArg, imageResult, localTime, text, type ToolContext, type ToolFn } from './common.js';
 
 const FITS_HEADER_KEYS = /EXPTIME|GAIN|DATE|OBJECT|RA|DEC|CCD-TEMP|FILTER|BAYER|INSTRUME|FOCAL|TELESCOP/;
+
+/** analyze_subs: the newest raw subs of a session on the SD card, measured. onImage sees each decoded sub. */
+export async function dwarfNewestSubs(hub: ToolContext['hub'], { count, session, onImage }: { count?: number; session?: string; onImage?: (file: string, img: FloatImage) => void } = {}) {
+  const folder = session ? session.replace(/\/+$/, '').split('/').pop()! : (await library.listDeviceSessions(false)).sessions[0]?.folder;
+  if (!folder) throw new Error('no astronomy sessions on the SD card');
+  const parsed = library.parseSessionFolder(folder);
+  if (!parsed) throw new Error(`not a DWARF session folder: ${folder}`);
+  // the plate scale (arcsec figures) is the camera's that took the session
+  const files = (await listDir(`/Astronomy/${folder}`)).filter((f) => !f.isDir && /\.fits$/i.test(f.name) && !/^stacked/i.test(f.name));
+  const stamp = (n: string) => n.match(/(\d{8}-\d{9})/)?.[1] ?? n;
+  files.sort((a, b) => stamp(a.name).localeCompare(stamp(b.name)));
+  const subs = [];
+  for (const f of files.slice(-(count ?? 3))) {
+    const { img } = await loadImage(`device:${http.cardRoot()}/Astronomy/${folder}/${f.name}`, hub);
+    const a = analyze(img, parsed.camera);
+    onImage?.(f.name, img);
+    subs.push({
+      file: f.name,
+      rejectedByScope: f.name.startsWith('failed_'),
+      sensorC: sensorTemp(f.name),
+      stars: a.stars.count,
+      hfrPx: a.stars.medianHfrPx,
+      fwhmArcsec: a.stars.medianFwhmArcsec,
+      roundness: a.stars.medianRoundness,
+      background: a.stats.median,
+      saturatedPct: a.saturatedPercent,
+      notes: a.assessment.length ? a.assessment : undefined,
+    });
+  }
+  return {
+    session: folder,
+    camera: parsed.camera,
+    subsOnCard: files.length,
+    rejectedOnCard: files.filter((f) => f.name.startsWith('failed_')).length,
+    median: { stars: medianOf(subs.map((s) => s.stars)), hfrPx: medianOf(subs.map((s) => s.hfrPx)), roundness: medianOf(subs.map((s) => s.roundness)), background: medianOf(subs.map((s) => s.background)) },
+    subs,
+  };
+}
 
 export function registerMediaTools(tool: ToolFn, { hub }: ToolContext): void {
   tool(
@@ -81,39 +119,7 @@ export function registerMediaTools(tool: ToolFn, { hub }: ToolContext): void {
       session: z.string().optional().describe('DWARF_RAW_… folder; default the newest session'),
     },
     async ({ count, session }) => {
-      const folder = session ? session.replace(/\/+$/, '').split('/').pop()! : (await library.listDeviceSessions(false)).sessions[0]?.folder;
-      if (!folder) throw new Error('no astronomy sessions on the SD card');
-      const parsed = library.parseSessionFolder(folder);
-      if (!parsed) throw new Error(`not a DWARF session folder: ${folder}`);
-      // the plate scale (arcsec figures) is the camera's that took the session
-      const files = (await listDir(`/Astronomy/${folder}`)).filter((f) => !f.isDir && /\.fits$/i.test(f.name) && !/^stacked/i.test(f.name));
-      const stamp = (n: string) => n.match(/(\d{8}-\d{9})/)?.[1] ?? n;
-      files.sort((a, b) => stamp(a.name).localeCompare(stamp(b.name)));
-      const subs = [];
-      for (const f of files.slice(-(count ?? 3))) {
-        const { img } = await loadImage(`device:${http.cardRoot()}/Astronomy/${folder}/${f.name}`, hub);
-        const a = analyze(img, parsed.camera);
-        subs.push({
-          file: f.name,
-          rejectedByScope: f.name.startsWith('failed_'),
-          sensorC: sensorTemp(f.name),
-          stars: a.stars.count,
-          hfrPx: a.stars.medianHfrPx,
-          fwhmArcsec: a.stars.medianFwhmArcsec,
-          roundness: a.stars.medianRoundness,
-          background: a.stats.median,
-          saturatedPct: a.saturatedPercent,
-          notes: a.assessment.length ? a.assessment : undefined,
-        });
-      }
-      return text({
-        session: folder,
-        camera: parsed.camera,
-        subsOnCard: files.length,
-        rejectedOnCard: files.filter((f) => f.name.startsWith('failed_')).length,
-        median: { stars: medianOf(subs.map((s) => s.stars)), hfrPx: medianOf(subs.map((s) => s.hfrPx)), roundness: medianOf(subs.map((s) => s.roundness)), background: medianOf(subs.map((s) => s.background)) },
-        subs,
-      });
+      return text(await dwarfNewestSubs(hub, { count, session }));
     },
   );
 }

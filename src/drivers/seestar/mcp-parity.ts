@@ -32,6 +32,25 @@ const SWITCHES: Record<string, { setting: string; on: unknown; off: unknown } | 
   do_not_disturb: null,
 };
 
+/** tele_visibility's measurement: one full-resolution tele frame, its stars, and the verdict on them. */
+export async function seestarVisibility(scope: Seestar, target?: string) {
+  const { img, sharp } = await measureSeestar(scope);
+  const jpeg = await displayJpeg(img, 1024);
+  const saved = saveCapture(jpeg, 'tele_visibility');
+  const visible = sharp.ok && sharp.starsUsed >= VISIBLE_MIN_STARS && sharp.hfrPx <= VISIBLE_MAX_HFR_PX;
+  const why = !sharp.ok ? sharp.blocking : sharp.starsUsed < VISIBLE_MIN_STARS ? `only ${sharp.starsUsed} measurable stars` : `median HFR ${sharp.hfrPx.toFixed(1)} px: blurred near structure, not stars`;
+  const report = {
+    verdict: visible ? 'VISIBLE' : 'BLOCKED',
+    target: target ?? scope.state.view.target ?? null,
+    ...(visible ? {} : { next: NOT_VISIBLE_NEXT }),
+    reason: visible ? `${sharp.starsUsed} stars, median HFR ${sharp.hfrPx.toFixed(1)} px` : why,
+    focusPosition: scope.state.focus.position,
+    captured: capturedLine(img) || undefined,
+    image: `captures/${saved}`,
+  };
+  return { visible, img, sharp, jpeg, image: saved, report };
+}
+
 export function registerSeestarParityTools(tool: ToolFn, scope: Seestar, media: SeestarMedia): void {
   const settings = async () => ((await scope.settings()) ?? {}) as Record<string, any>;
   const wheel = async () => {
@@ -165,27 +184,8 @@ export function registerSeestarParityTools(tool: ToolFn, scope: Seestar, media: 
     `Is the target really in view of the tele after a GoTo? Measures the stars on one full-resolution tele frame: VISIBLE = at least ${VISIBLE_MIN_STARS} measurable stars with a median HFR at most ${VISIBLE_MAX_HFR_PX} px; anything else is BLOCKED (a wall, the roof, cloud or dew). The verdict is a measurement and can be wrong: look at the frame it returns — stars across it mean the target is in view, whatever the verdict. A blocked frame is not filed as a blocked view: find the cause and report it with night_plan action=obscured — cause=cloud holds the target, cause=obstruction holds it until its path takes it clear.`,
     { target: z.string().optional().describe('the target the scope is pointing at; default the current view target') },
     async (a) => {
-      const { img, sharp } = await measureSeestar(scope);
-      const jpeg = await displayJpeg(img, 1024);
-      const saved = saveCapture(jpeg, 'tele_visibility');
-      const visible = sharp.ok && sharp.starsUsed >= VISIBLE_MIN_STARS && sharp.hfrPx <= VISIBLE_MAX_HFR_PX;
-      const why = !sharp.ok ? sharp.blocking : sharp.starsUsed < VISIBLE_MIN_STARS ? `only ${sharp.starsUsed} measurable stars` : `median HFR ${sharp.hfrPx.toFixed(1)} px: blurred near structure, not stars`;
-      return withImage(
-        jpeg,
-        JSON.stringify(
-          {
-            verdict: visible ? 'VISIBLE' : 'BLOCKED',
-            target: a.target ?? scope.state.view.target ?? null,
-            ...(visible ? {} : { next: NOT_VISIBLE_NEXT }),
-            reason: visible ? `${sharp.starsUsed} stars, median HFR ${sharp.hfrPx.toFixed(1)} px` : why,
-            focusPosition: scope.state.focus.position,
-            captured: capturedLine(img) || undefined,
-            image: `captures/${saved}`,
-          },
-          null,
-          1,
-        ),
-      );
+      const { jpeg, report } = await seestarVisibility(scope, a.target);
+      return withImage(jpeg, JSON.stringify(report, null, 1));
     },
   );
 

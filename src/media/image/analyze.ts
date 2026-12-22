@@ -218,6 +218,28 @@ function significantStars(stars: Star[], lum: Float32Array, W: number, H: number
   return clear;
 }
 
+/** the ranks (brightest first) whose median is the frame's star brightness: past the few that saturate, well above the noise */
+const FLUX_RANKS = [5, 35] as const;
+
+/**
+ * How bright the brighter stars are on a raw frame, for the sky's transparency between frames of one
+ * target at one setting. A median over ranks needs no star matching, so dithering and field rotation
+ * do not matter. Null on a tone-mapped image (its brightness is the camera's choice) or too few stars.
+ */
+export function brightStarFlux(img: FloatImage): number | null {
+  if (!img.linear) return null;
+  const lum = luminance(img);
+  const sorted = sampleSorted(lum, Math.max(1, Math.floor(lum.length / STATS_SAMPLES)));
+  const median = percentile(sorted, 0.5);
+  const devs = sorted.map((v) => Math.abs(v - median)).sort();
+  const sigma = Math.max(1e-6, percentile(devs, 0.5) * MAD_TO_SIGMA);
+  const flux = findStars(lum, img.width, img.height, median + STAR_SIGMA * sigma, median)
+    .map((s) => apertureFlux(lum, img.width, img.height, s.x, s.y))
+    .sort((a, b) => b - a)
+    .slice(...FLUX_RANKS);
+  return flux.length >= FLUX_RANKS[1] - FLUX_RANKS[0] ? middle(flux) : null;
+}
+
 /** Quantitative look at an image: exposure, focus, star quality, tracking. */
 /**
  * `plateScaleArcsecPerPx` is the scale of this image's pixels when the caller knows it (a Seestar's

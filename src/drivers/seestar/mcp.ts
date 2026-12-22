@@ -25,6 +25,7 @@ import { registerMapObstructions } from '../../mcp/tools/horizon.js';
 import type { DutyLoop } from '../../agent/duty.js';
 import type { StarfrontNights } from '../../agent/starfront.js';
 import type { NightServices } from '../../night/index.js';
+import type { MosaicProject } from '../../night/mosaics.js';
 import { registerNightTools } from '../../mcp/tools/night.js';
 import { registerMosaicTools } from '../../mcp/tools/mosaic.js';
 import { registerAcquisitionTools } from '../../mcp/tools/acquisition.js';
@@ -94,12 +95,7 @@ export function seestarMcpSpec(scope: Seestar, duty?: DutyLoop, media?: SeestarM
             return { w: f.h * 60, h: f.v * 60 };
           },
           facts: seestarFacts(scope),
-          startNative: async (project) => {
-            const angle = project.footprint.angleDeg - 90;
-            // star_map_angle = 361 + angle, the value the Seestar community documents; the scale is how many frames the mosaic spans
-            const r = await scope.gotoTarget({ raHours: project.footprint.raHours, decDeg: project.footprint.decDeg, name: project.gotoName, stack: true, mosaic: { scale: Math.max(project.nativeScale!.x, project.nativeScale!.y), angle, star_map_angle: 361 + angle, star_map_ratio: 1 } });
-            return `GoTo ${r.goto.state}; stacking ${r.stacking}`;
-          },
+          startNative: (project) => startSeestarMosaic(scope, project),
         });
       }
       if (nights) {
@@ -135,42 +131,81 @@ export function seestarMcpSpec(scope: Seestar, duty?: DutyLoop, media?: SeestarM
 
 const json = (v: unknown) => text(v);
 
+/**
+ * How far the GoTo target sits from the frame centre, from the scope's newest completed plate
+ * solve (since `since`), all J2000. The firmware's own "complete" is not this measurement.
+ */
+export function seestarCentring(scope: Seestar, since = 0) {
+  const fov = () => scope.state.fov ?? NOMINAL_FOV;
+  const solves = ['PlateSolve', 'PlateSolve.step'].map((k) => scope.state.ops[k]).filter((o) => o && o.state === 'complete' && o.at >= since && pair(o.detail?.ra_dec));
+  const op = solves.sort((a, b) => b!.at - a!.at)[0];
+  const target = scope.state.view.targetRaDec;
+  if (!op) return { measured: false, note: 'no plate solve since the GoTo: run plate_solve to measure the framing' };
+  // ops details carry J2000 already (model.withJ2000)
+  const [ra, dec] = pair(op.detail!.ra_dec)!;
+  const frameCentre = { raHours: +ra.toFixed(5), decDeg: +dec.toFixed(4) };
+  if (!target) return { measured: true, frameCentre, note: 'no GoTo target known to compare with' };
+  const off = sky.offsetFromCentre(target[0], target[1], ra, dec);
+  const shortArcmin = Math.min(fov().h, fov().v) * 60;
+  const tolArcmin = +(shortArcmin * CENTRE_TOLERANCE).toFixed(1);
+  const centred = off.totalArcmin <= tolArcmin;
+  return {
+    measured: true,
+    solvedAt: localTime(op.at),
+    target: { name: scope.state.view.target, raHours: +target[0].toFixed(5), decDeg: +target[1].toFixed(4) },
+    frameCentre,
+    targetFromCentre: off,
+    percentOfShortSide: Math.round((off.totalArcmin / shortArcmin) * 100),
+    toleranceArcmin: tolArcmin,
+    centred,
+    verdict: centred
+      ? `centred: the target is ${off.totalArcmin}′ from the frame centre (tolerance ${tolArcmin}′)`
+      : `NOT CENTRED: the target is ${off.totalArcmin}′ from the frame centre (${Math.abs(off.eastArcmin)}′ ${off.eastArcmin >= 0 ? 'east' : 'west'}, ${Math.abs(off.northArcmin)}′ ${off.northArcmin >= 0 ? 'north' : 'south'}; tolerance ${tolArcmin}′): re-centre before stacking`,
+  };
+}
+
+/** goto_target: by catalog name or J2000 position, refused at the Sun and below the horizon, with the framing measured. */
+export async function seestarGoto(scope: Seestar, a: { name?: string; raHours?: number; decDeg?: number; lpFilter?: boolean; stack?: boolean; solarFilterConfirmed?: boolean }) {
+  let ra = a.raHours;
+  let dec = a.decDeg;
+  let name = a.name?.trim();
+  if (ra === undefined || dec === undefined) {
+    if (!name) throw new Error('give a target name, or ra_hours and dec_deg');
+    const o = findObject(name);
+    if (!o) throw new Error(`"${name}" is not in the catalog: give ra_hours and dec_deg`);
+    [ra, dec, name] = [o.raHours, o.decDeg, gotoLabel(o)];
+  }
+  name ||= `RA ${ra.toFixed(3)}h Dec ${dec.toFixed(2)}°`;
+  const loc = scope.location();
+  if (loc) {
+    const sun = sky.bodyRaDec(loc, 'Sun');
+    if (sky.separationDeg(sun.raHours, sun.decDeg, ra, dec) < SUN_WARN_DEG && !a.solarFilterConfirmed) {
+      throw new Error(`${name} is within ${SUN_WARN_DEG}° of the Sun: refused without solar_filter_confirmed (a solar filter on the scope)`);
+    }
+    const pos = sky.altAz(loc, ra, dec);
+    if (pos.altitude < 0) throw new Error(`${name} is below the horizon (altitude ${pos.altitude.toFixed(1)}°)`);
+  }
+  const qualityMeasurement = await stopQualityJob(`the GoTo to ${name}`);
+  const startedAt = Date.now();
+  const r = await scope.gotoTarget({ raHours: ra, decDeg: dec, name, lpFilter: a.lpFilter, stack: a.stack });
+  await scope.readPointing().catch(() => {});
+  return { target: name, raHours: ra, decDeg: dec, goto: { state: r.goto.state, seconds: Math.round(r.goto.ms / 1000) }, centring: seestarCentring(scope, startedAt), stacking: r.stacking, mount: scope.state.mount, ...(qualityMeasurement ? { qualityMeasurement } : {}) };
+}
+
+/** The firmware's own mosaic for a project made for it (start_native_mosaic). */
+export async function startSeestarMosaic(scope: Seestar, project: MosaicProject): Promise<string> {
+  const angle = project.footprint.angleDeg - 90;
+  // star_map_angle = 361 + angle, the value the Seestar community documents; the scale is how many frames the mosaic spans
+  const r = await scope.gotoTarget({ raHours: project.footprint.raHours, decDeg: project.footprint.decDeg, name: project.gotoName, stack: true, mosaic: { scale: Math.max(project.nativeScale!.x, project.nativeScale!.y), angle, star_map_angle: 361 + angle, star_map_ratio: 1 } });
+  return `GoTo ${r.goto.state}; stacking ${r.stacking}`;
+}
+
 export function registerSeestarTools(tool: ToolFn, scope: Seestar): void {
   const tz = config.observer.timezone;
   const fov = () => scope.state.fov ?? NOMINAL_FOV;
   const plateScale = (width: number) => (fov().h * 3600) / width;
   const cameras = () => ({ selected: scope.selected, exposing: scope.exposing, tele: scope.liveNote('tele'), wide: scope.liveNote('wide') });
-  /**
-   * How far the GoTo target sits from the frame centre, from the scope's newest completed plate
-   * solve (since `since`), all J2000. The firmware's own "complete" is not this measurement.
-   */
-  const centring = (since = 0) => {
-    const solves = ['PlateSolve', 'PlateSolve.step'].map((k) => scope.state.ops[k]).filter((o) => o && o.state === 'complete' && o.at >= since && pair(o.detail?.ra_dec));
-    const op = solves.sort((a, b) => b!.at - a!.at)[0];
-    const target = scope.state.view.targetRaDec;
-    if (!op) return { measured: false, note: 'no plate solve since the GoTo: run plate_solve to measure the framing' };
-    // ops details carry J2000 already (model.withJ2000)
-    const [ra, dec] = pair(op.detail!.ra_dec)!;
-    const frameCentre = { raHours: +ra.toFixed(5), decDeg: +dec.toFixed(4) };
-    if (!target) return { measured: true, frameCentre, note: 'no GoTo target known to compare with' };
-    const off = sky.offsetFromCentre(target[0], target[1], ra, dec);
-    const shortArcmin = Math.min(fov().h, fov().v) * 60;
-    const tolArcmin = +(shortArcmin * CENTRE_TOLERANCE).toFixed(1);
-    const centred = off.totalArcmin <= tolArcmin;
-    return {
-      measured: true,
-      solvedAt: localTime(op.at),
-      target: { name: scope.state.view.target, raHours: +target[0].toFixed(5), decDeg: +target[1].toFixed(4) },
-      frameCentre,
-      targetFromCentre: off,
-      percentOfShortSide: Math.round((off.totalArcmin / shortArcmin) * 100),
-      toleranceArcmin: tolArcmin,
-      centred,
-      verdict: centred
-        ? `centred: the target is ${off.totalArcmin}′ from the frame centre (tolerance ${tolArcmin}′)`
-        : `NOT CENTRED: the target is ${off.totalArcmin}′ from the frame centre (${Math.abs(off.eastArcmin)}′ ${off.eastArcmin >= 0 ? 'east' : 'west'}, ${Math.abs(off.northArcmin)}′ ${off.northArcmin >= 0 ? 'north' : 'south'}; tolerance ${tolArcmin}′): re-centre before stacking`,
-    };
-  };
+  const centring = (since = 0) => seestarCentring(scope, since);
 
   // ---- status & link -------------------------------------------------------
 
@@ -258,30 +293,7 @@ export function registerSeestarTools(tool: ToolFn, scope: Seestar): void {
       solar_filter_confirmed: z.boolean().optional(),
     },
     async (a) => {
-      let ra = a.ra_hours;
-      let dec = a.dec_deg;
-      let name = a.name?.trim();
-      if (ra === undefined || dec === undefined) {
-        if (!name) throw new Error('give a target name, or ra_hours and dec_deg');
-        const o = findObject(name);
-        if (!o) throw new Error(`"${name}" is not in the catalog: give ra_hours and dec_deg`);
-        [ra, dec, name] = [o.raHours, o.decDeg, gotoLabel(o)];
-      }
-      name ||= `RA ${ra.toFixed(3)}h Dec ${dec.toFixed(2)}°`;
-      const loc = scope.location();
-      if (loc) {
-        const sun = sky.bodyRaDec(loc, 'Sun');
-        if (sky.separationDeg(sun.raHours, sun.decDeg, ra, dec) < SUN_WARN_DEG && !a.solar_filter_confirmed) {
-          throw new Error(`${name} is within ${SUN_WARN_DEG}° of the Sun: refused without solar_filter_confirmed (a solar filter on the scope)`);
-        }
-        const pos = sky.altAz(loc, ra, dec);
-        if (pos.altitude < 0) throw new Error(`${name} is below the horizon (altitude ${pos.altitude.toFixed(1)}°)`);
-      }
-      const qualityMeasurement = await stopQualityJob(`the GoTo to ${name}`);
-      const startedAt = Date.now();
-      const r = await scope.gotoTarget({ raHours: ra, decDeg: dec, name, lpFilter: a.lp_filter, stack: a.stack });
-      await scope.readPointing().catch(() => {});
-      return json({ target: name, raHours: ra, decDeg: dec, goto: { state: r.goto.state, seconds: Math.round(r.goto.ms / 1000) }, centring: centring(startedAt), stacking: r.stacking, mount: scope.state.mount, cameras: cameras(), ...(qualityMeasurement ? { qualityMeasurement } : {}) });
+      return json({ ...(await seestarGoto(scope, { name: a.name, raHours: a.ra_hours, decDeg: a.dec_deg, lpFilter: a.lp_filter, stack: a.stack, solarFilterConfirmed: a.solar_filter_confirmed })), cameras: cameras() });
     },
   );
 

@@ -48,6 +48,34 @@ export function blockedAt(site: Site, target: string | undefined): { blockedAt: 
   };
 }
 
+/** tele_visibility's measurement: the still at infinity focus, its stars, and the verdict on them. */
+export async function teleVisibility({ dwarf, hub }: Pick<ToolContext, 'dwarf' | 'hub'>, a: { target?: string; exposureS?: number } = {}) {
+  const exposureS = a.exposureS ?? (isNarrowband(await filterOf(dwarf)) ? VISIBLE_EXPOSURE_NARROWBAND_S : VISIBLE_EXPOSURE_S);
+  const inf = await dwarf.infinityFocusPosition();
+  const at = await dwarf.focusTo(inf);
+  const { img, sharp } = await measureTele({ dwarf, hub }, { exposureS, gain: VISIBLE_GAIN });
+  const jpeg = await displayJpeg(img, 1024);
+  const saved = saveCapture(jpeg, 'tele_visibility');
+  const visible = sharp.ok && sharp.starsUsed >= VISIBLE_MIN_STARS && sharp.hfrPx <= VISIBLE_MAX_HFR_PX;
+  const why = !sharp.ok
+    ? sharp.blocking
+    : sharp.starsUsed < VISIBLE_MIN_STARS
+      ? `only ${sharp.starsUsed} measurable stars`
+      : `median HFR ${sharp.hfrPx.toFixed(1)} px at infinity focus (over ${VISIBLE_MAX_HFR_PX}): blur from near structure, cloud or dew — or soft stars, if the image shows stars`;
+  // cloud, dew and a wall all read BLOCKED here: only what blocks it says whether the site's horizon learns anything
+  const report = {
+    verdict: visible ? 'VISIBLE' : 'BLOCKED',
+    target: a.target ?? dwarf.state.goto.target ?? dwarf.state.tracking.target ?? null,
+    next: visible ? 'continue on this target (autofocus, then star focus)' : NOT_VISIBLE_NEXT,
+    reason: visible ? `${sharp.starsUsed} stars, median HFR ${sharp.hfrPx.toFixed(1)} px` : why,
+    exposure: `${exposureS} s, gain ${VISIBLE_GAIN}`,
+    focusPosition: at,
+    captured: capturedLine(img) || undefined,
+    image: `captures/${saved}`,
+  };
+  return { visible, img, sharp, jpeg, image: saved, report };
+}
+
 const NUDGE_ANGLES: Record<string, number> = { up: 0, 'up-right': 45, right: 90, 'down-right': 135, down: 180, 'down-left': 225, left: 270, 'up-left': 315 };
 
 export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext, focusModel?: FocusModelDriver): void {
@@ -147,29 +175,7 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext, f
       exposure_s: z.number().min(1).max(60).optional().describe(`override the still's exposure (default ${VISIBLE_EXPOSURE_S} s, ${VISIBLE_EXPOSURE_NARROWBAND_S} s through a narrowband filter)`),
     },
     async (a) => {
-      const exposureS = a.exposure_s ?? (isNarrowband(await filterOf(dwarf)) ? VISIBLE_EXPOSURE_NARROWBAND_S : VISIBLE_EXPOSURE_S);
-      const inf = await dwarf.infinityFocusPosition();
-      const at = await dwarf.focusTo(inf);
-      const { img, sharp } = await measureTele({ dwarf, hub }, { exposureS, gain: VISIBLE_GAIN });
-      const jpeg = await displayJpeg(img, 1024);
-      const saved = saveCapture(jpeg, 'tele_visibility');
-      const visible = sharp.ok && sharp.starsUsed >= VISIBLE_MIN_STARS && sharp.hfrPx <= VISIBLE_MAX_HFR_PX;
-      const why = !sharp.ok
-        ? sharp.blocking
-        : sharp.starsUsed < VISIBLE_MIN_STARS
-          ? `only ${sharp.starsUsed} measurable stars`
-          : `median HFR ${sharp.hfrPx.toFixed(1)} px at infinity focus (over ${VISIBLE_MAX_HFR_PX}): blur from near structure, cloud or dew — or soft stars, if the image shows stars`;
-      // cloud, dew and a wall all read BLOCKED here: only what blocks it says whether the site's horizon learns anything
-      const report = {
-        verdict: visible ? 'VISIBLE' : 'BLOCKED',
-        target: a.target ?? dwarf.state.goto.target ?? dwarf.state.tracking.target ?? null,
-        next: visible ? 'continue on this target (autofocus, then star focus)' : NOT_VISIBLE_NEXT,
-        reason: visible ? `${sharp.starsUsed} stars, median HFR ${sharp.hfrPx.toFixed(1)} px` : why,
-        exposure: `${exposureS} s, gain ${VISIBLE_GAIN}`,
-        focusPosition: at,
-        captured: capturedLine(img) || undefined,
-        image: `captures/${saved}`,
-      };
+      const { jpeg, report } = await teleVisibility({ dwarf, hub }, { target: a.target, exposureS: a.exposure_s });
       return withImage(jpeg, JSON.stringify(report, null, 1));
     },
   );

@@ -103,24 +103,50 @@ function polarReport(dwarf: Dwarf, r: PolarError, prev: PolarError | undefined):
   return out;
 }
 
-export function registerAstroTools(tool: ToolFn, { dwarf, hub }: ToolContext): void {
-  /** A GoTo with both recoveries; the two failures that are easy to misread get an explanation. */
-  const goto = async (what: string, fn: () => Promise<string>): Promise<string> => {
-    // a measurement's point is a stack of its own: it ends before the scope moves off its target
-    const probed = await stopQualityJob(what);
-    try {
-      const r = await withAstroBusyRecovery(dwarf, what, () => dwarf.withPointingRecovery('GoTo', fn));
-      return probed ? `${r}\n${probed}` : r;
-    } catch (err) {
-      const m = errMsg(err);
-      if (/-11504/.test(m)) {
-        throw new Error(`${m} Calibration failed because plate-solving found no usable stars (cloud, obstruction, dew or daylight) at this pointing. Check the sky with sky_check (other directions too) before retrying.`);
-      }
-      if (/timed out/i.test(m)) throw new Error(`${m} The GoTo did not finish; this is NOT a cloud verdict. Check telescope_status.health: a hung camera service also stops plate-solving.`);
-      throw err;
+/** A GoTo with both recoveries; the two failures that are easy to misread get an explanation. */
+async function recoveredGoto(dwarf: Dwarf, what: string, fn: () => Promise<string>): Promise<string> {
+  // a measurement's point is a stack of its own: it ends before the scope moves off its target
+  const probed = await stopQualityJob(what);
+  try {
+    const r = await withAstroBusyRecovery(dwarf, what, () => dwarf.withPointingRecovery('GoTo', fn));
+    return probed ? `${r}\n${probed}` : r;
+  } catch (err) {
+    const m = errMsg(err);
+    if (/-11504/.test(m)) {
+      throw new Error(`${m} Calibration failed because plate-solving found no usable stars (cloud, obstruction, dew or daylight) at this pointing. Check the sky with sky_check (other directions too) before retrying.`);
     }
-  };
+    if (/timed out/i.test(m)) throw new Error(`${m} The GoTo did not finish; this is NOT a cloud verdict. Check telescope_status.health: a hung camera service also stops plate-solving.`);
+    throw err;
+  }
+}
 
+/** goto_target: by name (catalog, planet, Moon) or J2000 position, refused below the horizon and at the Sun, with the recoveries. */
+export async function gotoTarget(dwarf: Dwarf, o: { name?: string; raHours?: number; decDeg?: number; oneClick?: boolean }): Promise<string> {
+  const { name, raHours, decDeg } = o;
+  const oneClick = o.oneClick !== false;
+  if ((raHours === undefined) !== (decDeg === undefined)) throw new Error('give both ra_hours and dec_deg, or a name. Nothing was moved.');
+  if (raHours !== undefined && decDeg !== undefined) {
+    assertAboveHorizon(`RA ${sky.hoursToHms(raHours)} Dec ${sky.degToDms(decDeg)}`, sky.altAz(dwarf.requireLocation(), raHours, decDeg).altitude);
+    return (await recoveredGoto(dwarf, 'GoTo', () => dwarf.gotoRaDec(raHours, decDeg, name ?? 'Custom', oneClick)));
+  }
+  if (!name) throw new Error('give a target name or ra_hours + dec_deg');
+  const body = sky.bodyByName(name);
+  if (body) {
+    if (body === 'Sun') throw new Error('Pointing at the Sun requires the solar filter fitted. Use track_sun_moon after the user confirms the filter is on.');
+    assertAboveHorizon(body, sky.bodyAlt(dwarf.requireLocation(), body));
+    return (await recoveredGoto(dwarf, `GoTo ${body}`, () => dwarf.gotoSolarSystem(body, oneClick)));
+  }
+  const obj = findObject(name);
+  if (!obj) throw new Error(`"${name}" not found; use find_target or give coordinates`);
+  const alt = sky.altAz(dwarf.requireLocation(), obj.raHours, obj.decDeg).altitude;
+  assertAboveHorizon(obj.id, alt);
+  // The scope names the session folder after this (see gotoLabel): the DWARF app's choice, so
+  // nights captured with the app and with Astrocontroller carry the same name and stack together.
+  const label = gotoLabel(obj);
+  return (await recoveredGoto(dwarf, `GoTo ${label}`, () => dwarf.gotoRaDec(obj.raHours, obj.decDeg, label, oneClick)));
+}
+
+export function registerAstroTools(tool: ToolFn, { dwarf, hub }: ToolContext): void {
   tool(
     'calibrate',
     'Astro calibration (plate-solve the sky to learn pointing). Needs a clear sky, synced time/location, DSO mode, and motors homed. Takes ~1-3 minutes and returns when the telescope reports the result (or that plate-solving failed). Required before goto_target unless one_click is used.',
@@ -138,27 +164,7 @@ export function registerAstroTools(tool: ToolFn, { dwarf, hub }: ToolContext): v
       one_click: z.boolean().optional(),
     },
     async ({ name, ra_hours, dec_deg, one_click }) => {
-      const oneClick = one_click !== false;
-      if ((ra_hours === undefined) !== (dec_deg === undefined)) throw new Error('give both ra_hours and dec_deg, or a name. Nothing was moved.');
-      if (ra_hours !== undefined && dec_deg !== undefined) {
-        assertAboveHorizon(`RA ${sky.hoursToHms(ra_hours)} Dec ${sky.degToDms(dec_deg)}`, sky.altAz(dwarf.requireLocation(), ra_hours, dec_deg).altitude);
-        return text(await goto('GoTo', () => dwarf.gotoRaDec(ra_hours, dec_deg, name ?? 'Custom', oneClick)));
-      }
-      if (!name) throw new Error('give a target name or ra_hours + dec_deg');
-      const body = sky.bodyByName(name);
-      if (body) {
-        if (body === 'Sun') throw new Error('Pointing at the Sun requires the solar filter fitted. Use track_sun_moon after the user confirms the filter is on.');
-        assertAboveHorizon(body, sky.bodyAlt(dwarf.requireLocation(), body));
-        return text(await goto(`GoTo ${body}`, () => dwarf.gotoSolarSystem(body, oneClick)));
-      }
-      const o = findObject(name);
-      if (!o) throw new Error(`"${name}" not found; use find_target or give coordinates`);
-      const alt = sky.altAz(dwarf.requireLocation(), o.raHours, o.decDeg).altitude;
-      assertAboveHorizon(o.id, alt);
-      // The scope names the session folder after this (see gotoLabel): the DWARF app's choice, so
-      // nights captured with the app and with Astrocontroller carry the same name and stack together.
-      const label = gotoLabel(o);
-      return text(await goto(`GoTo ${label}`, () => dwarf.gotoRaDec(o.raHours, o.decDeg, label, oneClick)));
+      return text(await gotoTarget(dwarf, { name, raHours: ra_hours, decDeg: dec_deg, oneClick: one_click }));
     },
   );
 

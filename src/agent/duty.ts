@@ -47,6 +47,9 @@ const TICK_MS = 1_000;
 /** An urgent order that could not be steered in is tried again this much later. */
 const STEER_RETRY_MS = 10_000;
 
+/** Who runs the night: the LLM agent, or the autopilot (src/autopilot), which needs none. */
+export type ControllerId = 'agent' | 'autopilot';
+
 export interface DutyState {
   status: 'off' | 'active' | 'paused';
   objective?: string;
@@ -54,6 +57,8 @@ export interface DutyState {
   startedBy?: 'user';
   /** what started it on the owner's behalf when no one pressed Start (the plan's nightly run, Starfront's nights) */
   startedVia?: string;
+  /** the duty is tonight's night plan, not words of the owner's: the autopilot can carry it out */
+  plan?: boolean;
   /** end of the duty (ms) */
   until?: number;
   untilLabel?: string;
@@ -68,6 +73,9 @@ export interface DutyState {
   endedAt?: number;
   endedReason?: string;
 }
+
+/** The steps of Starfront's autonomous nights, typed for the autopilot. */
+export type OrderKind = 'verify-roof' | 'roof-check' | 'roof-closing' | 'roof-reopened' | 'transfer-night';
 
 interface PendingEvent {
   at: number;
@@ -113,6 +121,8 @@ function savedDuty(raw: unknown): Partial<DutyState> | null {
     startedAt: num('startedAt'),
     startedBy: by,
     startedVia: str('startedVia'),
+    // a duty saved before the field: the plan's objective says so itself
+    plan: o.plan === true || (str('objective') ?? '').startsWith("Carry out tonight's night plan") || undefined,
     until: num('until'),
     untilLabel: str('untilLabel'),
     intervalS: num('intervalS'),
@@ -141,6 +151,8 @@ export class DutyLoop extends SafeEmitter {
   private finalPending: string | null = null;
   /** the next sample is the first of a new session or a new duty: say so, and that nothing earlier applies */
   private fresh = false;
+  /** who is woken; on the autopilot the agent gets no samples, events or orders (the chat still works) */
+  controller: ControllerId = 'agent';
   private readonly now: () => number;
   private readonly stopSensors: () => void;
   private readonly onStatus = () => this.onAgentStatus();
@@ -214,14 +226,15 @@ export class DutyLoop extends SafeEmitter {
     this.emit('state', this.status());
   }
 
-  status(): DutyState & { pendingEvents: number } {
-    return { ...this.state, pendingEvents: this.events.length };
+  status(): DutyState & { pendingEvents: number; controller: ControllerId } {
+    return { ...this.state, controller: this.controller, pendingEvents: this.events.length };
   }
 
   // ---------------------------------------------------------------- control
   /** until: 'dawn' (astronomical dawn of the current/next night), 'none', 'HH:MM' local, or an ISO time. */
-  start(o: { objective: string; until?: string; intervalS?: number; by: 'user'; via?: string }): DutyState {
+  start(o: { objective: string; until?: string; intervalS?: number; by: 'user'; via?: string; plan?: boolean }): DutyState {
     estop.assertClear();
+    if (this.controller === 'autopilot' && !o.plan) throw new Error("the Autopilot runs tonight's plan, not a written objective: use Run tonight's plan (Plan tab), or switch to Agent");
     const objective = o.objective.trim();
     if (!objective) throw new Error('objective required');
     const until = parseUntil(o.until, this.now(), () => {
@@ -234,6 +247,7 @@ export class DutyLoop extends SafeEmitter {
       startedAt: this.now(),
       startedBy: o.by,
       startedVia: o.via,
+      plan: o.plan,
       until: until?.at,
       untilLabel: until?.label,
       intervalS: clampInterval(o.intervalS ?? config.agent.dutyIntervalS),
@@ -332,6 +346,7 @@ export class DutyLoop extends SafeEmitter {
   event(text: string, onlyOnDuty = false): void {
     if (this.state.status !== 'active' && !this.scope.autonomous?.()) return;
     if (onlyOnDuty && this.state.status !== 'active') return;
+    if (this.controller === 'autopilot') return this.nudge(text);
     this.push({ at: this.now(), text });
   }
 
@@ -344,10 +359,30 @@ export class DutyLoop extends SafeEmitter {
    * keeps failing its plate solve under a closed roof, and the agent diagnosing it), so an urgent
    * order is steered into the running turn at its next step, as a message typed in chat is.
    */
-  order(text: string, o: { urgent?: boolean } = {}): void {
+  order(text: string, o: { urgent?: boolean; kind?: OrderKind } = {}): void {
     if (!this.scope.autonomous?.()) return;
+    if (this.controller === 'autopilot') {
+      this.emit('event', text);
+      this.emit('order', o.kind);
+      return;
+    }
     this.push({ at: this.now(), text, order: true, urgent: o.urgent });
     if (o.urgent) this.steerSoon(0);
+  }
+
+  /** The autopilot reads the scope and the plan itself: an event only says that now is a good time to. */
+  private nudge(text: string): void {
+    this.emit('event', text);
+    this.emit('nudge', text);
+  }
+
+  /** Hand the duty over: what was queued for the one is not the other's. */
+  setController(c: ControllerId): void {
+    if (c === this.controller) return;
+    this.controller = c;
+    this.dropPending();
+    if (this.state.status === 'active') this.state.nextWakeAt = c === 'agent' ? this.now() : undefined;
+    this.save();
   }
 
   private push(e: PendingEvent): void {
@@ -434,7 +469,7 @@ export class DutyLoop extends SafeEmitter {
     this.wasReady = ready;
     if (this.wasBusy && !busy) {
       // a turn just ended: the next sample counts from here
-      if (this.state.status === 'active') {
+      if (this.state.status === 'active' && this.controller === 'agent') {
         const s = this.state.requestedNextS ?? this.state.intervalS;
         Object.assign(this.state, { nextWakeAt: this.now() + s * 1000, requestedNextS: undefined, requestReason: undefined });
         this.save();
@@ -453,11 +488,17 @@ export class DutyLoop extends SafeEmitter {
       // a wake in flight would swallow the END message: wait for it (this runs again in a second)
       if (this.delivering) return;
       const label = st.untilLabel;
+      if (this.controller === 'autopilot') {
+        this.end(`end time reached (${label})`);
+        this.emit('closing', `end time reached (${label})`);
+        return;
+      }
       this.events.push({ at: now, text: `the duty's end time (${label}) has been reached` });
       void this.wake('final'); // composes its message before it yields
       this.end(`end time reached (${label})`);
       return;
     }
+    if (this.controller === 'autopilot') return;
     if (this.scope.state.released && !this.scope.wakeWhileReleased?.()) return; // the user has the telescope
     if (st.nextWakeAt && now >= st.nextWakeAt && this.agent.ready && !this.agent.busy) void this.wake('tick');
   }

@@ -400,6 +400,40 @@ details.thinking pre.t-body { white-space: pre-wrap; max-height: 320px; overflow
 .msg.assistant.typing .content:empty::after, .msg.assistant.typing .content > :last-child:not(ol):not(ul):not(pre):not(table)::after, .msg.assistant.typing .content > :is(ol, ul):last-child > li:last-child::after { content: '▍'; color: var(--accent); animation: blink 1s steps(1) infinite; margin-left: 2px; }
 @keyframes blink { 50% { opacity: 0; } }
 
+/* who runs the nights: Agent | Autopilot (duty bar, and the top of the Plan tab) */
+.ctl-switch { display: inline-flex; flex: none; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.ctl-switch button { border: 0; border-radius: 0; background: transparent; color: var(--muted); min-height: 30px; padding: 0 10px; font-size: 12.5px; }
+.ctl-switch button[aria-pressed="true"] { background: var(--accent-2); color: #fff; font-weight: 600; }
+.ctl-switch button:disabled { opacity: .5; }
+.plan-ctl { display: flex; align-items: center; gap: 8px; }
+.no-agent-note { display: none; }
+/* AGENT_ENABLED=false: nothing on the page asks an LLM that is not there */
+.no-agent .no-agent-note { display: block; }
+.no-agent .agent-bar, .no-agent #todo-card, .no-agent .chat-wrap, .no-agent #activity, .no-agent #composer, .no-agent [data-research], .no-agent #sky-research, .no-agent [data-tab="research"], .no-agent [data-tab="skills"] { display: none !important; }
+.ap-card details { margin-top: 6px; }
+/* on the Agent tab it shares the height with the chat, or has it all when there is no agent */
+#panel-chat .ap-card { flex: 0 1 auto; max-height: 55%; overflow-y: auto; }
+.no-agent #panel-chat .ap-card { max-height: none; }
+.ap-card summary { cursor: pointer; min-height: 30px; }
+.ap-pre { list-style: none; margin: 4px 0; padding: 0; font-size: 13px; }
+.ap-pre li { padding: 3px 0; }
+.ap-pre .ok span { color: var(--accent); }
+.ap-pre .warn, .ap-pre .fail { color: var(--warn); }
+#ap-settings .np-fs > label { flex-wrap: nowrap; }
+#ap-settings .np-fs > label > span { flex: 1 1 auto; min-width: 0; }
+#ap-settings .np-fs > label > input { flex: none; }
+.ap-rule { grid-column: 1 / -1; }
+.ap-rule legend { width: 100%; }
+.ap-rule legend label { flex-wrap: nowrap; }
+.ap-cond { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ap-cond select { min-height: 34px; font-size: 13px; max-width: 100%; min-width: 0; }
+.ap-now { margin: 6px 0; }
+.ap-now.warn { color: var(--warn); }
+.ap-log-wrap { max-height: 420px; overflow: auto; }
+.ap-log { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ap-log td { padding: 5px 8px 5px 0; vertical-align: top; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.ap-log td:first-child { white-space: nowrap; color: var(--muted); }
+.ap-log tr.failed b { color: var(--warn); }
 .duty-bar { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; font-size: 12px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); flex: 1 1 auto; min-width: 0; padding: 2px 3px 2px 8px; gap: 6px; }
 .duty-bar .duty-state { font-weight: 600; color: var(--muted); white-space: nowrap; }
 .duty-bar.active { border-color: var(--accent-2); }

@@ -148,6 +148,9 @@ export interface Season {
   urgency: number;
 }
 
+/** Who asked for a hold. */
+export type HoldBy = 'user' | 'agent' | 'autopilot';
+
 export interface Hold {
   id: string;
   /** hold: obscured or unwanted for a while; skip: not tonight; pin: this target in this time; sky: a part of the sky is out */
@@ -159,7 +162,7 @@ export interface Hold {
   /** null: to the end of the night */
   until: number | null;
   reason: string;
-  by: 'user' | 'agent';
+  by: HoldBy;
   createdAt: number;
   cause?: 'obstruction' | 'cloud' | 'other';
   /** how the hold ends, in words ("rising (E): clear of the obstruction about 23:50") */

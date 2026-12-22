@@ -76,12 +76,26 @@ const notePoint = (d: FocusModelDriver, device: string, filter: string, position
 
 const id = () => `fp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
 
+/** What became of a sweep, for a controller that acts on it (the tools quote its line). */
+export interface SweepObservation {
+  recorded: boolean;
+  /** the model alone is sure enough to focus by now (apply it rather than sweep into the same sky) */
+  confident: boolean;
+  why?: string;
+  line: string;
+}
+
 /** Judge and record a sweep; the line for the tool's answer. */
 export async function observeSweep(d: FocusModelDriver, r: FocusSweepResult, o: { source?: FocusPoint['source']; filter?: string | null } = {}): Promise<string> {
+  return (await recordSweep(d, r, o)).line;
+}
+
+/** Judge and record a sweep: whether it went into the model, and whether the model can stand in for it. */
+export async function recordSweep(d: FocusModelDriver, r: FocusSweepResult, o: { source?: FocusPoint['source']; filter?: string | null } = {}): Promise<SweepObservation> {
   try {
     const dev = await d.device();
     const filter = o.filter ?? (await d.filter());
-    if (!filter) return 'focus model: not recorded (the filter is not known)';
+    if (!filter) return { recorded: false, confident: false, why: 'the filter is not known', line: 'focus model: not recorded (the filter is not known)' };
     const fit = focusFit(dev.key, filter, d.defaults);
     const j = judgeSweep(r, { baselineHfrPx: fit?.baselineHfrPx ?? undefined });
     const pt = d.pointing();
@@ -108,14 +122,14 @@ export async function observeSweep(d: FocusModelDriver, r: FocusSweepResult, o: 
     if (j.accepted) {
       notePoint(d, dev.key, filter, r.finalPosition);
       const pr = predictFocus(dev.key, filter, { night: p.night, scopeC: p.scopeC, airC: p.airC }, d.defaults);
-      return `focus model: sweep recorded (best ${j.position} through ${filter}${fin(p.scopeC) ? `, scope ${p.scopeC} °C` : ''}). ${pr.position !== null ? `Model now: ${pr.line}` : pr.line}`;
+      return { recorded: true, confident: pr.position !== null && pr.confident, line: `focus model: sweep recorded (best ${j.position} through ${filter}${fin(p.scopeC) ? `, scope ${p.scopeC} °C` : ''}). ${pr.position !== null ? `Model now: ${pr.line}` : pr.line}` };
     }
     const pr = predictFocus(dev.key, filter, { night: p.night, scopeC: p.scopeC, airC: p.airC }, d.defaults);
     const instead = pr.position !== null && pr.confident ? ` The model is confident (${pr.position} ±${pr.sigma}): focus_model action=apply puts the focuser there and checks it — use that instead of sweeping again into the same sky.` : pr.position !== null ? ` The model alone is not confident (${pr.position} ±${pr.sigma}, limit ±${pr.limit}).` : '';
-    return `focus model: this sweep was NOT recorded — ${j.why}.${instead}`;
+    return { recorded: false, confident: pr.position !== null && pr.confident, why: j.why, line: `focus model: this sweep was NOT recorded — ${j.why}.${instead}` };
   } catch (e) {
     log.warn(`sweep not recorded: ${errMsg(e)}`);
-    return `focus model: not recorded (${errMsg(e)})`;
+    return { recorded: false, confident: false, why: errMsg(e), line: `focus model: not recorded (${errMsg(e)})` };
   }
 }
 
@@ -123,6 +137,8 @@ export interface ApplyResult {
   decision: 'FOCUSED' | 'SWEEP';
   /** the next calls when SWEEP */
   next?: string;
+  /** the same, typed: the telescope's autofocus first, and the sweep's centre (null: where the autofocus ends) */
+  sweep?: { autofocusFirst: boolean; center: number | null };
   position: number | null;
   prediction: FocusPrediction;
   check?: { hfrPx?: number; hfrArcsec?: number; stars?: number; baselineHfrPx?: number | null; result: FocusCheck['result']; why?: string };
@@ -141,11 +157,11 @@ export async function applyFocus(d: FocusModelDriver, o: { force?: boolean } = {
   const airC = d.airC();
   const pr = predictFocus(dev.key, filter, { night, scopeC, airC }, d.defaults);
   if (pr.position === null) {
-    return { decision: 'SWEEP', next: `${d.autofocusCall}, then ${d.sweepCall(NaN)}`, position: null, prediction: pr, line: `SWEEP: ${pr.line}. Run ${d.autofocusCall}, then ${d.sweepCall(NaN)}; the sweep is recorded into the model.` };
+    return { decision: 'SWEEP', next: `${d.autofocusCall}, then ${d.sweepCall(NaN)}`, sweep: { autofocusFirst: true, center: null }, position: null, prediction: pr, line: `SWEEP: ${pr.line}. Run ${d.autofocusCall}, then ${d.sweepCall(NaN)}; the sweep is recorded into the model.` };
   }
   const target = Math.max(d.min, Math.min(d.max, pr.position));
   if (!pr.confident && !o.force) {
-    return { decision: 'SWEEP', next: d.sweepCall(target), position: target, prediction: pr, line: `SWEEP: ${pr.line}. Run ${d.sweepCall(target)} (centred on the prediction; no autofocus needed); the sweep is recorded and anchors the rest of the night.` };
+    return { decision: 'SWEEP', next: d.sweepCall(target), sweep: { autofocusFirst: false, center: target }, position: target, prediction: pr, line: `SWEEP: ${pr.line}. Run ${d.sweepCall(target)} (centred on the prediction; no autofocus needed); the sweep is recorded and anchors the rest of the night.` };
   }
   if (d.approach) await d.moveTo(Math.max(d.min, target - d.approach));
   const at = (await d.moveTo(target)) ?? target;
@@ -187,7 +203,7 @@ export async function applyFocus(d: FocusModelDriver, o: { force?: boolean } = {
   }
   const far = !!baseline && !!sharp?.ok && sharp.hfrPx > CHECK_FAR * baseline;
   const next = far ? `${d.autofocusCall}, then ${d.sweepCall(NaN)}` : d.sweepCall(at);
-  return { decision, next, position: at, prediction: pr, check, line: `SWEEP: the check failed at ${at} (${why2}). Run ${next}; the sweep is recorded and the model re-anchored.` };
+  return { decision, next, sweep: far ? { autofocusFirst: true, center: null } : { autofocusFirst: false, center: at }, position: at, prediction: pr, check, line: `SWEEP: the check failed at ${at} (${why2}). Run ${next}; the sweep is recorded and the model re-anchored.` };
 }
 
 export interface RefocusVerdict {

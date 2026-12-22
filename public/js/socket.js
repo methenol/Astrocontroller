@@ -6,6 +6,7 @@ import { state } from './state.js';
 import { renderTelescope, setConn } from './telescope.js';
 import { renderAgentStatus, renderChat, onAgentEvent } from './chat.js';
 import { renderDuty } from './duty.js';
+import { renderController } from './autopilot.js';
 import { renderJobs, renderProcessing, addCapture } from './library.js';
 import { resetLog, addLog } from './logs.js';
 import { renderStreamHealth } from './video.js';
@@ -28,6 +29,7 @@ function hello(m) {
   emit('config', state.config);
   renderAgentStatus(m.agent);
   renderDuty(m.duty);
+  renderController(m.controller);
   renderChat();
   renderJobs();
   renderProcessing();
@@ -48,6 +50,7 @@ const HANDLERS = {
     renderDuty(m.duty);
     emit('duty', m.duty);
   },
+  controller: (m) => renderController(m.controller),
   plan: (m) => emit('plan-changed', m),
   journal: (m) => emit('journal-changed', m.night),
   agent: (m) => onAgentEvent(m.event),

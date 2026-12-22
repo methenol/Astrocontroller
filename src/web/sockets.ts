@@ -156,6 +156,7 @@ export function mountSockets(server: http.Server, ctx: Omit<WebContext, 'broadca
       telescope: scope.state,
       agent: agent.status(),
       duty: duty.status(),
+      controller: ctx.controller?.status() ?? null,
       history: agent.history,
       jobs: library.listJobs(),
       processing: processing.listItems(30),
@@ -200,6 +201,7 @@ export function mountSockets(server: http.Server, ctx: Omit<WebContext, 'broadca
   on(agent, 'event', (e: unknown) => broadcast({ type: 'agent', event: e }));
   on(agent, 'status', (s: unknown) => broadcast({ type: 'agentStatus', status: s }));
   on(duty, 'state', (d: unknown) => broadcast({ type: 'duty', duty: d }));
+  if (ctx.controller) on(ctx.controller, 'state', (c: unknown) => broadcast({ type: 'controller', controller: c }));
   on(estop, 'state', (s: unknown) => broadcast({ type: 'estop', estop: s }));
   on(logBus, 'log', (l: unknown) => broadcast({ type: 'log', entry: l }));
   on(library.jobBus, 'job', (j: unknown) => broadcast({ type: 'job', job: j }));

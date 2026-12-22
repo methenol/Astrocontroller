@@ -65,6 +65,8 @@ export interface RecorderDeps {
   conditions?: () => Promise<((t: Date) => HourConditions | undefined) | null>;
   /** the plan's block for a target now, so a session is tied to it */
   planBlockFor?: (target: string, at: number) => { id: string } | null;
+  /** who is on duty now, if anyone */
+  controller?: () => JournalSession['controller'];
   now?: () => number;
   /** settle the state this long before diffing (a burst of state events is one change) */
   settleMs?: number;
@@ -451,7 +453,7 @@ export class JournalRecorder {
     if (this.current?.s.status === 'active') this.close(this.current.s.marks.some((m) => m.kind === 'stack-start') ? 'done' : 'aborted', `moved on to ${target}`, t);
     const o = findObject(target);
     const block = this.d.planBlockFor?.(target, t) ?? null;
-    const s = this.d.journal.openSession(night, { target, displayName: o ? displayName(o) : target, at: t, planBlockId: block?.id, planned: !!block });
+    const s = this.d.journal.openSession(night, { target, displayName: o ? displayName(o) : target, at: t, planBlockId: block?.id, planned: !!block, controller: this.d.controller?.() });
     this.current = { night, s };
     log.info(`journal: ${target} (${block ? 'planned' : 'not in the plan'})`);
   }

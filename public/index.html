@@ -493,6 +493,7 @@
         <button class="ghost" id="btn-new" title="Start a new conversation">New</button>
       </div>
       <div class="duty-bar" id="duty-bar">
+        <span id="duty-controller" class="ctl-slot"></span>
         <span class="duty-state" id="duty-state">Duty off</span>
         <span class="duty-text" id="duty-text"></span>
         <span class="spacer"></span>
@@ -503,6 +504,7 @@
       </div>
       </div>
       <div class="duty-text auto-nights-text" id="auto-nights-text" hidden></div>
+      <div class="card no-agent-note"><h3>No agent on this telescope</h3><p>The LLM agent is turned off for this profile. The autopilot runs the nights: add targets on the <b>Plan</b> tab and press <b>Run tonight’s plan</b>. What it decides, and why, is in the Autopilot card.</p></div>
       <form class="duty-form" id="duty-form" hidden>
         <textarea id="duty-objective" rows="2" placeholder="Objective, in your words: e.g. Image M 42 until dawn, then transfer and process it"></textarea>
         <div class="duty-form-row">
@@ -594,7 +596,16 @@
 
     <!-- ========== Plan: tonight's schedule and the owner's program ========== -->
     <section class="panel" id="panel-plan" role="tabpanel" aria-label="Plan">
+      <div class="plan-ctl"><span class="muted small">Nights run by</span><span id="plan-controller" class="ctl-slot"></span></div>
       <div class="card" id="np-head">plan loading…</div>
+      <div class="card ap-card" id="ap-card" hidden>
+        <div class="row-head"><h3>Autopilot</h3><span class="muted small" id="ap-target"></span><span class="spacer"></span><button type="button" class="ghost" id="ap-skip" hidden title="Skip this target for tonight and go to the plan’s next">Skip target</button><button type="button" class="ghost" id="ap-pause" hidden>Pause</button></div>
+        <div id="ap-now" class="ap-now" role="status"></div>
+        <details><summary>Decisions <span class="muted small">each with its measurement, the forecast it was weighed with and the frame it judged</span></summary><div class="ap-log-wrap"><table class="ap-log"><tbody id="ap-log"></tbody></table></div></details>
+        <details id="ap-pre-box"><summary>Pre-flight <span class="muted small">what is missing before it is left alone</span></summary><ul class="ap-pre" id="ap-pre"></ul></details>
+        <details id="ap-shadow-box" hidden><summary>Shadow log <span class="muted small">what it would have done during the agent’s night</span></summary><div class="ap-log-wrap"><table class="ap-log"><tbody id="ap-shadow"></tbody></table></div></details>
+        <details id="ap-settings-box"><summary>Settings and rules</summary><form id="ap-settings" class="np-settings" onsubmit="return false"></form></details>
+      </div>
       <div class="card np-timeline-card">
         <div id="np-timeline" class="np-timeline"></div>
         <div id="np-drag-tip" class="np-drag-tip small" role="status" hidden></div>

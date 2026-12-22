@@ -49,8 +49,43 @@ export async function seestarImage(source: string, scope: Seestar, media: Seesta
   return { img: await decode(buf, local), encoded: /\.jpe?g$/i.test(local) ? buf : undefined };
 }
 
+const arcsecPerPxOf = (scope: Seestar, img: FloatImage) => ((scope.state.fov ?? NOMINAL_FOV).h * 3600) / (img.frameWidth ?? img.width);
+
+/** analyze_subs: the newest raw subs of a session on the Seestar, measured. onImage sees each decoded sub. */
+export async function seestarNewestSubs(scope: Seestar, media: SeestarMedia, { count, session, onImage }: { count?: number; session?: string; onImage?: (file: string, img: FloatImage) => void } = {}) {
+  const s = await deviceLibrary().resolveSession(session ?? 'latest');
+  const names = await media.storage.sessionSubs(s.folder);
+  const album = deviceLibrary().album;
+  const subs = [];
+  for (const rel of names.slice(-(count ?? 3))) {
+    const name = path.posix.basename(rel);
+    const img = await decode(await album.fetch(`/SEESTAR/${rel}`, DEVICE_FILE_MAX_BYTES), name);
+    const scale = arcsecPerPxOf(scope, img);
+    const a = analyze(img, 'tele', scale);
+    onImage?.(name, img);
+    subs.push({
+      file: name,
+      sensorC: typeof img.header?.['CCD-TEMP'] === 'number' ? +(img.header['CCD-TEMP'] as number).toFixed(1) : undefined,
+      stars: a.stars.count,
+      hfrPx: a.stars.medianHfrPx,
+      fwhmArcsec: a.stars.medianHfrPx !== undefined ? +(a.stars.medianHfrPx * 2 * scale).toFixed(2) : undefined,
+      roundness: a.stars.medianRoundness,
+      background: a.stats.median,
+      saturatedPct: a.saturatedPercent,
+      notes: a.assessment.length ? a.assessment : undefined,
+    });
+  }
+  return {
+    session: s.folder,
+    camera: s.camera,
+    subsOnScope: names.length,
+    median: { stars: medianOf(subs.map((x) => x.stars)), hfrPx: medianOf(subs.map((x) => x.hfrPx)), roundness: medianOf(subs.map((x) => x.roundness)), background: medianOf(subs.map((x) => x.background)) },
+    subs,
+  };
+}
+
 export function registerSeestarMediaTools(tool: ToolFn, scope: Seestar, media: SeestarMedia, focusModel?: FocusModelDriver): void {
-  const arcsecPerPx = (img: FloatImage) => ((scope.state.fov ?? NOMINAL_FOV).h * 3600) / (img.frameWidth ?? img.width);
+  const arcsecPerPx = (img: FloatImage) => arcsecPerPxOf(scope, img);
 
   // ---- the album ------------------------------------------------------------
 
@@ -124,34 +159,7 @@ export function registerSeestarMediaTools(tool: ToolFn, scope: Seestar, media: S
     "Quality check of the newest raw subs (FITS) of a session on the Seestar, while it stacks: per sub the star count, HFR/FWHM (focus), roundness (tracking / field rotation), background, saturation and sensor temperature. Judge focus drift, trailing, dew or cloud from real subs rather than the stretched stack. Each sub is ~16 MB over the tunnel (~7 s).",
     { count: z.number().int().min(1).max(6).optional().describe('newest N subs (default 3)'), session: z.string().optional().describe('SEESTAR_RAW_… session; default the newest') },
     async ({ count, session }) => {
-      const s = await deviceLibrary().resolveSession(session ?? 'latest');
-      const names = await media.storage.sessionSubs(s.folder);
-      const album = deviceLibrary().album;
-      const subs = [];
-      for (const rel of names.slice(-(count ?? 3))) {
-        const name = path.posix.basename(rel);
-        const img = await decode(await album.fetch(`/SEESTAR/${rel}`, DEVICE_FILE_MAX_BYTES), name);
-        const scale = arcsecPerPx(img);
-        const a = analyze(img, 'tele', scale);
-        subs.push({
-          file: name,
-          sensorC: typeof img.header?.['CCD-TEMP'] === 'number' ? +(img.header['CCD-TEMP'] as number).toFixed(1) : undefined,
-          stars: a.stars.count,
-          hfrPx: a.stars.medianHfrPx,
-          fwhmArcsec: a.stars.medianHfrPx !== undefined ? +(a.stars.medianHfrPx * 2 * scale).toFixed(2) : undefined,
-          roundness: a.stars.medianRoundness,
-          background: a.stats.median,
-          saturatedPct: a.saturatedPercent,
-          notes: a.assessment.length ? a.assessment : undefined,
-        });
-      }
-      return text({
-        session: s.folder,
-        camera: s.camera,
-        subsOnScope: names.length,
-        median: { stars: medianOf(subs.map((x) => x.stars)), hfrPx: medianOf(subs.map((x) => x.hfrPx)), roundness: medianOf(subs.map((x) => x.roundness)), background: medianOf(subs.map((x) => x.background)) },
-        subs,
-      });
+      return text(await seestarNewestSubs(scope, media, { count, session }));
     },
   );
 

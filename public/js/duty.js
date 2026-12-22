@@ -3,6 +3,7 @@ import { $, toast, fmtClock } from './dom.js';
 import { api } from './api.js';
 import { state } from './state.js';
 import { on } from './bus.js';
+import { preflightText } from './autopilot.js';
 
 const DEFAULT_INTERVAL_MIN = 5;
 
@@ -25,9 +26,9 @@ export function renderDuty(d) {
   const parts = [];
   if (d.status !== 'off') {
     if (d.untilLabel) parts.push(`until ${d.untilLabel}`);
-    if (d.status === 'active') parts.push(d.nextWakeAt ? `next sample ${fmtClock(d.nextWakeAt)}` : 'next sample after this turn');
+    if (d.status === 'active' && d.controller !== 'autopilot') parts.push(d.nextWakeAt ? `next sample ${fmtClock(d.nextWakeAt)}` : 'next sample after this turn');
     if (d.status === 'paused' && d.pausedReason) parts.push(d.pausedReason);
-    parts.push(`${d.wakes} wake${d.wakes === 1 ? '' : 's'}`);
+    if (d.controller !== 'autopilot') parts.push(`${d.wakes} wake${d.wakes === 1 ? '' : 's'}`);
   } else if (d.endedReason) parts.push(`last: ${d.endedReason}`);
   if (d.pendingEvents) parts.push(`${d.pendingEvents} event(s) waiting`);
   $('#duty-text').textContent = parts.join(' · ');
@@ -36,8 +37,17 @@ export function renderDuty(d) {
   $('#btn-duty').innerHTML = d.status === 'off' ? 'Start<span class="wide-only"> duty</span>…' : 'Stop<span class="wide-only"> duty</span>';
   $('#btn-duty-pause').hidden = d.status === 'off';
   $('#btn-duty-pause').textContent = d.status === 'paused' ? 'Resume' : 'Pause';
-  $('#btn-duty-wake').hidden = d.status !== 'active';
+  dutyFor();
 }
+
+const autopilot = () => state.controller?.controller === 'autopilot';
+/** On the autopilot there is nobody to wake, and a duty is tonight's plan: no objective to type. */
+function dutyFor() {
+  $('#btn-duty-wake').hidden = state.duty?.status !== 'active' || autopilot();
+  if (autopilot()) $('#duty-form').hidden = true;
+  $('#btn-duty').title = autopilot() ? 'Run tonight’s plan until its end' : 'Put the agent on duty: it is woken with fresh measurements every few minutes and on events until the end time';
+}
+on('controller', dutyFor);
 
 /** Resolves true when the server took it. */
 async function dutyApi(body) {
@@ -50,9 +60,18 @@ async function dutyApi(body) {
   }
 }
 
-$('#btn-duty').onclick = () => {
+$('#btn-duty').onclick = async () => {
   if (state.duty?.status && state.duty.status !== 'off') {
     if (confirm(`Stop the duty?\n\n${state.duty.objective ?? ''}`)) dutyApi({ action: 'stop' });
+    return;
+  }
+  if (autopilot()) {
+    if (!confirm(`Put the autopilot on duty to carry out tonight's plan until its end?${await preflightText()}`)) return;
+    try {
+      renderDuty(await api('plan/run', {}));
+    } catch (e) {
+      toast(e.message, true);
+    }
     return;
   }
   const form = $('#duty-form');
@@ -138,7 +157,7 @@ on('config', (c) => {
 $('#btn-auto-nights').onclick = async () => {
   const on = !state.starfront?.enabled;
   const what = on
-    ? 'Turn on autonomous Starfront nights?\n\nEvery night the roof over the scope opens, the agent is put on duty until astronomical dawn: it carries out the night plan (the Plan tab: your program, scheduled, with catalog fillers) from astronomical dark, parks when the roof closes or at dawn, and transfers the whole night once the roof has closed (Starfront asks that files are not transferred while others are imaging). ' +
+    ? 'Turn on autonomous Starfront nights?\n\nEvery night the roof over the scope opens, the ' + (autopilot() ? 'autopilot' : 'agent') + ' is put on duty until astronomical dawn: it carries out the night plan (the Plan tab: your program, scheduled, with catalog fillers) from astronomical dark, parks when the roof closes or at dawn, and transfers the whole night once the roof has closed (Starfront asks that files are not transferred while others are imaging). ' +
       'A roof still reported closed at the roof-check time (19:00 unless set otherwise) is checked with the telescope. It stays on across nights until you turn it off.'
     : 'Turn off autonomous Starfront nights?\n\nA night already on duty continues until you stop the duty.';
   if (!confirm(what)) return;
