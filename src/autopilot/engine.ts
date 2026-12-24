@@ -52,6 +52,7 @@ export interface QualityView {
 export interface EngineDeps {
   device: OperatorDevice;
   night(): string | null;
+  pastDawn(): boolean;
   action(): Promise<PlanAction | null>;
   leadMs(): number;
   checks(): SessionChecks | null;
@@ -328,6 +329,7 @@ export class Autopilot extends SafeEmitter {
     return {
       now: this.now(),
       night: this.d.night(),
+      pastDawn: this.d.pastDawn(),
       onDuty: this.d.onDuty(),
       snap: this.d.device.snapshot(),
       action,
@@ -478,6 +480,8 @@ export class Autopilot extends SafeEmitter {
       case 'park':
         await d.park();
         return { out: ok, line: 'parked' };
+      case 'finish':
+        return { out: ok, line: 'the night is closed' };
       case 'close': {
         await d.stopStack().catch((e) => log.warn(`autopilot: stopping the stack before the park: ${errMsg(e)}`));
         await d.park();

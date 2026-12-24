@@ -11,7 +11,7 @@ const NAMES = { agent: 'Agent', autopilot: 'Autopilot' };
 const STEP = {
   goto: 'GoTo', look: 'Look', focus: 'Focus', autofocus: 'Autofocus', sweep: 'Focus sweep', quality: 'Measure settings', dark: 'Dark', start: 'Start stack', check: 'First check', sample: 'Sample',
   adopt: 'Keep stack', stop: 'Stop stack', hold: 'Hold target', calibrate: 'Focus calibration', 'skip-calibration': 'Skip calibration', connect: 'Connect', disconnect: 'Disconnect', prepare: 'Get ready',
-  park: 'Park', close: 'Close the night', transfer: 'Transfer', recover: 'Recover', reboot: 'Reboot', idle: 'Wait', pause: 'Hold off', notify: 'Notice', dismiss: 'No action',
+  park: 'Park', close: 'Close the night', finish: 'Night closed', transfer: 'Transfer', recover: 'Recover', reboot: 'Reboot', idle: 'Wait', pause: 'Hold off', notify: 'Notice', dismiss: 'No action',
 };
 let busy = false;
 let drawn = '';

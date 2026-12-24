@@ -252,6 +252,7 @@ describe('Seestar device', () => {
 
   test('Disconnect releases the scope until Connect, across a restart', async () => {
     await connected();
+    scope.state.mount.parked = true;
     await scope.release();
     assert.equal(scope.state.connected, false);
     assert.ok(fs.existsSync(path.join(dir, 'released.json')));
@@ -262,6 +263,7 @@ describe('Seestar device', () => {
     await wait(100);
     assert.equal(again.state.released, true);
     assert.equal(again.state.connected, false);
+    assert.equal(again.state.mount.parked, true, 'known without connecting');
     again.connectLink();
     await until(() => again.state.connected);
     await again.stop();

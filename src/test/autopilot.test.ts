@@ -177,10 +177,12 @@ function night(o: NightOptions = {}) {
       const free = names.find((n) => !(holds.get(n.toLowerCase().replace(/\s/g, '')) && holds.get(n.toLowerCase().replace(/\s/g, ''))!.until > t));
       return free ? { kind: 'target', target: target(free), until: end, leaving: null } : { kind: 'wait', why: 'no-target', until: t + 10 * MIN };
     });
-  const st = { duty: true, checks: null as SessionChecks | null, sent: 0 };
+  const st = { duty: true, pastDawn: false, transfers: 0, checks: null as SessionChecks | null, sent: 0 };
   const deps: EngineDeps = {
     device: scope,
     night: () => '2026-12-21',
+    pastDawn: () => st.pastDawn,
+    transfers: () => st.transfers,
     action: async () => plan(scope.now),
     leadMs: () => 15 * MIN,
     checks: () => st.checks,
@@ -651,6 +653,45 @@ describe('autopilot: what the settings switch', () => {
     assert.equal(n.scope.snap.connected, false);
   });
 
+  test('a night whose roof is closed is closed out past dawn, once its transfers are finished', async () => {
+    const n = night();
+    await n.run(60);
+    n.scope.roof = { open: false };
+    await n.ap.roofChanged(false);
+    n.st.transfers = 1;
+    await n.run(5);
+    assert.ok(n.scope.snap.parked);
+    n.st.duty = false;
+    await n.ap.closeOut('end time reached');
+    n.scope.calls.length = 0;
+    await n.run(5);
+    assert.ok(n.ap.finishing, 'before dawn the roof may open again');
+    n.st.pastDawn = true;
+    await n.run(5);
+    assert.ok(n.ap.finishing, 'a transfer still runs');
+    n.st.transfers = 0;
+    await n.run(3);
+    assert.equal(n.ap.finishing, false);
+    assert.equal(n.ap.memory.closingOut, null);
+    assert.deepEqual(n.scope.calls, ['disconnect']);
+    await n.ap.stop('test');
+  });
+
+  test('a roof that closes in the middle of the night and opens again: the night goes on', async () => {
+    const n = night();
+    await n.run(60);
+    n.scope.roof = { open: false };
+    await n.ap.roofChanged(false);
+    await n.run(30);
+    assert.ok(n.scope.snap.parked);
+    assert.ok(!n.ap.decisions.some((d) => d.step === 'finish'));
+    n.scope.roof = { open: true };
+    await n.ap.roofChanged(true);
+    await n.run(40);
+    assert.ok(n.scope.snap.stacking);
+    assert.deepEqual(n.scope.violations, []);
+  });
+
   test('shadow mode says what it would do and sends nothing', async () => {
     const n = night({ plan: () => ({ kind: 'target', target: target('M 1'), until: T0 + 300 * MIN, leaving: null }) });
     n.scope.snap = { ...n.scope.snap, connected: true, parked: false };
@@ -692,7 +733,7 @@ describe('autopilot: rules and policy', () => {
 
   test('decide is pure: the same situation gives the same step and leaves its input alone', () => {
     const m = Object.freeze({ ...freshMemory() });
-    const s = { now: T0, night: 'n', onDuty: true, snap: new Scope().snapshot(), action: null, leadMs: 0, checks: null, quality: null, roof: null, transfers: 0, weather: null, policy: defaultPolicy(), fired: [], panel: null };
+    const s = { now: T0, night: 'n', pastDawn: false, onDuty: true, snap: new Scope().snapshot(), action: null, leadMs: 0, checks: null, quality: null, roof: null, transfers: 0, weather: null, policy: defaultPolicy(), fired: [], panel: null };
     assert.deepEqual(decide(s, m), decide(s, m));
   });
 });

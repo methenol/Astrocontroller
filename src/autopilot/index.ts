@@ -1,4 +1,5 @@
 /** The autopilot put together for a driver: the engine on the plan, the forecast, the transfers and the switch. */
+import { nightWindow } from '../astro/sky.js';
 import * as weather from '../astro/weather.js';
 import { config } from '../config.js';
 import { beginQuality, type AcquisitionContext } from '../astro/acquisition/check.js';
@@ -54,6 +55,12 @@ export function createController(d: AutopilotDeps): { controller: NightControlle
   const autopilot = new Autopilot({
     device: d.device,
     night: () => d.night.nightOf(),
+    pastDawn: () => {
+      // once the darkness has ended the window is the coming night's, whose sunset is still ahead
+      const w = nightWindow(d.acquisition.site());
+      const evening = w.sunset ?? w.darkStart;
+      return !!evening && Date.now() < evening.getTime();
+    },
     action: async () => (await d.night.plan.nowView()).action,
     leadMs: () => (d.starfront?.enabled ? Math.max(LEAD_MS, config.starfront.connectLeadMin * 60_000) : LEAD_MS),
     checks: () => d.night.plan.sessionChecks(),

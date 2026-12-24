@@ -296,8 +296,10 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     }
     this.tunnel?.on('status', this.onTunnel);
     try {
-      const saved = JSON.parse(fs.readFileSync(this.releasedFile, 'utf8')) as { released?: boolean };
+      const saved = JSON.parse(fs.readFileSync(this.releasedFile, 'utf8')) as { released?: boolean; parked?: boolean };
       this.st.released = !!saved.released;
+      // what it was when it was let go: a restart must not connect again only to ask
+      if (saved.released && typeof saved.parked === 'boolean') this.st.mount.parked = saved.parked;
     } catch {
       /* never released */
     }
@@ -370,7 +372,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   /** Disconnect: hand the scope back until connectLink(). */
   async release(): Promise<void> {
     this.st.released = true;
-    writeFileAtomic(this.releasedFile, JSON.stringify({ released: true, at: new Date().toISOString() }));
+    writeFileAtomic(this.releasedFile, JSON.stringify({ released: true, at: new Date().toISOString(), parked: this.st.mount.parked }));
     if (this.link.usable) {
       try {
         if (this.fullRes && !isStacking(this.st)) await this.call('set_camera_bin', PREVIEW_BIN).catch(() => undefined);

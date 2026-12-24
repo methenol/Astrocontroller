@@ -172,7 +172,7 @@ describe('the Agent / Autopilot switch', () => {
 
 describe('autopilot: putting the scope away', () => {
   const base: Situation = {
-    now: 0, night: 'n', onDuty: true, action: null, leadMs: 0, checks: null, quality: null, weather: null, policy: defaultPolicy(), fired: [], panel: null, transfers: 0, roof: { open: false },
+    now: 0, night: 'n', pastDawn: false, onDuty: true, action: null, leadMs: 0, checks: null, quality: null, weather: null, policy: defaultPolicy(), fired: [], panel: null, transfers: 0, roof: { open: false },
     snap: { connected: true, released: false, busy: null, parked: false, stacking: true, target: 'M 1', stacked: 5, rejected: 0, batteryPct: 80, charging: false, storageFreeMB: 9999 },
   };
   /** the steps from a situation until it only waits; `after` applies what a step does to the scope */

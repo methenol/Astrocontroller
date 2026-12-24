@@ -134,6 +134,8 @@ export interface RoofView {
 export interface Situation {
   now: number;
   night: string | null;
+  /** the night's darkness has ended and the next evening has not begun */
+  pastDawn: boolean;
   onDuty: boolean;
   snap: ScopeSnapshot;
   action: PlanAction | null;
@@ -158,7 +160,7 @@ export interface Situation {
 
 export type Step =
   | { do: 'idle'; why: string; until?: number }
-  | { do: 'connect' | 'disconnect' | 'prepare' | 'recover' | 'reboot' | 'park' | 'shutdown'; why: string }
+  | { do: 'connect' | 'disconnect' | 'prepare' | 'recover' | 'reboot' | 'park' | 'finish' | 'shutdown'; why: string }
   /** stop, park, and the night's transfers; from a rule it also holds the autopilot until Resume */
   | { do: 'close'; why: string; rule?: Rule }
   | { do: 'goto'; goto: GotoSpec; settings: TargetSettings; run: TargetRun; why: string }
@@ -190,6 +192,8 @@ export function decide(s: Situation, m: Memory): Step {
     // not known to be parked: a scope left out under a closing roof is connected again to be parked
     if (snap.parked !== true) return snap.connected ? { do: 'park', why } : { do: 'connect', why: `${why} and the scope is not known to be parked` };
     if (s.roof.open === false && m.errand) return errand(s, m);
+    // before dawn the roof may open again; after it, parked and copied, nothing is left of the night
+    if (s.roof.open === false && m.closingOut && s.pastDawn && s.transfers === 0) return { do: 'finish', why: 'the roof is closed, it is past dawn and the transfers are finished' };
     return { do: 'idle', why };
   }
   if (m.paused && (m.paused.until === null || now < m.paused.until)) return { do: 'idle', why: m.paused.why, until: m.paused.until ?? undefined };
@@ -397,6 +401,8 @@ export function reduce(m: Memory, step: Step, out: Outcome, o: { now: number; po
       break;
     case 'close':
       return { ...next, prepared: false, target: null, calibration: null, closed: true, closeTries: 0, closingOut: null, transferDue: false, thenShutdown: false, errand: !step.rule && o.canShutdown && (m.thenShutdown || o.policy.steps.shutdownAtEnd) ? 'power-off' : null, paused: step.rule ? { why: step.why, until: null } : m.paused };
+    case 'finish':
+      return { ...next, prepared: false, target: null, calibration: null, closed: true, closeTries: 0, closingOut: null, transferDue: false, thenShutdown: false };
     case 'disconnect':
       next.prepared = false;
       next.errand = null;
