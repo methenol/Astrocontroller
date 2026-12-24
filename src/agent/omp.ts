@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { config, type ReasoningEffort } from '../config.js';
 import { logger, errMsg } from '../log.js';
+import { currentSessionFile } from './omp/session-file.js';
 import { ChatLog, TOOL_RESULT_CHARS, type AssistantEntry, type ChatEntry } from './omp/chat.js';
 import { ChunkAssembler, capturedImages, errorText, imageCount, prettyTool, textOf, thinkingOf, toolCalls, type Frame, type OmpMessage, type OmpState } from './omp/frames.js';
 import { MCP_TIMEOUT_MS, appendPromptPath, seedWorkspace, skillsDir, systemPromptPath, writeAgentConfig } from './omp/setup.js';
@@ -155,12 +156,13 @@ export class AgentBridge extends SafeEmitter {
   }
 
   private spawnArgs(): string[] {
+    const session = currentSessionFile(config.paths.sessions);
     const args = [
       '--mode', 'rpc',
       '--model', `astro/${config.llm.model}`,
       '--thinking', config.llm.reasoningEffort,
       '--session-dir', config.paths.sessions,
-      '--continue',
+      ...(session ? ['--resume', session] : ['--continue']),
       '--system-prompt', systemPromptPath(),
     ];
     if (fs.existsSync(appendPromptPath())) args.push('--append-system-prompt', appendPromptPath());
@@ -632,7 +634,8 @@ export class AgentBridge extends SafeEmitter {
   }
 
   async newSession(): Promise<void> {
-    await this.command('new_session');
+    const r = await this.command<{ cancelled?: boolean } | null>('new_session');
+    if (r?.cancelled) throw new Error('the agent did not start a new session');
     this.chat.reset();
     this.todos = [];
     this.thinkStart.clear();

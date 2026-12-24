@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 import { AgentBridge } from '../agent/omp.js';
+import { currentSessionFile } from '../agent/omp/session-file.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-omp.js');
@@ -61,6 +62,34 @@ describe('AgentBridge against a fake omp process', () => {
     assert.deepEqual(user && user.kind === 'user' && [user.text, user.images], ['look at this', 1]);
     assert.equal(answer?.kind === 'assistant' && answer.text, 'checking');
     assert.deepEqual(tool && tool.kind === 'tool' && [tool.name, tool.status, tool.images], ['telescope_status', 'ok', ['agent/x.jpg']]);
+  });
+
+  test('a restart opens the session "New" made, though it is empty and an older one was written later', async () => {
+    const sessions = path.join(dir, 'sessions');
+    const saved = config.paths.sessions;
+    const header = '{"type":"title","v":1}\n{"type":"session","version":3}\n';
+    const old = path.join(sessions, '2026-12-22T22-36-57-340Z_a.jsonl');
+    const fresh = path.join(sessions, '2026-12-24T14-45-31-319Z_b.jsonl');
+    fs.mkdirSync(path.join(sessions, '2026-12-25T00-00-00-000Z_artifacts'), { recursive: true });
+    assert.equal(currentSessionFile(sessions), null);
+    fs.writeFileSync(fresh, header);
+    fs.writeFileSync(old, header + '{"type":"message"}\n');
+    fs.utimesSync(fresh, 1, 1);
+    // omp exits when told to resume a file without a header
+    fs.writeFileSync(path.join(sessions, '2026-12-24T15-00-00-000Z_c.jsonl'), 'garbage\n');
+    const p = path.join(dir, 'omp-args');
+    fs.writeFileSync(p, `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\nexec "${process.execPath}" "${FAKE}"\n`, { mode: 0o755 });
+    config.agent.command = p;
+    config.paths.sessions = sessions;
+    try {
+      await bridge.start('http://127.0.0.1:1/mcp');
+      await until('ready', () => bridge.ready);
+    } finally {
+      config.paths.sessions = saved;
+    }
+    const args = fs.readFileSync(path.join(dir, 'args'), 'utf8').split('\n');
+    assert.equal(args[args.indexOf('--resume') + 1], fresh);
+    assert.ok(!args.includes('--continue'));
   });
 
   test('a command that cannot be started is reported, and is retried (it starts once it exists)', async () => {
