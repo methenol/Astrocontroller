@@ -94,6 +94,9 @@ interface Baseline {
   stars: number | null;
   hfrPx: number | null;
   flux: number | null;
+  hfrMeter?: string;
+  light?: number | null;
+  field?: string | null;
 }
 
 export class Autopilot extends SafeEmitter {
@@ -547,14 +550,14 @@ export class Autopilot extends SafeEmitter {
       return null;
     });
     const key = run && `${run.key}/${run.settings.filter}/${run.settings.subS}/${run.settings.gain ?? ''}`;
-    if (key && subs && this.baseline?.key !== key) this.baseline = { key, stars: subs.stars, hfrPx: subs.hfrPx, flux: subs.flux ?? null };
+    if (key && subs && this.baseline?.key !== key) this.baseline = { key, stars: subs.stars, hfrPx: subs.hfrPx, flux: subs.flux ?? null, hfrMeter: subs.hfrMeter, light: subs.light, field: subs.field };
     // the full check reads raw subs: the first one, and whenever most frames are being rejected
     const calls = kind === 'check' || rejecting ? await this.d.device.check(signal) : [];
     const facts = this.factsOf(s, subs);
     const r = evaluateRules(s.policy.rules, facts, this.rules, { now: this.now(), target: run?.key ?? null });
     this.rules = r.states;
     this.fired = [...this.fired.filter((f) => !r.fired.some((x) => x.id === f.id)), ...r.fired];
-    const line = [subs ? `${subs.stars ?? '?'} stars, HFR ${subs.hfrPx?.toFixed(1) ?? '?'} px${facts.transparencyPct !== undefined ? `, star brightness ${Math.round(facts.transparencyPct)}% of the first subs` : ''}` : '', calls.map((c) => c.call).join(', '), rejecting ? `${rejecting.rejected} of ${rejecting.frames} rejected${calls.some((c) => c.call === 'TRACKING') ? ` (trails; ${trailCause(s.weather).why})` : ''}` : '', r.fired.length ? `rule: ${r.fired.map((x) => x.name).join('; ')}` : ''].filter(Boolean).join('; ');
+    const line = [subs ? `${subs.stars ?? '?'} stars, HFR ${subs.hfrPx?.toFixed(1) ?? '?'} px${facts.transparencyPct !== undefined ? `, star brightness ${Math.round(facts.transparencyPct)}% of the first subs` : ''}${facts.effectivePct !== undefined ? `, worth ${facts.effectivePct}% of this field's best` : ''}${facts.driftPx !== undefined ? `, drift ${facts.driftPx} px per sub` : ''}` : '', calls.map((c) => c.call).join(', '), rejecting ? `${rejecting.rejected} of ${rejecting.frames} rejected${calls.some((c) => c.call === 'TRACKING') ? ` (trails; ${trailCause(s.weather).why})` : ''}` : '', r.fired.length ? `rule: ${r.fired.map((x) => x.name).join('; ')}` : ''].filter(Boolean).join('; ');
     return { out: { ok: true, calls, rejecting, transparencyPct: facts.transparencyPct }, line, image: subs?.image };
   }
 
@@ -567,12 +570,16 @@ export class Autopilot extends SafeEmitter {
     };
     put('batteryPct', s.snap.batteryPct);
     put('storageFreeMB', s.snap.storageFreeMB);
-    if (subs && b?.hfrPx && subs.hfrPx !== null) put('hfrRisePct', (subs.hfrPx / b.hfrPx - 1) * 100);
+    if (subs && b?.hfrPx && subs.hfrPx !== null && subs.hfrMeter === b.hfrMeter) put('hfrRisePct', (subs.hfrPx / b.hfrPx - 1) * 100);
     if (subs && b?.stars && subs.stars !== null) put('starLossPct', (1 - subs.stars / b.stars) * 100);
     put('altitudeDeg', s.snap.altDeg);
     const rain = this.rain?.();
     if (rain !== null && rain !== undefined) put('rainAlarm', rain ? 1 : 0);
-    if (subs?.flux && b?.flux) put('transparencyPct', (subs.flux / b.flux) * 100);
+    // the same stars when they are found again; the brightest ones' rank stands in under a cloud that hides most of them
+    if (subs?.light && b?.light && subs.field === b.field) put('transparencyPct', (subs.light / b.light) * 100);
+    else if (subs?.flux && b?.flux) put('transparencyPct', (subs.flux / b.flux) * 100);
+    put('effectivePct', subs?.effectivePct);
+    put('driftPx', subs?.driftPx);
     put('roundness', subs?.roundness);
     put('gustKmh', s.weather?.gustKmh);
     put('cloudPct', s.weather?.cloudPct);

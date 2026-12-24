@@ -21,6 +21,8 @@ export const FACTS = {
   tempChangeC: 'temperature change since the last focus (°C, either way)',
   starLossPct: 'stars lost against the first good subs (%)',
   transparencyPct: 'star brightness against the first good subs (%)',
+  effectivePct: 'what these subs add against the best this field gave (%)',
+  driftPx: 'drift of the field during one sub (px)',
   roundness: 'star roundness (1 = round)',
   rejectPct: 'frames rejected over the last samples (%)',
   batteryPct: 'battery (%)',

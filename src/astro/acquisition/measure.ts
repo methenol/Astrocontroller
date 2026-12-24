@@ -16,6 +16,7 @@
  * - Clip level: the frame's maximum when enough pixels sit on it (saturated star cores).
  */
 import { readFits } from '../../media/fits.js';
+import { calibrationGains, rawChannels, toSensorScale, type ByColour } from '../../media/raw-scale.js';
 import { median } from '../../util/stats.js';
 
 /** A green phase of the mosaic: offsets of its pixels in each 2×2 cell. */
@@ -46,7 +47,23 @@ export interface RawFrame {
   master: boolean;
   /** the camera's own bias offset, when it writes one (ZWO's BIAS card) */
   biasAdu?: number;
+  /** the scope had calibrated this sub before saving it: what each colour was multiplied by. `data` is back on the sensor's scale, its black exactly `biasAdu` */
+  calibrated?: ByColour;
 }
+
+/**
+ * The sub on its sensor's own scale. A sub the scope saved already dark-subtracted and flat-fielded
+ * (raw-scale.ts finds it in the values; the header says nothing) has its colours divided back and is
+ * marked: its black is the BIAS level, no dark is left in it. Any other frame comes back as it is.
+ */
+export function onSensorScale(f: RawFrame, readNoiseAdu: number): RawFrame {
+  if (f.calibrated || f.master || f.biasAdu === undefined) return f;
+  const g = calibrationGains(rawChannels(f), readNoiseAdu);
+  return g ? { ...f, data: toSensorScale(f, f.biasAdu, g), calibrated: g } : f;
+}
+
+/** The same frame with every value moved by `adu` (a calibrated sub set on the black of the raw ones). */
+export const shifted = (f: RawFrame, adu: number): RawFrame => (adu === 0 ? f : { ...f, data: f.data.map((v) => v + adu) });
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined);
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);

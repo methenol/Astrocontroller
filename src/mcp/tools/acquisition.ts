@@ -33,7 +33,7 @@ import { measureSensor, readRaw } from '../../astro/acquisition/measure.js';
 import { deviceKey, forget, latestSubLength, recordSensor, recordSubLength, sensorProfile, siteSeeing, siteSky, storeView, subLengthSamples } from '../../astro/acquisition/store.js';
 import { collected } from '../../night/progress.js';
 import { text, type ToolFn } from './common.js';
-import { beginQuality, bytesOf, loadFrames, MAX_DARKS, MAX_LIGHTS, MAX_SUBLENGTH_LIGHTS, measuredCall, measuredOnTarget, measureSubs, qualityInputs, r2, sensorLine, targetOfSubs, windowFor, type AcquisitionContext } from '../../astro/acquisition/check.js';
+import { beginQuality, bytesOf, loadFrames, MAX_DARKS, MAX_LIGHTS, MAX_SUBLENGTH_LIGHTS, measuredCall, measuredOnTarget, measureSubs, qualityInputs, r2, sensorLine, sessionDepth, targetOfSubs, windowFor, type AcquisitionContext } from '../../astro/acquisition/check.js';
 
 export { measuredCall, type AcquisitionContext } from '../../astro/acquisition/check.js';
 
@@ -123,9 +123,9 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
 
   tool(
     'acquisition_measure',
-    "Measure THIS telescope and site from its own raw frames, so acquisition_plan stops relying on spec-sheet guesses. Deterministic statistics on one green phase of the Bayer mosaic with star-robust estimators; results are stored and used from then on. sensor: dark frames of ONE gain with the light path closed (≥2 single frames of the same short exposure give the read noise; a second exposure length or the camera's BIAS card separates offset from dark current; masters give levels only). sky: clear-sky light subs of a session (newest `count`): the sky background (ADU/s → e⁻/s → mag/arcsec² where the scope pointed, and the zenith moonless sky it implies; a cohort with the Moon down, the target above 35° in astronomical dark counts toward the site's sky), the conversion gain e⁻/ADU by photon transfer, the clip level, the stars' FWHM and roundness, and the session's sub cadence and dither cost. check: the same on the newest subs of a RUNNING session, plus a verdict against the overexposure and trailing limits: keep, shorten (background over the limit, clipping, trailing), lengthen (read-noise limited with headroom) or refocus. show: what is stored. forget: drop a measurement (device id [+ gain], or sky / seeing).",
+    "Measure THIS telescope and site from its own raw frames, so acquisition_plan stops relying on spec-sheet guesses. Deterministic statistics on one green phase of the Bayer mosaic with star-robust estimators; results are stored and used from then on. sensor: dark frames of ONE gain with the light path closed (≥2 single frames of the same short exposure give the read noise; a second exposure length or the camera's BIAS card separates offset from dark current; masters give levels only). sky: clear-sky light subs of a session (newest `count`): the sky background (ADU/s → e⁻/s → mag/arcsec² where the scope pointed, and the zenith moonless sky it implies; a cohort with the Moon down, the target above 35° in astronomical dark counts toward the site's sky), the conversion gain e⁻/ADU by photon transfer, the clip level, the stars' FWHM and roundness, and the session's sub cadence and dither cost. check: the same on the newest subs of a RUNNING session, plus a verdict against the overexposure and trailing limits: keep, shorten (background over the limit, clipping, trailing), lengthen (read-noise limited with headroom) or refocus; and, once the subs show it, what a second of them adds to the stack against the best this field gave (effectivePct), the field's drift per sub and how far off the polar axis must be at least. depth: a finished session in the library: its subs stacked at three scales against what their own noise should leave (excess 1 = every sub counts in full), how much of the excess is a fixed sensor pattern, and the dither that would average it away. show: what is stored. forget: drop a measurement (device id [+ gain], or sky / seeing).",
     {
-      action: z.enum(['sensor', 'sky', 'check', 'show', 'forget']),
+      action: z.enum(['sensor', 'sky', 'check', 'depth', 'show', 'forget']),
       session: z.string().optional().describe("a session folder (SEESTAR_RAW_…/DWARF_RAW_…) or 'latest': the library copy when transferred, else on the scope (Seestar)"),
       files: z.array(z.string()).optional().describe('library paths, a library folder, or device:/… paths of raw FITS'),
       count: z.number().int().min(1).max(MAX_DARKS).optional().describe(`frames to read (newest; default ${MAX_LIGHTS - 2} lights, all darks up to ${MAX_DARKS})`),
@@ -165,6 +165,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
         return text({ device: devKey, measured: { ...r, readNoiseE: r.readNoiseAdu !== null ? r2(r.readNoiseAdu * k) : null, darkEPerS: r.darkAduPerS !== null ? r2(r.darkAduPerS * k) : null }, nowUsed: sensorLine(after, gain) });
       }
 
+      if (a.action === 'depth') return text(await sessionDepth(ctx, { files: a.files, session: a.session }));
       const { report } = await measureSubs(ctx, a.action, { files: a.files, session: a.session, count: a.count });
       return text(report);
     },
@@ -348,6 +349,8 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
           clippedPct: c.clippedPct,
           stars: c.stars?.count ?? 0,
           fwhmArcsec: c.stars?.fwhmArcsec,
+          meter: c.stars?.meter,
+          signal: c.signal ?? undefined,
           roundness: c.stars?.roundness,
           skyMag: r2(magForRate(rig, eSky, c.filter.skyFraction)),
           modelSkyMag: c.model?.sqm ?? null,
@@ -357,7 +360,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
         };
         if (!c.pos) throw new Error('the subs carry no pointing (RA/DEC): the engine cannot rescale them to the block');
         recordQuality(s);
-        return text({ submitted: { filter: s.filter, gain: s.gain, subS: s.subS, skyMag: s.skyMag, swamp: s.swamp, stars: s.stars, fwhmArcsec: s.fwhmArcsec, valid: s.valid }, ...summary(solve()) });
+        return text({ submitted: { filter: s.filter, gain: s.gain, subS: s.subS, skyMag: s.skyMag, swamp: s.swamp, stars: s.stars, fwhmArcsec: s.fwhmArcsec, targetSignalEPerS: s.signal, valid: s.valid }, ...summary(solve()) });
       }
 
       // measure

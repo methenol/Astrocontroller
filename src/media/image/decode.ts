@@ -1,6 +1,7 @@
 /** FITS, PNG and JPEG bytes into a FloatImage, and telling a real frame from a decoder placeholder. */
 import sharp from 'sharp';
 import { readFits, isFits, superpixel } from '../fits.js';
+import { rawChannels } from '../raw-scale.js';
 import { guessCamera, type FloatImage } from './types.js';
 
 /** Panoramas included, no real image comes near this; it keeps a crafted file from exhausting memory. */
@@ -48,9 +49,9 @@ export async function decode(buf: Buffer, source: string): Promise<FloatImage> {
     // a frame under 2×2 has no complete Bayer cell: read it as mono rather than as an empty image
     if (f.bayer && f.width >= 2 && f.height >= 2) {
       const sp = superpixel(f);
-      return { width: sp.width, height: sp.height, channels: 3, data: normalized(sp.rgb, scale), linear: true, source, camera, header: f.header };
+      return { width: sp.width, height: sp.height, channels: 3, data: normalized(sp.rgb, scale), linear: true, source, camera, header: f.header, raw: rawChannels(f) ?? undefined, aduScale: scale };
     }
-    return { width: f.width, height: f.height, channels: 1, data: normalized(f.data, scale), linear: true, source, camera, header: f.header };
+    return { width: f.width, height: f.height, channels: 1, data: normalized(f.data, scale), linear: true, source, camera, header: f.header, aduScale: scale };
   }
   const meta = await sharp(buf, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
   const sixteen = meta.depth === 'ushort';

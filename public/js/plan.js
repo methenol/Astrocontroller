@@ -324,9 +324,12 @@ function renderHolds() {
 
 // ---------------------------------------------------------------- the program
 
+/** What counts toward the goal: an SNR goal weighs each night's minutes by what its subs were worth. */
+const toward = (t) => (t.goalMode === 'snr' ? (t.effectiveMin ?? t.collectedMin) : t.collectedMin);
+
 function progressBar(t) {
   const goal = Math.max(1, t.goalMin);
-  const done = Math.min(100, (t.collectedMin / goal) * 100);
+  const done = Math.min(100, (toward(t) / goal) * 100);
   const tonight = Math.min(100 - done, ((t.tonight?.plannedMin ?? 0) / goal) * 100);
   return `<div class="np-prog" title="${esc(dur(t.collectedMin))} collected${t.journalOnlyMin ? ` (${dur(t.journalOnlyMin)} from tonight, not transferred yet)` : ''} of ${esc(dur(t.goalMin))}${t.goalMode === 'snr' ? ` (the estimate for SNR ${t.snrGoal})` : ''}; tonight's plan adds ~${esc(dur(t.tonight?.plannedMin ?? 0))}"><div class="done" style="width:${done}%"></div><div class="tonight" style="width:${tonight}%"></div></div>`;
 }
@@ -340,13 +343,14 @@ function goalNote(t) {
 /** The SNR the collected integration reaches (the planner's estimate; the stack says what it really is). */
 function snrLine(t) {
   if (!t.snr || !t.collectedMin) return '';
-  return `<small title="${esc(t.snr.basis)}">≈ SNR ${esc(t.snr.collected)}${t.goalMode === 'snr' ? ` of ${esc(t.snrGoal)}` : ''} so far</small>`;
+  const worth = t.effectiveMin < t.collectedMin ? `; worth ${dur(t.effectiveMin)} at this field's best sky` : '';
+  return `<small title="${esc(t.snr.basis + worth)}">≈ SNR ${esc(t.snr.collected)}${t.goalMode === 'snr' ? ` of ${esc(t.snrGoal)}` : ''} so far</small>`;
 }
 
 function renderProgram() {
   const el = $('#np-program');
   const sum = program.reduce((a, t) => a + t.goalMin, 0);
-  const got = program.reduce((a, t) => a + Math.min(t.collectedMin, t.goalMin), 0);
+  const got = program.reduce((a, t) => a + Math.min(toward(t), t.goalMin), 0);
   $('#np-program-sum').textContent = program.length ? `${program.length} targets · ${hours(got)} of ${hours(sum)} collected` : '';
   if (!program.length) {
     el.innerHTML = '<p class="muted small">No targets yet. Add what you want collected and for how long (hours, or the signal-to-noise ratio you want): the plan works them into the nights that suit them best, and fills the rest of the night from the catalog.</p>';

@@ -37,6 +37,7 @@
  *   (a moonless measurement for a moonlit block, the target much lower, the season): a few points
  *   around the current answer; the settings meanwhile are the measured ones rescaled.
  */
+import { roundMin } from '../../media/images.js';
 import type { Site } from '../sky.js';
 import { BG_MAX_FRAC, darkStatus, electronRate, subCycle, targetKeep, trailCap, starFwhm, type Recommendation, type SkySlice, type TargetInfo } from './advise.js';
 import { findFilter, type Rig } from './devices.js';
@@ -66,8 +67,6 @@ export const VALID_DAYS = 21;
 export const REFRESH_SKY_DMAG = 1;
 /** the block this many degrees lower or higher than the set on an alt-az head: refresh */
 export const REFRESH_ALT_DEG = 30;
-/** stars rounder than this are not trailing (acquisition_measure's check rule) */
-export const ROUND_MIN = 0.7;
 /** clipped beyond stars, % of the frame: the target's core or the sky */
 export const CLIPPED_PCT = 0.5;
 /** a point within this share of the best is a tie, settled for the shorter sub */
@@ -148,6 +147,8 @@ export interface QualityInput {
    */
   rigSamples?: QualitySample[];
   cloudFloor?: number;
+  /** the mount's drift as tonight's subs show it, ″/s (readings.ts) */
+  driftArcsecS?: number;
   keepBySubS?: Record<string, number>;
   /** points of the set already shot, valid or not (the budget) */
   now?: number;
@@ -359,11 +360,12 @@ interface Group {
 function starQuality(valid: QualitySample[]): Array<{ t: number; q: number }> {
   const withStars = valid.filter((s) => s.fwhmArcsec !== undefined && s.stars >= 10);
   if (!withStars.length) return [];
-  const ref = Math.min(...withStars.map((s) => s.fwhmArcsec!));
+  // widths of the two star meters are not comparable: each against its own sharpest
+  const ref = (m: string | undefined) => Math.min(...withStars.filter((s) => s.meter === m).map((s) => s.fwhmArcsec!));
   const byT = new Map<number, number[]>();
   for (const s of withStars) {
-    const trailed = s.roundness !== undefined && s.roundness < ROUND_MIN;
-    const q = trailed ? 0 : Math.min(1, (ref / s.fwhmArcsec!) ** 2);
+    const trailed = s.roundness !== undefined && s.roundness < roundMin(s.meter);
+    const q = trailed ? 0 : Math.min(1, (ref(s.meter) / s.fwhmArcsec!) ** 2);
     byT.set(s.subS, [...(byT.get(s.subS) ?? []), q]);
   }
   return [...byT.entries()].map(([t, qs]) => ({ t, q: median(qs) })).sort((a, b) => a.t - b.t);
@@ -411,7 +413,7 @@ const sampleSky = (rig: Rig, f: Rig['filters'][number], zenithSqm: number, s: Qu
 const isMoonless = (m: { moonless: number; moon: number }) => m.moon < 0.1 * m.moonless;
 
 /** One filter and gain, from its valid cohorts. rigS0: this filter's moonless sky over the model's, measured on other targets, for a group without a moonless cohort of its own. */
-function buildGroup(rig: Rig, f: Rig['filters'][number], gain: number, gs: QualitySample[], zenithSqm: number, rigS0?: number): Group {
+function buildGroup(rig: Rig, f: Rig['filters'][number], gain: number, gs: QualitySample[], zenithSqm: number, rigS0?: number, rigK?: number): Group {
   const sensor = rig.sensorAt(gain);
   const darkE = sensor.darkCurrentEPerS;
   const noiseE = (s: QualitySample) => skyNoiseRate(s, darkE);
@@ -427,10 +429,10 @@ function buildGroup(rig: Rig, f: Rig['filters'][number], gain: number, gs: Quali
     if (lit.length) {
       moonK = clamp(median(lit.map((s) => { const m = models(s); return (noiseE(s) - s0 * m.moonless) / m.moon; })), MOON_K_RANGE);
       moonKMeasured = true;
-    } else moonK = s0;
+    } else moonK = rigK ?? s0;
   } else {
     s0 = rigS0 ?? median(gs.map((s) => { const m = models(s); return noiseE(s) / (m.moonless + m.moon); }));
-    moonK = s0;
+    moonK = rigK ?? s0;
   }
   const levelPerNoise = median(gs.map((s) => (s.skyAduPerS > 0 ? s.skyAduPerS / noiseE(s) : 1 / Math.max(1e-6, s.ePerAdu))));
   const rnE = median(gs.map((s) => s.readNoiseAdu * s.ePerAdu));
@@ -440,7 +442,7 @@ function buildGroup(rig: Rig, f: Rig['filters'][number], gain: number, gs: Quali
 }
 
 /** The groups of the given filters, one per filter and gain with a valid cohort. */
-function buildGroups(rig: Rig, filters: string[], valid: QualitySample[], zenithSqm: number, rigS0?: Map<string, number>): Group[] {
+function buildGroups(rig: Rig, filters: string[], valid: QualitySample[], zenithSqm: number, rigS0?: Map<string, number>, rigK?: Map<string, number>): Group[] {
   const groups: Group[] = [];
   for (const fName of filters) {
     const f = findFilter(rig.filters, fName);
@@ -448,7 +450,7 @@ function buildGroups(rig: Rig, filters: string[], valid: QualitySample[], zenith
     const mine = valid.filter((s) => filterName(rig, s.filter) === f.name);
     for (const gain of [...new Set(mine.map((s) => s.gain))]) {
       const gs = mine.filter((s) => !rig.gainSettable || s.gain === gain);
-      groups.push(buildGroup(rig, f, gain, gs, zenithSqm, rigS0?.get(f.name)));
+      groups.push(buildGroup(rig, f, gain, gs, zenithSqm, rigS0?.get(f.name), rigK?.get(f.name)));
       if (!rig.gainSettable) break;
     }
   }
@@ -480,10 +482,16 @@ function starsOf(rig: Rig, site: Site, validBySitting: QualitySample[][], ref: Q
   return { sq, fwhmPx, capFactor };
 }
 
+/** The sub a measured drift holds, seconds (no drift known: no limit). */
+function driftCapS(rig: Rig, fwhmPx: number, driftArcsecS: number | undefined): number {
+  if (!driftArcsecS) return Infinity;
+  return trailCap({ ...rig, mount: 'eq', guided: true }, 0, { altDeg: 90, azDeg: 0 }, fwhmPx, { arcsecPerS: driftArcsecS, plateScale: rig.plateScale })?.capS ?? Infinity;
+}
+
 type Scored = { g: Group; t: number; merit: number; tested: boolean; beyond: 'below' | 'above' | null; note: string[] };
 
 /** Every offered sub of every group scored over the slices: SNR² per wall hour. */
-function scoreGroups(i: Pick<QualityInput, 'rig' | 'target' | 'site' | 'zenithSqm' | 'cloudFloor' | 'keepBySubS'>, groups: Group[], slices: SkySlice[], { sq, fwhmPx, capFactor }: Stars): Scored[] {
+function scoreGroups(i: Pick<QualityInput, 'rig' | 'target' | 'site' | 'zenithSqm' | 'cloudFloor' | 'keepBySubS' | 'driftArcsecS'>, groups: Group[], slices: SkySlice[], { sq, fwhmPx, capFactor }: Stars): Scored[] {
   const { rig, target, site, zenithSqm } = i;
   // per slice of the block: the model sky (moonless, Moon), the target's light, the trailing cap
   const sb = target.sb !== null && Number.isFinite(target.sb) ? (target.sb as number) : NOMINAL_SB;
@@ -495,8 +503,9 @@ function scoreGroups(i: Pick<QualityInput, 'rig' | 'target' | 'site' | 'zenithSq
       const m = modelSky(rig, g.filter, zenithSqm, { altDeg: s.altDeg, moon: s.moon, transparencyIdx: s.transparencyIdx });
       const nSky = g.s0 * m.moonless + g.moonK * m.moon;
       const cap = trailCap(rig, site.lat, s, fwhmPx);
+      // tonight's drift is measured, so what other nights' stars say of the guess does not scale it
       const cloudy = i.cloudFloor !== undefined && s.observability !== undefined && s.observability < i.cloudFloor;
-      return { nSky, eT: electronRate(rig, sb, keepT) * transmission(s.altDeg, k), capS: cap ? cap.capS * capFactor : Infinity, cloudLoss: cloudy ? 1 - Math.min(1, s.observability! / 100) : 0 };
+      return { nSky, eT: electronRate(rig, sb, keepT) * transmission(s.altDeg, k), capS: Math.min(cap ? cap.capS * capFactor : Infinity, driftCapS(rig, fwhmPx, i.driftArcsecS)), cloudLoss: cloudy ? 1 - Math.min(1, s.observability! / 100) : 0 };
     });
     const tested = new Set(g.samples.map((s) => s.subS));
     for (const t of offered(rig, g.gain)) {
@@ -557,6 +566,34 @@ function rigMoonless(i: Pick<QualityInput, 'rig' | 'zenithSqm' | 'rigSamples'>):
   return out;
 }
 
+/** the sittings' own scatter (robust, relative) the pooled Moon term may have: wider, and it is haze and geometry, no property of the glass */
+const RIG_MOON_SCATTER_MAX = 0.5;
+
+/**
+ * The Moon's part of the sky over the model's through each filter, from every target's lit cohorts
+ * (its moonless part, measured on the rig, taken off). A target whose own cohorts all saw a dark sky
+ * says nothing of it, and the moonless sky's factor stood in for it until now. One vote per sitting,
+ * and only where the sittings agree: one rig's lay within 1.4–1.8, another's between 0.4 and 10.
+ */
+export function rigMoonK(i: Pick<QualityInput, 'rig' | 'zenithSqm' | 'rigSamples'>, rigS0: Map<string, number> = rigMoonless(i)): Map<string, number> {
+  const { rig, zenithSqm } = i;
+  const out = new Map<string, number>();
+  for (const f of rig.filters) {
+    const s0 = rigS0.get(f.name);
+    if (s0 === undefined) continue;
+    const mine = (i.rigSamples ?? []).filter((s) => s.valid && s.stars > 0 && s.cond.mount === rig.mount && filterName(rig, s.filter) === f.name);
+    const ks: number[] = [];
+    for (const target of new Set(mine.map((s) => s.target))) for (const sit of sittings(mine.filter((s) => s.target === target))) {
+      const lit = sit.map((s) => ({ s, m: sampleSky(rig, f, zenithSqm, s) })).filter(({ m }) => m.moon >= 0.5 * m.moonless && m.moon > 0);
+      if (lit.length) ks.push(median(lit.map(({ s, m }) => (skyNoiseRate(s, rig.sensorAt(s.gain).darkCurrentEPerS) - s0 * m.moonless) / m.moon)));
+    }
+    if (ks.length < RIG_MOONLESS_MIN) continue;
+    const k = median(ks);
+    if (k > 0 && (1.4826 * median(ks.map((x) => Math.abs(x - k)))) / k <= RIG_MOON_SCATTER_MAX) out.set(f.name, clamp(k, MOON_K_RANGE));
+  }
+  return out;
+}
+
 export interface FilterChoice {
   filter: string;
   /** each filter's best rate under the standard night, relative to the best filter's */
@@ -588,14 +625,15 @@ export function chooseFilter(i: Pick<QualityInput, 'rig' | 'target' | 'site' | '
   const std = standardSlices(site, i.target.decDeg);
   if (!std.length || filters.length < 2) return null;
   const rigS0 = rigMoonless(i);
+  const rigK = rigMoonK(i, rigS0);
   let choice: FilterChoice | null = null;
   for (let k = 1; k <= validBySitting.length; k++) {
     const sits = validBySitting.slice(0, k);
     if (!sits[k - 1].length) continue;
     const valid = sits.flat();
-    const groups = buildGroups(rig, filters, valid, zenithSqm, rigS0);
+    const groups = buildGroups(rig, filters, valid, zenithSqm, rigS0, rigK);
     if (filters.some((f) => !groups.some((g) => g.filter.name === f))) continue;
-    const scored = scoreGroups({ ...i, cloudFloor: undefined }, groups, std, starsOf(rig, site, sits, valid[valid.length - 1]));
+    const scored = scoreGroups({ ...i, cloudFloor: undefined, driftArcsecS: undefined }, groups, std, starsOf(rig, site, sits, valid[valid.length - 1]));
     const rate = new Map(filters.map((f) => [f, Math.max(0, ...scored.filter((c) => c.g.filter.name === f).map((c) => c.merit))]));
     const top = Math.max(...rate.values());
     if (!(top > 0)) continue;
@@ -671,7 +709,9 @@ export function solveQuality(i: QualityInput): QualityAnswer {
   // tonight's sitting (the newest, while it is still going): the point budget and the retries are its own
   const latest = sits[sits.length - 1];
   const tonight = now - latest[latest.length - 1].at <= SET_HOURS * 3600e3 ? latest : [];
-  const groups = buildGroups(rig, wantedFilters, valid, zenithSqm);
+  // the sky level of the block is this target's own; only the Moon's part it never saw is the rig's
+  const rigK = rigMoonK(i);
+  const groups = buildGroups(rig, wantedFilters, valid, zenithSqm, undefined, rigK);
 
   const used = tonight.length;
   const testedKeys = new Set(checked.map((s) => pointKey(s, rig)));
@@ -755,7 +795,7 @@ export function solveQuality(i: QualityInput): QualityAnswer {
   const blockMoonless = mean(bm.map((m) => best.g.s0 * m.moonless));
   const blockTotal = mean(bm.map((m) => best.g.s0 * m.moonless + best.g.moonK * m.moon));
   const deltaMagBlock = blockMoonless > 0 && blockTotal > blockMoonless * 1.001 ? r2(-2.5 * Math.log10(blockTotal / blockMoonless)) : 0;
-  const moon = { measuredK: best.g.moonKMeasured ? r2(best.g.moonK / best.g.s0) : null, deltaMagBlock, basis: best.g.moonKMeasured ? `the Moon's light through ${best.g.filter.name} measured on this target (moon-down and moon-up cohorts): ${r2(best.g.moonK / best.g.s0)}× the model's scattering` : `the model's moonlight scaled by this set's measured sky (no moon-down/moon-up pair yet)` };
+  const moon = { measuredK: best.g.moonKMeasured ? r2(best.g.moonK / best.g.s0) : null, deltaMagBlock, basis: best.g.moonKMeasured ? `the Moon's light through ${best.g.filter.name} measured on this target (moon-down and moon-up cohorts): ${r2(best.g.moonK / best.g.s0)}× the model's scattering` : rigK.has(best.g.filter.name) ? `the Moon's light through ${best.g.filter.name} measured on this rig's other targets: ${r2(best.g.moonK / best.g.s0)}× the model's scattering` : `the model's moonlight scaled by this set's measured sky (no moon-down/moon-up pair yet)` };
 
   // refresh: the block far from what the set saw
   const why: string[] = [];

@@ -101,7 +101,7 @@ If the blocked target is the one the owner named (the priority target): put "ret
 
 ## P4 — Duty sample while a stack is collecting
 1. `stacking_status` → stacked vs taken.
-2. `analyze_subs count=3` → stars, hfrPx, roundness (QC rules: session-qc skill).
+2. `analyze_subs count=3` → stars, hfrPx, roundness (QC rules: session-qc skill). Every hour or so, and whenever the subs look worse without a cause, `acquisition_measure action=check session=latest` as well: its `collection` line says what a second of these subs is worth against the best this field gave (`effectivePct`) and how far the field drifts in one sub.
 2b. **Wide look, every sample, while the stack runs.** The wide camera is free while the tele stacks: `view_camera source=wide exposure_s=2` and look at it yourself, as in P2 step 1b. Do not stack cloud or a roof.
    - Cloud or something on the ground over the centre (or the subs in step 2 have faded, lost stars or gone bright with it): `live_stacking action=stop`, then **P3** with that cause. Do not wait for the stack's reject count to tell you.
    - Cloud near the centre or drifting toward it, the centre still clear: keep stacking, and set the next sample sooner (`duty action=next_check in_s=180`) to catch it as it arrives.

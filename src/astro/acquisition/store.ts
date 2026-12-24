@@ -68,6 +68,8 @@ export interface SeeingSample {
   roundness?: number;
   seeingIdx?: number;
   altDeg?: number;
+  /** how the width was measured (image/analyze.ts): absent on samples taken before the profile fit */
+  meter?: 'fit' | 'aperture';
 }
 
 export interface SubLengthSample {
@@ -144,6 +146,9 @@ export interface QualitySample {
   stars: number;
   fwhmArcsec?: number;
   roundness?: number;
+  meter?: 'fit' | 'aperture';
+  /** the target's light above the sky around it, e⁻/s per pixel of each colour (target-signal.ts) */
+  signal?: { R: number; G: number; B: number };
   /** the sky through the filter where the scope pointed: measured, and what the model predicts there (with and without the Moon) */
   skyMag: number | null;
   modelSkyMag: number | null;
@@ -346,13 +351,20 @@ export function siteSky(now = Date.now()): { sqm: number; samples: number; sprea
   return { sqm: m, samples: recent.length, spread: median(recent.map((x) => Math.abs(x - m))) };
 }
 
+/** samples the site's seeing needs */
+const SEEING_MIN = 3;
+
 /**
  * The FWHM this rig gets at this site: the median of its measured samples, and how it moves with
- * the forecast's seeing index when samples cover more than one index.
+ * the forecast's seeing index when samples cover more than one index. The two star meters read
+ * differently, so they are never mixed: the fit's samples once there are enough, the aperture's
+ * until then; with `meter`, that one's only (a sub is judged against its own kind).
  */
-export function siteSeeing(device: string): { fwhmArcsec: number; samples: number; byIdx: Record<string, number> } | null {
-  const rows = load().seeing.filter((x) => x.device === device || x.device.startsWith(`${device}:`) || device.startsWith(`${x.device}:`));
-  if (rows.length < 3) return null;
+export function siteSeeing(device: string, meter?: 'fit' | 'aperture'): { fwhmArcsec: number; samples: number; byIdx: Record<string, number> } | null {
+  const mine = load().seeing.filter((x) => x.device === device || x.device.startsWith(`${device}:`) || device.startsWith(`${x.device}:`));
+  const of = (m: 'fit' | 'aperture') => mine.filter((x) => (x.meter ?? 'aperture') === m);
+  const rows = meter ? of(meter) : of('fit').length >= SEEING_MIN ? of('fit') : of('aperture');
+  if (rows.length < SEEING_MIN) return null;
   const byIdx: Record<string, number> = {};
   for (const idx of new Set(rows.map((r) => r.seeingIdx).filter((i): i is number => i !== undefined))) {
     const v = rows.filter((r) => r.seeingIdx === idx).map((r) => r.fwhmArcsec);

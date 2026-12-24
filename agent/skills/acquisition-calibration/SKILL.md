@@ -19,6 +19,7 @@ After the first ~6 subs of a normal target, with the Moon down and the target ab
 - the clip level the files show (saturated star cores);
 - a sky sample; with three trusted ones the site's measured zenith sky replaces PLAN_BORTLE (a sky-meter value in PLAN_SKY_SQM still wins);
 - the stars' FWHM (replaces the forecast-seeing estimate once three exist).
+`calibratedByScope` in the answer: the scope saved these subs already dark-subtracted and colour-scaled (nothing in the header says so). They are read on the sensor's own scale and measure the sky as well as any, but the sensor's gain and clip level are only learned from untouched subs.
 Repeat on two more nights for the site's sky. Moonlit or low cohorts are recorded but do not count toward the site.
 
 ## 3. During a capture

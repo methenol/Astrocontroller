@@ -8,8 +8,8 @@ Use both your eyes (`view_camera`, `view_image`) and the numbers (`analyze_image
 
 | Metric | Meaning | Good | Act when |
 |---|---|---|---|
-| `stars.medianHfrPx` | star size (focus/seeing) | ≲ 2.5 (1280 preview), ≲ 3.5 (full-res FITS superpixel) | rising over the night → refocus |
-| `stars.medianRoundness` | minor/major axis | > 0.8 | < 0.7 → trailing (wind, field rotation, polar alignment) |
+| `stars.medianHfrPx` | star size (focus/seeing); on raw subs half the fitted FWHM of unsaturated stars (`meter: fit`), else an aperture HFR (`meter: aperture`): never compare the two | ≲ 2.5 (1280 preview); raw subs: against the session's own first cohort | rising over the night → refocus |
+| `stars.medianRoundness` | minor/major axis; the fit reads the true ratio, the aperture flatters | > 0.8 (`meter: fit`: > 0.65) | < 0.7 (`meter: fit`: < 0.55) → trailing (wind, field rotation, polar alignment) |
 | `stars.count` | detection | dozens–hundreds | near 0 in a sky frame → clouds, dew, wrong pointing |
 | `saturatedPercent` | clipping | < 0.5% (astro), ~0 (Moon/planets) | Moon/planets/daytime: shorter exposure. Deep-sky subs: keep the profile (bright star cores clip harmlessly; see acquisition-profiles) |
 | `stats.median` (non-linear JPEG) | background brightness | 0.05–0.25 at night | > 0.4 → twilight, Moon glow, light pollution |

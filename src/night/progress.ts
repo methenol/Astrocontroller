@@ -33,6 +33,8 @@ export interface Collected {
   journalOnlyMin: number;
   nights: number;
   lastNight: string | null;
+  /** the minutes weighed by what each night's subs were worth against the best their field gave (acquisition/readings.ts); nights without readings count whole */
+  effectiveMin: number;
   /** per night, minutes */
   byNight: Record<string, number>;
 }
@@ -68,7 +70,12 @@ export interface CollectedOptions {
   device?: 'dwarf' | 'seestar' | null;
   /** the night in progress (journal night key), the only one the journal counts (default: now's) */
   tonight?: string;
+  /** what a target's minutes of each night were worth, 0–1 */
+  worthOf?: (key: string, filter: string | undefined) => Record<string, number>;
 }
+
+/** What counts toward a goal: an SNR is reached by light over noise, so its minutes are weighed; a time goal is the owner's hours as they are. */
+export const towardGoal = (t: { goalMode?: 'time' | 'snr' }, c: Pick<Collected, 'totalMin' | 'effectiveMin'> | undefined): number => (t.goalMode === 'snr' ? c?.effectiveMin : c?.totalMin) ?? 0;
 
 /** Per target key (rest.targetKey), minutes collected per night: the library's, and tonight's from the journal until it is transferred. */
 export function collected(journal: Pick<Journal, 'recentSessions'> | null, opts: CollectedOptions = {}): Map<string, Collected> {
@@ -109,17 +116,20 @@ export function collected(journal: Pick<Journal, 'recentSessions'> | null, opts:
     let total = 0;
     let libraryMin = 0;
     let journalOnly = 0;
+    let effective = 0;
+    const worth = opts.worthOf?.(key, wanted(key)) ?? {};
     for (const n of new Set([...l.keys(), ...j.keys()])) {
       const a = l.get(n) ?? 0;
       const b = j.get(n) ?? 0;
       const v = Math.max(a, b);
       byNight[n] = Math.round(v);
       total += v;
+      effective += v * (worth[n] ?? 1);
       libraryMin += a;
       if (b > a) journalOnly += b - a;
     }
     const nights = Object.keys(byNight).sort();
-    out.set(key, { totalMin: Math.round(total), libraryMin: Math.round(libraryMin), journalOnlyMin: Math.round(journalOnly), nights: nights.length, lastNight: nights[nights.length - 1] ?? null, byNight });
+    out.set(key, { totalMin: Math.round(total), libraryMin: Math.round(libraryMin), journalOnlyMin: Math.round(journalOnly), effectiveMin: Math.round(effective), nights: nights.length, lastNight: nights[nights.length - 1] ?? null, byNight });
   }
   return out;
 }

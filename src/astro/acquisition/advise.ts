@@ -27,6 +27,7 @@
  * Near-ties go to the safer side: the most headroom, then the shorter sub. Which input a number came
  * from (spec, the scope, a measurement, the forecast) is reported with the answer.
  */
+import { roundMin } from '../../media/images.js';
 import type { Emission, BandClass } from '../detect.js';
 import type { Site } from '../sky.js';
 import { findFilter, type Rig } from './devices.js';
@@ -46,6 +47,11 @@ const CORE_CLIP_KEEP = 0.8;
 /** Corner trail allowed per sub, pixels (the Dwarf's ALTAZ-15 at 45°), or this share of the stars' FWHM when larger. */
 const TRAIL_BUDGET_PX = 3;
 const TRAIL_BUDGET_FWHM = 0.75;
+/**
+ * The smear, in star widths, that leaves a star as long as the checks allow (roundMin): a uniform
+ * smear L adds L²/12 to its variance, so w² + 0.462 L² = (w / round)². 2.2 widths.
+ */
+const DRIFT_BUDGET_FWHM = Math.sqrt((1 / roundMin('fit') ** 2 - 1) / (5.545 / 12));
 /** Unguided EQ: seconds of tolerable drift × focal length (the planner's long-standing budget). */
 const UNGUIDED_EQ_BUDGET = 30_000;
 /** Wind on an alt-az head (km/h) and the sub it allows. */
@@ -130,6 +136,8 @@ export interface AdviseInput {
   zenithSqm: number;
   sqmSource: string;
   /** the stars' FWHM this rig measured at this site, arcsec */
+  /** the mount's drift as tonight's subs show it, ″/s (readings.ts) */
+  driftArcsecS?: number;
   measuredFwhmArcsec?: number;
   /** the owner's settings to hold (any of them) */
   fixed?: { filter?: string; gain?: number; subS?: number };
@@ -257,11 +265,13 @@ export function rotationRate(latDeg: number, altDeg: number, azDeg: number): num
 }
 
 /** The longest sub a pointing holds before stars trail past the budget, and what limits it (null: nothing). */
-export function trailCap(rig: Pick<Rig, 'mount' | 'guided' | 'focalLengthMm' | 'widthPx' | 'heightPx'>, latDeg: number, s: Pick<SkySlice, 'altDeg' | 'azDeg' | 'windKmh'>, fwhmPx: number): { capS: number; kind: string } | null {
+export function trailCap(rig: Pick<Rig, 'mount' | 'guided' | 'focalLengthMm' | 'widthPx' | 'heightPx'>, latDeg: number, s: Pick<SkySlice, 'altDeg' | 'azDeg' | 'windKmh'>, fwhmPx: number, drift?: { arcsecPerS: number; plateScale: number } | null): { capS: number; kind: string } | null {
   let cap: { capS: number; kind: string } | null = null;
   const take = (capS: number, kind: string) => {
     if (!cap || capS < cap.capS) cap = { capS, kind };
   };
+  // what the subs themselves show tonight (readings.ts), on any mount: the guesses below know nothing of it
+  if (drift && drift.arcsecPerS > 0) take((DRIFT_BUDGET_FWHM * fwhmPx * drift.plateScale) / drift.arcsecPerS, 'measured drift');
   if (rig.mount === 'alt-az') {
     const corner = 0.5 * Math.hypot(rig.widthPx, rig.heightPx);
     const budget = Math.max(TRAIL_BUDGET_PX, TRAIL_BUDGET_FWHM * fwhmPx);
@@ -314,13 +324,14 @@ export function advise(input: AdviseInput): Recommendation {
   const fwhmArcsec = input.measuredFwhmArcsec ?? starFwhm(rig, forecastSeeing ?? SEEING_NOMINAL_ARCSEC);
   const fwhmSource = input.measuredFwhmArcsec ? 'measured on this rig' : forecastSeeing !== undefined ? `forecast seeing ${forecastSeeing}″ through the optics (a smart scope's own blur dominates: measure it)` : "nominal 2″ seeing through the optics (a smart scope's own blur dominates: measure it)";
   const fwhmPx = fwhmArcsec / rig.plateScale;
+  const drift = input.driftArcsecS ? { arcsecPerS: input.driftArcsecS, plateScale: rig.plateScale } : null;
 
   // per slice: the sky where the target is, the air in front of it, the trailing cap
   const sliceSky = slices.map((s) => {
     const k = extinctionFor(s.transparencyIdx);
     const sky = skyBrightness({ zenithSqm: input.zenithSqm, altDeg: s.altDeg, moon: s.moon, k });
     const cloudy = input.cloudFloor !== undefined && s.observability !== undefined && s.observability < input.cloudFloor;
-    return { ...s, k, sqm: sky.sqm, moonFraction: sky.moonFraction, trans: transmission(s.altDeg, k), cap: trailCap(rig, site.lat, s, fwhmPx), cloudLoss: cloudy ? 1 - Math.min(1, s.observability! / 100) : 0 };
+    return { ...s, k, sqm: sky.sqm, moonFraction: sky.moonFraction, trans: transmission(s.altDeg, k), cap: trailCap(rig, site.lat, s, fwhmPx, drift), cloudLoss: cloudy ? 1 - Math.min(1, s.observability! / 100) : 0 };
   });
 
   const fixedFilter = input.fixed?.filter ? findFilter(rig.filters, input.fixed.filter) : undefined;

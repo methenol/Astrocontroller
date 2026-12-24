@@ -11,9 +11,9 @@
  *
  * The rate is taken under a standard night — the site's own dark, moonless zenith sky, the target
  * within 1½ h of its transit, an average clear atmosphere — not tonight's: the goal is a property of
- * the target and the rig, and must not jump with the Moon or the forecast. Minutes collected under a
- * bright Moon count the same as dark ones; the estimate is a planning figure, and the stack itself
- * says what was really reached.
+ * the target and the rig, and must not jump with the Moon or the forecast. What was
+ * collected is weighed by what its subs were worth (readings.ts: star light² over noise², against the
+ * best the same field gave), so an hour under thin cloud or a bright Moon does not count as a dark one.
  */
 import { config } from '../../config.js';
 import { findObject } from '../catalog.js';
@@ -89,6 +89,16 @@ export function noteRigFacts(facts: Facts | null | undefined): void {
 }
 
 const rigFacts = (): Facts => lastFacts ?? { driver: config.telescope.driver };
+
+/** The unit the goals are worked out for, as its measurements are kept (null: not known yet). */
+export function goalDevice(): string | null {
+  try {
+    const rig = resolveRig(rigFacts());
+    return deviceKey(rig.spec.id, rig.serial);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The SNR rate of a target on this rig under the standard night, or null when it cannot be said:

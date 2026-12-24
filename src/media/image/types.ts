@@ -1,4 +1,5 @@
 /** The float image every vision tool works on, and what is known about the optics. */
+import type { RawChannels } from '../raw-scale.js';
 
 export interface FloatImage {
   width: number;
@@ -11,6 +12,10 @@ export interface FloatImage {
   header?: Record<string, unknown>;
   /** When the pixels were captured (ms epoch), if known. */
   capturedAt?: number;
+  /** A raw sub's colours measured on its mosaic, ADU: whether the scope calibrated it (raw-scale.ts). */
+  raw?: RawChannels;
+  /** ADU of the data's 1.0, for a FITS. */
+  aduScale?: number;
   /** Set on a crop: the width of the whole frame it was cut from (the plate scale is that frame's). */
   frameWidth?: number;
 }

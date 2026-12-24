@@ -50,6 +50,15 @@ export interface SubStats {
   roundness: number | null;
   /** the brightness of the brighter stars, on raw subs only (a tone-mapped preview has none) */
   flux?: number | null;
+  /** the same stars' light against their field's first good sub, and which field: what transparency is read from where the stars can be matched */
+  light?: number | null;
+  field?: string | null;
+  /** what `hfrPx` was measured by: a baseline is only good for its own kind */
+  hfrMeter?: string;
+  /** what a second of these subs adds against the best this field gave, % */
+  effectivePct?: number | null;
+  /** how far the field drifts during one sub, px */
+  driftPx?: number | null;
   image?: string;
 }
 

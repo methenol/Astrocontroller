@@ -17,7 +17,7 @@
  * - The plan never starts a duty by itself: the owner starts it (the Plan tab's run, the duty bar),
  *   or Starfront's autonomous nights do when the roof opens (agent/starfront.ts).
  */
-import { pickDevice } from '../astro/acquisition/devices.js';
+import { sameFilter, pickDevice } from '../astro/acquisition/devices.js';
 import { driverSteps, type TargetSettings } from './procedure.js';
 import { refocusDue } from '../astro/focus-model/index.js';
 import { existingProject, ensureProject, isMosaicOn, loadProjects, mosaicProgress, panelFilters, parentKey, type MosaicProject } from './mosaics.js';
@@ -38,11 +38,12 @@ import { clearsAt } from '../astro/sightings.js';
 import { targetKey, loadRest, restSettings, restState } from '../astro/rest.js';
 import type { HourConditions } from '../astro/weather.js';
 import { addTarget, loadProgram, loadSettings, setEstimatedGoal, type PlanSettings, type ProgramTarget } from './program.js';
-import { generalGoalMin, goalForSnr, noteRigFacts, snrAfter, snrLevel, snrRate } from '../astro/acquisition/snr-goal.js';
+import { nightWorth } from '../astro/acquisition/readings.js';
+import { generalGoalMin, goalDevice, goalForSnr, noteRigFacts, snrAfter, snrLevel, snrRate } from '../astro/acquisition/snr-goal.js';
 import { planWindow, nightKey, journalNight, hm, dur, type PlanWindow } from './clock.js';
 import { buildCalendar, type CalendarOptions } from './calendar.js';
 import { solveNight, alternatesAt, rankCandidates, quadrantOf, SLOT_MIN, type Block, type BlockTarget, type Candidate, type Hold, type HoldBy, type Quadrant, type Solved, type Alternate, type SolveInput, type TargetAdvice } from './solver.js';
-import { collected, learn, type Learned } from './progress.js';
+import { collected, learn, towardGoal, type Learned } from './progress.js';
 import { loadCollectingFilters, recordCollectingFilters } from './collecting-filter.js';
 import { qualityFor, targetFilter, targetInfo, type TargetFilter as OwnFilter, type FactsSource, type LiveFacts } from '../astro/acquisition/index.js';
 import { pointsDurationS } from '../astro/acquisition/quality.js';
@@ -138,7 +139,9 @@ function programProgress(journal: Journal | null, now: number): ReturnType<typeo
     const f = p.filter === 'auto' ? measured[p.targetKey]?.filter : undefined;
     if (f) for (const x of p.panels) filters.set(targetKey(x.name), f);
   }
-  return collected(journal, { filterOf: (key) => filters.get(key), tonight: journalNight(now) });
+  const device = goalDevice();
+  const worthOf = device ? (key: string, filter?: string) => nightWorth(device, key, journalNight, filter ? (f) => sameFilter(f, filter) : undefined) : undefined;
+  return collected(journal, { filterOf: (key) => filters.get(key), tonight: journalNight(now), worthOf });
 }
 
 /** The catalog filter of fillers and suggestions (unset fields: the plan settings'). */
@@ -439,7 +442,7 @@ export class PlanService extends SafeEmitter {
       const project = isMosaicOn(target, settings) ? this.projectOf(target, settings, facts, w.night) : null;
       const mp = project ? mosaicProgress(project, progress) : null;
       const t = mp ? { ...target, goalMin: mp.goalS / 60 } : target;
-      const got = mp ? Math.round(mp.acceptedS / 60) : (prog?.totalMin ?? 0);
+      const got = mp ? Math.round(mp.acceptedS / 60) : towardGoal(target, prog);
       const row = { key, programId: t.id, displayName: t.displayName, gotoName: t.gotoName, priority: t.priority, goalMin: t.goalMin, collectedMin: got };
       if (!t.enabled) {
         excluded.push({ ...row, status: 'disabled', reason: 'disabled in the program' });
@@ -515,7 +518,7 @@ export class PlanService extends SafeEmitter {
       const o = findObject(r.name);
       // the filter its block would be shot through, so the Moon is weighed against the right one
       const f = (o && this.filterOf(r.name)?.filter) || String(r.suggestedFilter ?? '').split(' (')[0];
-      const got = progress.get(key)?.totalMin ?? 0;
+      const got = towardGoal(restSettings(), progress.get(key));
       const goal = restGoalOf(r.name, { raHours: r.raHours, decDeg: r.decDeg }) || goalFor(o?.type, r.detectBucket);
       candidates.push({
         key,
@@ -1334,7 +1337,7 @@ export class PlanService extends SafeEmitter {
   }
 
   /** The program with what each target has collected and what tonight's plan gives it. */
-  async programView(): Promise<Array<ProgramTarget & { key: string; collectedMin: number; journalOnlyMin: number; nights: number; lastNight: string | null; tonight: PlannedNight['outlook'][number] | null; snr: ProgramSnr | null }>> {
+  async programView(): Promise<Array<ProgramTarget & { key: string; collectedMin: number; effectiveMin: number; journalOnlyMin: number; nights: number; lastNight: string | null; tonight: PlannedNight['outlook'][number] | null; snr: ProgramSnr | null }>> {
     const progress = programProgress(this.d.journal, this.now());
     let plan: PlannedNight | null = null;
     try {
@@ -1363,9 +1366,9 @@ export class PlanService extends SafeEmitter {
       const panels = mp && project ? Math.max(1, project.panels.length) : 1;
       const rate = site ? snrRate(site, target, collectingFilter(target)) : null;
       const snr: ProgramSnr | null = rate
-        ? { perSqrtMin: Math.round(rate.snrPerSqrtMin * 1000) / 1000, collected: snrAfter(rate, collectedMin / panels), atGoal: snrAfter(rate, t.goalMin / panels), level: snrLevel(target.goalMode === 'snr' && target.snrGoal !== undefined ? target.snrGoal : snrAfter(rate, t.goalMin / panels)), filter: rate.filter, basis: rate.basis }
+        ? { perSqrtMin: Math.round(rate.snrPerSqrtMin * 1000) / 1000, collected: snrAfter(rate, mp ? collectedMin / panels : (c?.effectiveMin ?? 0)), atGoal: snrAfter(rate, t.goalMin / panels), level: snrLevel(target.goalMode === 'snr' && target.snrGoal !== undefined ? target.snrGoal : snrAfter(rate, t.goalMin / panels)), filter: rate.filter, basis: rate.basis }
         : null;
-      return { ...t, key, collectedMin, journalOnlyMin: c?.journalOnlyMin ?? 0, nights: c?.nights ?? 0, lastNight: c?.lastNight ?? null, tonight: plan?.outlook.find((x) => x.key === key) ?? null, snr };
+      return { ...t, key, collectedMin, effectiveMin: mp ? collectedMin : (c?.effectiveMin ?? 0), journalOnlyMin: c?.journalOnlyMin ?? 0, nights: c?.nights ?? 0, lastNight: c?.lastNight ?? null, tonight: plan?.outlook.find((x) => x.key === key) ?? null, snr };
     });
   }
 

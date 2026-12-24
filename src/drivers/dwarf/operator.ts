@@ -1,9 +1,8 @@
 /** The Dwarf 3 and mini as the autopilot works them: the agent's own operations, typed. */
-import { brightStarFlux } from '../../media/images.js';
 import { wideVerdict } from '../../media/sky-look.js';
 import type { ToolContext } from '../../mcp/tools/common.js';
 import { applyFocus, recordSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
-import { measureSubs, type AcquisitionContext } from '../../astro/acquisition/check.js';
+import { measureSubs, subReader, type AcquisitionContext } from '../../astro/acquisition/check.js';
 import { stopQualityJob } from '../../astro/acquisition/probe.js';
 import { gotoTarget, withAstroBusyRecovery } from '../../mcp/tools/astro.js';
 import { teleVisibility } from '../../mcp/tools/motion.js';
@@ -99,10 +98,10 @@ export function dwarfOperator({ dwarf, hub }: Pick<ToolContext, 'dwarf' | 'hub'>
     },
     check: async (signal) => (await unlessAborted(measureSubs(o.acquisition, 'check', { session: 'latest' }), signal)).calls,
     async subs(signal) {
-      const flux: number[] = [];
-      const r = await unlessAborted(dwarfNewestSubs(hub, { count: 2, onImage: (_f, img) => void flux.push(brightStarFlux(img) ?? NaN) }), signal);
-      const seen = flux.filter(Number.isFinite);
-      return { subs: r.subs.length, stars: r.median.stars ?? null, hfrPx: r.median.hfrPx ?? null, roundness: r.median.roundness ?? null, flux: seen.length ? seen.reduce((a, b) => a + b, 0) / seen.length : null };
+      const reader = await subReader(o.acquisition);
+      const r = await unlessAborted(dwarfNewestSubs(hub, { count: 2, onImage: reader.see }), signal);
+      const read = await reader.done();
+      return { subs: r.subs.length, stars: r.median.stars ?? null, hfrPx: r.median.hfrPx ?? null, roundness: r.median.roundness ?? null, ...read };
     },
     recover: async (signal) => (await unlessAborted(dwarf.recoverAstroService(), signal)).steps.join(', '),
     async reboot(signal) {

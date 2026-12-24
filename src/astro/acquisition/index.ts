@@ -22,6 +22,7 @@ import type { Journal } from '../../night/journal.js';
 import { advise, type Recommendation, type SkySlice, type TargetInfo } from './advise.js';
 import { resolveRig, type LiveFacts, type Rig } from './devices.js';
 import { moonToward } from './skyglow.js';
+import { nightDrift } from './readings.js';
 import { deviceKey, deviceQuality, latestSubLength, qualitySamples, siteSeeing, siteSky } from './store.js';
 import { filterCompare, filterEvidence, solveQuality, standardSlices, type QualityAnswer } from './quality.js';
 import { targetKey } from '../rest.js';
@@ -191,6 +192,7 @@ export function adviseFor(r: AdviseRequest): { rig: Rig; rec: Recommendation } {
     zenithSqm: zen.sqm,
     sqmSource: zen.source,
     measuredFwhmArcsec: seeing?.fwhmArcsec,
+    driftArcsecS: nightDrift(deviceKey(rig.spec.id, rig.serial))?.arcsecPerS,
     fixed: { ...r.fixed, filter: r.fixed?.filter ?? own?.filter },
     // without a block's figure: the part of the window the target is up for
     usableMin: r.usableMin ?? (slices.length / Math.max(1, Math.round((r.to.getTime() - r.from.getTime()) / (SLICE_MIN * 60e3)))) * ((r.to.getTime() - r.from.getTime()) / 60e3),
@@ -244,6 +246,7 @@ export function qualityFor(r: QualityRequest): QualityResult {
     rigSamples: deviceQuality(deviceKey(rig.spec.id, rig.serial)),
     cloudFloor: r.cloudFloor,
     keepBySubS: keepBySub(r.journal),
+    driftArcsecS: nightDrift(deviceKey(rig.spec.id, rig.serial))?.arcsecPerS,
     now: r.now,
   });
   let measured: Recommendation | null = null;

@@ -13,6 +13,8 @@ AstroPhoto Studio does the rest later and better: it grades every sub (stars, FW
 
 ## Tools
 - `analyze_subs count=3`: the newest raw subs from the SD card: stars, hfrPx, roundness (1 = round), background, saturation, sensor °C, rejectedByScope. This is the primary measurement.
+- `acquisition_measure action=check`: `collection.effectivePct` (what a second of these subs adds to the stack, star light² over noise², against the best this field gave: thin cloud, haze and moonlight show here before stars go missing) and `driftPxPerSub` (how far the field moves during one sub; `polarErrorAtLeastDeg` is the least the polar axis is off).
+- `acquisition_measure action=depth session=<folder>`: after the transfer, whether the session's subs stacked as deep as their own noise allows, or a fixed sensor pattern is in the way.
 - `stacking_status`: taken vs stacked → the scope's reject rate.
 - `view_camera source=stack stretch=true`: a quick look; not for numbers.
 - `sky_check` / `weather_forecast` when clouds are suspected.
@@ -21,13 +23,14 @@ AstroPhoto Studio does the rest later and better: it grades every sub (stars, FW
 After 12 subs (< 60 s) or 20 subs (60 s), that is two dither blocks: `analyze_subs count=4`. Record the baseline in the session log: median stars, hfrPx, roundness, background, sensor °C.
 - Few stars, or hfrPx far above this session's first-cohort baseline → focus or dew; refocus as in check 2 below.
 - Roundness well below this session's baseline → wind, balance or trailing; check the altitude (field rotation table in acquisition-profiles).
+- `hfrPx` on raw subs is half the fitted width of unsaturated stars, so it follows the focus itself and does not move with star brightness. Compare it only with other raw subs, never with a preview's or `star_sharpness`'s HFR.
 - Thresholds are **relative to the session's own first-cohort baseline** (e.g. accepted Alt-Az subs measured elongation ≈ 1.2 vs ≈ 2.0 for its rejected trailed subs). Do not act on absolute textbook numbers (e.g. "axis ratio > 1.2") and do not carry thresholds from past sessions.
 
 ## Every check (on each duty sample while the stack runs)
 1. `stacking_status`, then `analyze_subs count=3`.
 2. **Focus:** hfrPx > baseline × 1.15 on three consecutive checks, with the star count steady (not cloud), or the sensor ≥ 5 °C colder than at autofocus → `live_stacking action=stop`, run P2 steps 4–8 (the full focus procedure, then restart the stack), then reset the baseline. Ignore single spikes (seeing).
-3. **Trailing:** roundness falling ≥ 0.1 below baseline over two checks → check wind and altitude. EQ-60 → switch to EQ-30. Alt-Az above ~65° → the target is near the zenith; move on to the next target, or accept the loss until it descends.
-4. **Clouds:** star count < 50 % of baseline, or the background jumps, with `sky_check` / the forecast agreeing → do not change gain (a shorter sub only as P2 step 8 allows: evidence from the forecast and the wide view, reported in the journal); stop stacking if useful data has collapsed for > 10 min, and resume when stars return. Thin passing cloud: keep going (the Studio masks it per tile).
+3. **Trailing:** roundness falling ≥ 0.1 below baseline over two checks → check wind and altitude, and `driftPxPerSub`: a drift near or above twice the stars' width per sub is the polar alignment (say so to the owner, with the angle), not wind, and a shorter sub is the only cure tonight. EQ-60 → switch to EQ-30. Alt-Az above ~65° → the target is near the zenith; move on to the next target, or accept the loss until it descends.
+4. **Clouds:** star count < 50 % of baseline, or the background jumps, with `sky_check` / the forecast agreeing → do not change gain (a shorter sub only as P2 step 8 allows: evidence from the forecast and the wide view, reported in the journal); stop stacking if useful data has collapsed for > 10 min, and resume when stars return. Thin passing cloud: keep going (the Studio masks it per tile); `effectivePct` says what it costs, and on an SNR goal those minutes count for that much.
 5. **Dew:** stars fading and the background softening while the sky is clear and the dew-point spread is < 2 °C → tell the user (dew heater); nothing to change in settings.
 6. **Reject rate** (stacking_status: taken − stacked) > 25 % over 20+ subs → find the cause with steps 2–5.
 - **Known failure (firmware): 100 % rejects although subs look perfect.** taken-count races ahead, stackedCount stays low, yet `analyze_subs` shows real subs with thousands of stars. The scope silently rejects them because the frame is dominated by a foreground obstruction (e.g. vegetation entering the FOV at low altitude) so registration fails. `view_image` one `failed_…fits` from the session folder to confirm. Fix = change target to something well above any obstruction, not refocus/exposure. First-cohort check MUST be stackedCount growth, not taken growth.

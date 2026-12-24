@@ -1,6 +1,7 @@
 /** A quantitative look at an image: exposure, focus, star quality, tracking. */
 import { luminance, percentile, sampleSorted } from './ops.js';
 import { median as middle } from '../../util/stats.js';
+import { starProfile, type StarProfile } from '../star-profile.js';
 import { imagePlateScale, type FloatImage } from './types.js';
 
 export interface Analysis {
@@ -19,6 +20,11 @@ export interface Analysis {
     medianHfrPx?: number;
     medianFwhmArcsec?: number;
     medianRoundness?: number;
+    /** how the size was measured: a profile fit on raw frames, else the aperture; the two are not comparable */
+    meter?: 'fit' | 'aperture';
+    /** the fit's FWHM in the middle of the frame and in its corners, px: focus and tilt show in the corners first */
+    centreFwhmPx?: number;
+    edgeFwhmPx?: number;
     brightest?: Array<{ x: number; y: number; hfr: number; peak: number }>;
   };
   assessment: string[];
@@ -52,7 +58,14 @@ const BRIGHTEST_LISTED = 8;
 const MIN_STARS_TO_JUDGE = 5;
 /** Median HFR above this means soft stars; roundness below ROUND_MIN means elongated. */
 const SOFT_HFR_PX = 3.5;
-const ROUND_MIN = 0.7;
+/**
+ * by meter: the aperture's axis ratio hardly leaves 0.8 however long the trail (over 77 subs of four
+ * scopes it read 0.81 on one the scope itself had rejected, where the fit read 0.30); the fit reads the
+ * true ratio, and stars nearly twice as long as wide are trailed
+ */
+export const ROUND_MIN = { fit: 0.55, aperture: 0.7 } as const;
+/** The least round stars may be, as this meter reads them. */
+export const roundMin = (meter?: 'fit' | 'aperture'): number => ROUND_MIN[meter ?? 'aperture'];
 const SATURATED_WARN_PCT = 2;
 /**
  * A detection is a star only if its aperture flux stands this far above the aperture noise measured on
@@ -275,8 +288,34 @@ export function brightStarFlux(img: FloatImage): number | null {
   return flux.length >= FLUX_RANKS[1] - FLUX_RANKS[0] ? middle(flux) : null;
 }
 
-/** Quantitative look at an image: exposure, focus, star quality, tracking. */
+/** One colour of an image as its own plane: green for a colour frame, which no change of the others' scale can move. */
+export function greenPlane(img: FloatImage): Float32Array {
+  if (img.channels === 1) return img.data;
+  const out = new Float32Array(img.width * img.height);
+  for (let i = 0; i < out.length; i++) out[i] = img.data[i * 3 + 1];
+  return out;
+}
+
+const profiles = new WeakMap<FloatImage, { profile: StarProfile | null; sky: number; sigma: number }>();
+
+/** The fitted stars of a raw frame's green plane, its sky and its noise (the image's 0..1 units). Fitted once per image. */
+export function profileOf(img: FloatImage): { profile: StarProfile | null; sky: number; sigma: number } {
+  const seen = profiles.get(img);
+  if (seen) return seen;
+  const g = greenPlane(img);
+  const step = Math.max(1, Math.floor(g.length / STATS_SAMPLES));
+  const sky = percentile(sampleSorted(g, step), 0.5);
+  const flat = flattenSky(g, img.width, img.height, sky);
+  const devs = sampleSorted(flat, step).map((v) => Math.abs(v - sky)).sort();
+  const sigma = Math.max(1e-6, percentile(devs, 0.5) * MAD_TO_SIGMA);
+  const out = { profile: starProfile(flat, img.width, img.height, sky, sigma), sky, sigma };
+  profiles.set(img, out);
+  return out;
+}
+
 /**
+ * Quantitative look at an image: exposure, focus, star quality, tracking.
+ *
  * `plateScaleArcsecPerPx` is the scale of this image's pixels when the caller knows it (a Seestar's
  * optics); without it the lens table of FOV_DEG (the Dwarf's lenses) stands in.
  */
@@ -338,8 +377,11 @@ export function analyze(img: FloatImage, cameraHint?: 'tele' | 'wide', plateScal
   const med = (arr: number[]) => (arr.length ? middle(arr) : undefined);
   const camera = cameraHint ?? img.camera;
   const plate = plateScaleArcsecPerPx ?? (camera ? imagePlateScale(img, camera) : undefined);
-  const medHfr = med(found.slice(0, MEDIAN_STARS).map((s) => s.hfr));
-  const medRound = med(found.slice(0, MEDIAN_STARS).map((s) => s.round));
+  // a raw frame's stars are fitted (star-profile.ts); the aperture stands in where too few can be
+  const fit = img.linear && found.length >= MIN_STARS_TO_JUDGE ? profileOf(img).profile : null;
+  // half the FWHM is a Gaussian's HFR
+  const medHfr = fit ? fit.fwhmPx / 2 : med(found.slice(0, MEDIAN_STARS).map((s) => s.hfr));
+  const medRound = fit ? fit.roundness : med(found.slice(0, MEDIAN_STARS).map((s) => s.round));
 
   const colorMeans = img.channels === 3 ? (() => {
     let r = 0, g = 0, b = 0;
@@ -360,7 +402,7 @@ export function analyze(img: FloatImage, cameraHint?: 'tele' | 'wide', plateScal
   if (found.length >= MIN_STARS_TO_JUDGE && medHfr !== undefined) {
     if (medHfr > SOFT_HFR_PX) assessment.push(`stars are soft (median HFR ${medHfr.toFixed(2)} px) — refocus (astro autofocus)`);
     else assessment.push(`stars look focused (median HFR ${medHfr.toFixed(2)} px)`);
-    if (medRound !== undefined && medRound < ROUND_MIN) assessment.push(`stars are elongated (roundness ${medRound.toFixed(2)}) — tracking error, wind, or field rotation; shorten exposure`);
+    if (medRound !== undefined && medRound < roundMin(fit ? 'fit' : 'aperture')) assessment.push(`stars are elongated (roundness ${medRound.toFixed(2)}) — tracking error, wind, or field rotation; shorten exposure`);
   } else if (noiseOnly) {
     assessment.push(`no stars stand out from the noise (${detected.length} noise peaks, ${found.length} star-like) — a closed roof or cap, clouds, dew, or an exposure too short to judge focus or tracking`);
   } else if (found.length < MIN_STARS_TO_JUDGE && img.linear) {
@@ -391,6 +433,9 @@ export function analyze(img: FloatImage, cameraHint?: 'tele' | 'wide', plateScal
       medianHfrPx: medHfr !== undefined ? +medHfr.toFixed(2) : undefined,
       medianFwhmArcsec: medHfr !== undefined && plate ? +(medHfr * 2 * plate).toFixed(1) : undefined,
       medianRoundness: medRound !== undefined ? +medRound.toFixed(2) : undefined,
+      meter: medHfr !== undefined ? (fit ? 'fit' : 'aperture') : undefined,
+      centreFwhmPx: fit?.centreFwhmPx !== undefined ? +fit.centreFwhmPx.toFixed(2) : undefined,
+      edgeFwhmPx: fit?.edgeFwhmPx !== undefined ? +fit.edgeFwhmPx.toFixed(2) : undefined,
       brightest: found.slice(0, BRIGHTEST_LISTED).map((s) => ({ x: s.x, y: s.y, hfr: +s.hfr.toFixed(2), peak: +s.peak.toFixed(3) })),
     },
     assessment,

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { resolveRig } from '../astro/acquisition/devices.js';
-import { INITIAL_POINTS_MAX, VALID_DAYS, initialPoints, skyNoiseRate, solveQuality, validate, type QualityInput } from '../astro/acquisition/quality.js';
+import { INITIAL_POINTS_MAX, VALID_DAYS, initialPoints, modelSky, rigMoonK, skyNoiseRate, solveQuality, validate, type QualityInput } from '../astro/acquisition/quality.js';
 import { forgetQuality, qualitySamples, recordQuality, resetStoreCache, type QualitySample } from '../astro/acquisition/store.js';
 import { probing, qualityJob, startQualityJob, stopQualityJob, whileProbing } from '../astro/acquisition/probe.js';
 import { adviseFor, qualityFor, targetFilter, targetInfo } from '../astro/acquisition/index.js';
@@ -386,5 +386,24 @@ describe('quality: the sky noise a cohort stands for', () => {
   });
   test('without a level above the reference the scatter is all there is', () => {
     assert.equal(skyNoiseRate({ skyVarAduPerS: 0, skyAduPerS: -2, ePerAdu: g }, 0.09), 1e-6);
+  });
+});
+
+describe('the Moon through a filter, from the rig\'s other targets', () => {
+  const moon = { alt: 50, sep: 60, illum: 0.95 };
+  const rig = dwarfEq();
+  const astro = rig.filters.find((f) => f.name === 'Astro')!;
+  const m = modelSky(rig, astro, 21, { altDeg: 60, moon: { altDeg: moon.alt, sepDeg: moon.sep, phaseAngleDeg: (Math.acos(2 * moon.illum - 1) * 180) / Math.PI } as Parameters<typeof modelSky>[3]['moon'] });
+  const dark = [1, 2, 3].map((k) => sample({ subS: 30, target: `d${k}`, nSky: m.moonless }));
+  const lit = (ks: number[]) => ks.map((k, i) => sample({ subS: 30, target: `l${i}`, nSky: m.moonless + k * m.moon, moon }));
+  const pooled = (ks: number[]) => rigMoonK({ rig, zenithSqm: 21, rigSamples: [...dark, ...lit(ks)] }).get('Astro');
+
+  test('sittings that agree calibrate it', () => {
+    assert.ok(Math.abs(pooled([1.5, 1.7, 1.8, 1.6])! - 1.65) < 0.1);
+  });
+  test('scattered, negative or few, they say nothing', () => {
+    assert.equal(pooled([0.4, 1, 3.5, 9]), undefined);
+    assert.equal(pooled([-0.4, -0.5, -0.45]), undefined);
+    assert.equal(pooled([1.6, 1.7]), undefined);
   });
 });

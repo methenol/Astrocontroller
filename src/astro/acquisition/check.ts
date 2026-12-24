@@ -4,30 +4,35 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { config } from '../../config.js';
-import { errMsg } from '../../log.js';
+import { errMsg, logger } from '../../log.js';
 import * as sky from '../sky.js';
 import * as weather from '../weather.js';
 import { targetKey } from '../rest.js';
 import { targetInfo, zenithSky, type DarkFrameRef, type FactsSource } from './index.js';
-import { analyzeCohort } from './cohort.js';
+import { analyzeCohort, calibratedClip } from './cohort.js';
 import { qualityFor, type QualityResult } from './index.js';
 import { startQualityJob, type ProbeDriver } from './probe.js';
 import { RESTART } from './quality.js';
 import { findProgramTarget, loadSettings } from '../../night/program.js';
 import { BG_MAX_FRAC, magForRate } from './advise.js';
+import type { DepthResult } from './depth.js';
 import { efficiencyOf, efficiencyVerdict } from './sublength.js';
 import { resolveRig, rigFilter, sameFilter, type Rig } from './devices.js';
-import { cadence, clipLevel, frameStats, measureLights, readRaw, stampOfName, type RawFrame } from './measure.js';
+import { cadence, clipLevel, frameStats, measureLights, onSensorScale, readRaw, stampOfName, type RawFrame } from './measure.js';
 import { moonToward, zenithFromMeasured } from './skyglow.js';
+import { noteSubs, polarErrorAtLeast, readSub, type SubReading, type SubsNote } from './readings.js';
 import { deviceKey, latestSubLength, recordSeeing, recordSensor, recordSky, sensorProfile, siteSeeing } from './store.js';
 import { deviceLibrary } from '../../library/device-library.js';
 import { isTransferred, parseSessionFolder, sessionLocalDir } from '../../library/sessions.js';
-import { analyze, decode } from '../../media/images.js';
+import { analyze, brightStarFlux, decode, profileOf, roundMin, type FloatImage } from '../../media/images.js';
 import { resolveLocalPath } from '../../media/image/load.js';
 import type { NightServices } from '../../night/index.js';
 import { median } from '../../util/stats.js';
 import { timeArg } from '../../mcp/tools/night.js';
+
+const log = logger('acquisition');
 
 export const DEVICE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 /** frames read per measurement: each raw frame is 8–33 MB in memory */
@@ -37,8 +42,7 @@ export const MAX_DARKS = 8;
 const TRUSTED_SUN_ALT = -18;
 const TRUSTED_MOON_ALT = -3;
 const TRUSTED_ALT = 35;
-/** check: stars rounder than this are not trailing; larger than this × the expected FWHM are out of focus */
-const ROUND_MIN = 0.7;
+/** check: stars larger than this × the expected FWHM are out of focus */
 const SOFT_FACTOR = 1.6;
 /** check: a share of clipped pixels beyond the stars' (percent of the frame's green pixels) */
 const CLIPPED_PCT = 0.5;
@@ -65,8 +69,8 @@ const isLightName = (n: string) => /\.fits?$/i.test(n) && !/^failed_|stack|maste
 
 export const bytesOf = (p: string): Promise<Buffer> => (p.startsWith('device:') ? deviceLibrary().album.fetch(p.slice('device:'.length), DEVICE_FILE_MAX_BYTES) : fs.promises.readFile(resolveLocalPath(p)));
 
-/** Raw frames from library paths, device paths (device:…), a library folder, or a session (local when transferred, else on the scope). */
-export async function loadFrames(ctx: AcquisitionContext, o: { files?: string[]; session?: string; count: number; newest: boolean }): Promise<{ frames: RawFrame[]; bytes: Buffer[]; names: string[] }> {
+/** Raw frames' paths, oldest first: library paths, device paths (device:…), a library folder, or a session (local when transferred, else on the scope). */
+async function subPaths(ctx: AcquisitionContext, o: { files?: string[]; session?: string }): Promise<string[]> {
   let list: string[] = [];
   if (o.files?.length) {
     for (const f of o.files) {
@@ -94,6 +98,12 @@ export async function loadFrames(ctx: AcquisitionContext, o: { files?: string[];
     throw new Error('give files (library paths, a library folder, or device:… paths) or session');
   }
   if (!list.length) throw new Error('no raw FITS frames found');
+  return list;
+}
+
+/** Those frames read: the newest `count`, or the oldest. */
+export async function loadFrames(ctx: AcquisitionContext, o: { files?: string[]; session?: string; count: number; newest: boolean }): Promise<{ frames: RawFrame[]; bytes: Buffer[]; names: string[] }> {
+  const list = await subPaths(ctx, o);
   const pick = o.newest ? list.slice(-o.count) : list.slice(0, o.count);
   const frames: RawFrame[] = [];
   const bytes: Buffer[] = [];
@@ -103,6 +113,53 @@ export async function loadFrames(ctx: AcquisitionContext, o: { files?: string[];
   }
   // every sub's name, for the session's cadence (their stamps), not only the ones read
   return { frames, bytes, names: list.map((p) => path.basename(p.replace(/^device:/, ''))) };
+}
+
+/** subs a depth measurement reads, spread over the session */
+const DEPTH_SUBS = 24;
+const DEPTH_TIMEOUT_MS = 10 * 60_000;
+
+/** How deep a session in the library stacks and what a fixed sensor pattern costs it (depth.ts), worked out on its own thread. */
+export async function sessionDepth(ctx: AcquisitionContext, o: { files?: string[]; session?: string }) {
+  const all = await subPaths(ctx, o);
+  if (all.some((p) => p.startsWith('device:'))) throw new Error('the session is still on the scope: transfer it first (transfer_session), its depth takes two dozen of its subs');
+  // in the order they were taken: a Dwarf names its subs by target and temperature first
+  const list = all.map((p) => resolveLocalPath(p)).sort((a, b) => (stampOfName(path.basename(a)) ?? 0) - (stampOfName(path.basename(b)) ?? 0));
+  const n = Math.min(DEPTH_SUBS, list.length);
+  const files = Array.from({ length: n }, (_, i) => list[Math.floor((i * list.length) / n)]);
+  const rig = resolveRig(await ctx.facts());
+  const head = readRaw(await fs.promises.readFile(files[0]), path.basename(files[0]));
+  const sensor = rig.sensorAt(head.gain ?? rig.gains[0]);
+  const r = await new Promise<DepthResult>((resolve, reject) => {
+    const w = new Worker(new URL('./depth-worker.js', import.meta.url), { workerData: { files, sensor: { ePerAdu: sensor.ePerAdu, readNoiseAdu: sensor.readNoiseE / sensor.ePerAdu } } });
+    const timer = setTimeout(() => {
+      reject(new Error('the depth measurement took too long and was stopped'));
+      void w.terminate();
+    }, DEPTH_TIMEOUT_MS);
+    w.once('message', (m: { result?: DepthResult; error?: string }) => (m.result ? resolve(m.result) : reject(new Error(m.error ?? 'the depth measurement failed'))));
+    w.once('error', reject);
+    w.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`the depth measurement ended without an answer (${code})`));
+    });
+  });
+  const filter = rigFilter(rig, head.filter);
+  const mid = r.scales[1];
+  const costPct = Math.round((1 - 1 / Math.max(1, mid.excess)) * 100);
+  return {
+    device: deviceKey(rig.spec.id, rig.serial),
+    subsInSession: list.length,
+    filter: filter.name,
+    ...r,
+    leftOut: r.leftOut.length,
+    /** the mean surface brightness that stands 3σ over a middle-scale square of the measured subs */
+    depth3SigmaMag: r2(magForRate(rig, 3 * r.stackNoiseEPerS[1], filter.skyFraction)),
+    verdict:
+      r.placesNeeded === null
+        ? 'CLEAN: these subs stack as deep as their own noise allows; no fixed pattern worth more dithering'
+        : `PATTERN: at ${mid.px} px the stack holds ${mid.excess}× the noise power its subs' own noise leaves (${mid.withoutPattern}× with the sensor's pattern taken out), so ${costPct}% of the integration is lost there. ${r.ditherEverySubs === 1 ? 'Dither after every sub, as far as this scope allows' : `Dither at least every ${r.ditherEverySubs} subs`}, and let the processing subtract darks or a pattern learned from the subs themselves`,
+    note: `excess: noise² of the stack over what the subs' own new noise would leave, 1 = every sub counts in full. Measured on ${r.subs} subs spread over the session; with more subs the new noise shrinks and a pattern weighs more`,
+  };
 }
 
 /** The rig's numbers at one gain, in the terms an owner reads. */
@@ -145,8 +202,48 @@ export async function windowFor(ctx: AcquisitionContext, name: string, from?: st
   return { from: new Date(start), to: new Date(end), why: "the rest of tonight's darkness (it has no block in the night plan)" };
 }
 
+/**
+ * Decoded subs of the running stack read and kept (readings.ts): light, effective time and drift, the
+ * same for the agent's check and the autopilot's samples, whichever scope took them.
+ */
+export async function readSubs(ctx: AcquisitionContext, subs: SubReading[], target?: string): Promise<SubsNote | null> {
+  if (!subs.length) return null;
+  try {
+    const rig = resolveRig(await ctx.facts());
+    return noteSubs({ device: deviceKey(rig.spec.id, rig.serial), target: target ? targetKey(target) : undefined, filter: rigFilter(rig, subs[subs.length - 1].filter).name, plateScale: rig.plateScale }, subs);
+  } catch (err) {
+    log.debug(`subs not read: ${errMsg(err)}`);
+    return null;
+  }
+}
+
+/** The autopilot's look at the newest subs as a driver decodes them, one after another; the frames themselves are not kept. */
+export async function subReader(ctx: AcquisitionContext) {
+  const rig = await ctx.facts().then(resolveRig).catch(() => null);
+  const readings: SubReading[] = [];
+  const headers: Array<{ name: string; header?: Record<string, unknown> }> = [];
+  const rank: number[] = [];
+  let hfrMeter: string | undefined;
+  return {
+    see: (name: string, img: FloatImage): void => {
+      headers.push({ name, header: img.header });
+      const fit = img.linear && profileOf(img).profile !== null;
+      hfrMeter = fit ? 'fit' : 'aperture';
+      const r = rig ? readSub(img, name, rig) : null;
+      if (r) readings.push(r);
+      const f = brightStarFlux(img);
+      // the rank is read off the green too: a sub the scope calibrated has it scaled
+      if (f !== null) rank.push(f / (r?.green ?? 1));
+    },
+    done: async (): Promise<{ flux: number | null; light?: number | null; field?: string | null; hfrMeter?: string; effectivePct?: number | null; driftPx?: number | null }> => {
+      const note = await readSubs(ctx, readings, await targetOfSubs(ctx, headers));
+      return { flux: rank.length ? rank.reduce((a, b) => a + b, 0) / rank.length : null, light: note?.light, field: note?.field, hfrMeter, effectivePct: note?.effectivePct, driftPx: note?.driftPx };
+    },
+  };
+}
+
 /** The target a cohort of subs was shot on: the header's OBJECT, else the Seestar's file name (Light_<target>_<s>s_…), else the night plan's block now. */
-export async function targetOfSubs(ctx: AcquisitionContext, frames: RawFrame[]): Promise<string | undefined> {
+export async function targetOfSubs(ctx: AcquisitionContext, frames: Array<{ name: string; header?: Record<string, unknown> }>): Promise<string | undefined> {
   const last = frames[frames.length - 1];
   const obj = last?.header?.OBJECT;
   if (typeof obj === 'string' && obj.trim()) return obj.trim();
@@ -250,14 +347,20 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   const facts = await ctx.facts();
   const rig = resolveRig(facts);
   const devKey = deviceKey(rig.spec.id, rig.serial);
-  const { frames, bytes, names } = await loadFrames(ctx, { files: o.files, session: o.session, count: Math.min(o.count ?? MAX_LIGHTS - 2, MAX_LIGHTS), newest: true });
-  const gains = new Set(frames.map((f) => f.gain));
+  const { frames: loaded, bytes, names } = await loadFrames(ctx, { files: o.files, session: o.session, count: Math.min(o.count ?? MAX_LIGHTS - 2, MAX_LIGHTS), newest: true });
+  const gains = new Set(loaded.map((f) => f.gain));
   if (gains.size > 1) throw new Error(`the subs are of several gains (${[...gains].join(', ')}): measure one cohort at a time`);
-  const gain = frames[0].gain ?? rig.gains[0];
+  const gain = loaded[0].gain ?? rig.gains[0];
   const sensor = rig.sensorAt(gain);
   const rnAdu = sensor.readNoiseE / sensor.ePerAdu;
-  const stats = frames.map((f) => frameStats(f));
-  const clip = clipLevel(stats);
+  const frames: RawFrame[] = [];
+  for (const f of loaded) {
+    frames.push(onSensorScale(f, rnAdu));
+    await new Promise((r) => setImmediate(r));
+  }
+  const stats = frames.map((f) => frameStats(f, { clipAdu: calibratedClip(f, sensor.saturationAdu) }));
+  // the sensor itself is only learned from subs that came off it untouched
+  const clip = clipLevel(stats.filter((_, i) => !frames[i].calibrated));
   // the black at a sub's length: an offset (the camera's BIAS card, else a measured one) plus the
   // dark current over the sub; without either, the spec's level, which is a dark's at a typical sub
   const darkAduPerS = sensor.darkCurrentEPerS / sensor.ePerAdu;
@@ -275,6 +378,7 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
         .catch(() => null)
     : null;
   const blackAt = (t: number, f: RawFrame) => {
+    if (f.calibrated) return f.biasAdu!;
     if (cohortLevel) return cohortLevel.levelAdu + darkAduPerS * (t - cohortLevel.subS);
     if (f.biasAdu !== undefined) return f.biasAdu + darkAduPerS * t;
     // a measured black read at some exposure already holds that much dark current
@@ -286,7 +390,8 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   // photon transfer is only as good as the black under it: the camera's offset card or a measured one
   const blackKnown = cohortLevel !== null || frames.every((f) => f.biasAdu !== undefined) || measuredBias !== undefined;
   const blackFrom = cohortLevel ? cohortLevel.how : frames.every((f) => f.biasAdu !== undefined) ? "the subs' BIAS card plus the spec's dark current" : measuredBias !== undefined ? 'the measured black level (acquisition_measure sensor) plus the dark current' : `the spec's black level (${sensor.blackAdu} ADU): no dark of this length on the scope, no BIAS card, nothing measured`;
-  const ks = lights.map((l) => l.ePerAdu).filter((k): k is number => k !== null);
+  const calibrated = new Set(frames.filter((f) => f.calibrated).map((f) => f.name));
+  const ks = lights.filter((l) => !calibrated.has(l.name)).map((l) => l.ePerAdu).filter((k): k is number => k !== null);
   const kNew = ks.length >= 2 && blackKnown ? median(ks) : null;
   const k = kNew ?? sensor.ePerAdu;
   const subS = frames[0].exposureS ?? 0;
@@ -311,12 +416,17 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   const trusted = !!pos && zenith !== null && sunAlt < TRUSTED_SUN_ALT && moonDown && pos.altitude >= TRUSTED_ALT;
 
   // the stars of the newest sub, on its own pixel scale (a debayered frame may be half size)
-  let stars: { fwhmArcsec?: number; roundness?: number; count: number; error?: string } = { count: 0 };
+  let stars: { fwhmArcsec?: number; roundness?: number; centreFwhmPx?: number; edgeFwhmPx?: number; meter?: 'fit' | 'aperture'; count: number; error?: string } = { count: 0 };
+  const readings: SubReading[] = [];
   try {
     const img = await decode(bytes[lastIdx], last.name);
     const scale = rig.plateScale * (Math.max(last.width, last.height) / Math.max(img.width, img.height));
     const an = analyze(img, 'tele', scale);
-    stars = { fwhmArcsec: an.stars.medianFwhmArcsec, roundness: an.stars.medianRoundness, count: an.stars.count };
+    stars = { fwhmArcsec: an.stars.medianFwhmArcsec, roundness: an.stars.medianRoundness, centreFwhmPx: an.stars.centreFwhmPx, edgeFwhmPx: an.stars.edgeFwhmPx, meter: an.stars.meter, count: an.stars.count };
+    // the sub before it too: two that follow each other show the drift
+    const before = lastIdx > 0 && !all[lastIdx - 1].outlier ? readSub(await decode(bytes[lastIdx - 1], frames[lastIdx - 1].name), frames[lastIdx - 1].name, rig) : null;
+    const newest = readSub(img, last.name, rig);
+    readings.push(...[before, newest].filter((r): r is SubReading => r !== null));
   } catch (err) {
     stars = { count: 0, error: errMsg(err) };
   }
@@ -329,7 +439,9 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
     : pos && Number.isFinite(sqmThere)
       ? recordSky({ at: at.getTime(), device: devKey, filter: filter.name, gain, subS, rateAduPerS: r2(rateAdu), sqmThere: r2(sqmThere), zenithSqm: zenith !== null ? r2(zenith) : NaN, altDeg: Math.round(pos.altitude), moonAltDeg: Math.round(moon?.altDeg ?? -90), trusted })
       : { recorded: false, why: 'no pointing in the header' };
-  if (stars.fwhmArcsec && stars.count >= 10) recordSeeing({ at: at.getTime(), device: devKey, fwhmArcsec: stars.fwhmArcsec, roundness: stars.roundness, seeingIdx: cond?.seeingIdx, altDeg: pos ? Math.round(pos.altitude) : undefined });
+  if (stars.fwhmArcsec && stars.count >= 10) recordSeeing({ at: at.getTime(), device: devKey, fwhmArcsec: stars.fwhmArcsec, roundness: stars.roundness, seeingIdx: cond?.seeingIdx, altDeg: pos ? Math.round(pos.altitude) : undefined, meter: stars.meter });
+  const onto = await targetOfSubs(ctx, frames);
+  const read = await readSubs(ctx, readings, onto);
 
   const range = sensor.saturationAdu - sensor.blackAdu;
   const bgFrac = median(all.map((l, i) => ({ l, i })).filter(({ l }) => !l.outlier).map(({ l, i }) => (stats[i].median - blackAt(l.exposureS, frames[i])) / range));
@@ -366,13 +478,23 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
     clipAdu: clip ?? null,
     ePerAdu: kNew !== null ? Math.round(kNew * 10000) / 10000 : null,
     ePerAduPerSub: ks.map((x) => Math.round(x * 10000) / 10000),
-    ePerAduNote: kNew !== null ? 'stored' : !blackKnown ? 'not stored: the black level is the spec\'s guess (no BIAS card, nothing measured): run action=sensor on darks first' : ks.length < 2 ? 'not stored: the sky is too faint against the read noise for photon transfer (longer subs or a brighter sky)' : undefined,
+    ePerAduNote: kNew !== null ? 'stored' : !blackKnown ? 'not stored: the black level is the spec\'s guess (no BIAS card, nothing measured): run action=sensor on darks first' : calibrated.size && ks.length < 2 ? 'not stored: the scope calibrated these subs before saving them, and the sensor is only learned from untouched ones' : ks.length < 2 ? 'not stored: the sky is too faint against the read noise for photon transfer (longer subs or a brighter sky)' : undefined,
+    calibratedByScope: calibrated.size ? `${calibrated.size} of ${frames.length} subs were saved already dark-subtracted and colour-scaled (nothing in the header says so); read on the sensor's own scale` : undefined,
     leftOut: all.filter((l) => l.outlier).map((l) => `${l.name} (sky ${Math.round(l.skyAdu)} ADU: clouded or shut)`),
     skyThere: `${r2(sqmThere)} mag/arcsec² at ${pos ? `${Math.round(pos.altitude)}° alt` : 'an unknown pointing (no RA/DEC in the header)'}`,
     zenithMoonless: zenith !== null ? r2(zenith) : moonDown ? null : 'the Moon is up: not converted (only moonless cohorts measure the site)',
     countsForSite: trusted && skyKept.recorded,
     moon: moon ? `${Math.round(moon.altDeg)}° alt, ${Math.round(moon.sepDeg)}° away` : null,
     stars,
+    collection: read
+      ? {
+          effectivePct: read.effectivePct,
+          note: 'what a second of these subs adds to the stack (star light² over noise²) against the best this field gave this rig: thin cloud, haze and moonlight show here before stars go missing',
+          driftArcsecPerS: read.driftArcsecS !== null ? Math.round(read.driftArcsecS * 1000) / 1000 : null,
+          driftPxPerSub: read.driftPx,
+          polarErrorAtLeastDeg: rig.mount === 'eq' && read.driftArcsecS !== null ? r2(polarErrorAtLeast(read.driftArcsecS)) : undefined,
+        }
+      : undefined,
     cadence: cadence(names.map((n) => ({ at: stampOfName(n), exposureS: subS }))),
     subLength,
   };
@@ -382,7 +504,7 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   const verdict: string[] = [];
   const calls: CheckCall[] = [];
   // soft stars are judged against what this rig usually gets here (measured), never a model
-  const baseline = siteSeeing(devKey);
+  const baseline = siteSeeing(devKey, stars.meter ?? 'aperture');
   const offer = rig.subsS;
   const lower = offer.filter((s) => s < subS).pop();
   const higher = offer.filter((s) => s > subS)[0];
@@ -395,9 +517,9 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
     calls.push({ call: 'SHORTEN', subS: lower });
     verdict.push(`SHORTEN: ${r2(median(stats.map((s) => s.saturatedPct)))}% of the frame is clipped — more than stars: the target's core or the sky${lower ? `; try ${lower}s` : ''}`);
   }
-  if (stars.roundness !== undefined && stars.count >= 10 && stars.roundness < ROUND_MIN) {
+  if (stars.roundness !== undefined && stars.count >= 10 && stars.roundness < roundMin(stars.meter)) {
     calls.push({ call: 'TRACKING', subS: lower });
-    verdict.push(`SHORTEN or check tracking: stars are elongated (roundness ${r2(stars.roundness)}) — ${rig.mount === 'alt-az' ? 'field rotation or wind' : 'drift, balance or wind'}${lower ? `; ${lower}s` : ''}`);
+    verdict.push(`SHORTEN or check tracking: stars are elongated (roundness ${r2(stars.roundness)}) — ${rig.mount === 'alt-az' ? 'field rotation or wind' : 'drift, balance or wind'}${read?.driftPx ? `; the field drifts ${read.driftPx} px during one of these subs${rig.mount === 'eq' ? ` (polar axis off by ${r2(polarErrorAtLeast(read.driftArcsecS!))}° or more, unless the tracking rate is off)` : ''}` : ''}${lower ? `; ${lower}s` : ''}`);
   }
   if (baseline && stars.fwhmArcsec !== undefined && stars.count >= 10 && stars.fwhmArcsec > SOFT_FACTOR * baseline.fwhmArcsec) {
     calls.push({ call: 'REFOCUS' });
@@ -406,7 +528,7 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   // the sub length on a measured target is the quality engine's (SNR per hour with the stars,
   // overhead and drops counted); the swamp rule below sees the read noise alone and only
   // speaks for a target nothing was measured on
-  const onTarget = await measuredOnTarget(ctx, facts, await targetOfSubs(ctx, frames));
+  const onTarget = await measuredOnTarget(ctx, facts, onto);
   const m = onTarget?.settings;
   const call = measuredCall(m, { filter: filter.name, gain, subS }, rig.gainSettable, onTarget?.top);
   const engineLine = onTarget ? `the quality engine measured ${onTarget.target} (${onTarget.status}, near-ties to the shorter sub): ${onTarget.top.slice(0, 4).map((t) => `${t.filter}/${t.subS}s ${t.relative}`).join(', ')}` : '';
@@ -425,7 +547,7 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   }
   if (!calls.length) calls.push({ call: 'KEEP', ...(lower !== undefined ? { shorter: lower } : {}) });
   if (!verdict.length) verdict.push(m ? `KEEP: ${filter.name} ${subS}s ${isBest ? 'is the measured best' : `scores ${mine?.relative} of the measured best (${m.filter} ${m.subS}s); a restart is worth it only under ${RESTART}, and the pick between near-ties drifts with the window and forecast: stay on ${subS}s for the rest of this target`} — ${engineLine}. Background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp; the swamp factor (${r2(swamp)}× of ${swampWanted}) is information, not a reason to lengthen` : `KEEP: background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp`);
-  const report = { device: devKey, verdict, measuredOnTarget: onTarget ?? undefined, measured, rules: `background ≤ ${BG_MAX_FRAC * 100}% of the range; clipped ≤ ${CLIPPED_PCT}% of the frame; roundness ≥ ${ROUND_MIN}; FWHM ≤ ${SOFT_FACTOR}× this rig's usual${baseline ? '' : ' (no baseline yet: three sky/check cohorts make one)'}` };
+  const report = { device: devKey, verdict, measuredOnTarget: onTarget ?? undefined, measured, rules: `background ≤ ${BG_MAX_FRAC * 100}% of the range; clipped ≤ ${CLIPPED_PCT}% of the frame; roundness ≥ ${roundMin(stars.meter)}; FWHM ≤ ${SOFT_FACTOR}× this rig's usual${baseline ? '' : ' (no baseline yet: three sky/check cohorts make one)'}` };
   return { report, calls, running, leftOut: all.length - lights.length };
 }
 

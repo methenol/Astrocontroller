@@ -4,10 +4,10 @@
  * free while the tele stacks, so nothing here borrows it then.
  */
 import { config } from '../../config.js';
-import { brightStarFlux, type FloatImage } from '../../media/images.js';
+import type { FloatImage } from '../../media/images.js';
 import { wideVerdict } from '../../media/sky-look.js';
 import { applyFocus, recordSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
-import { measureSubs, type AcquisitionContext } from '../../astro/acquisition/check.js';
+import { measureSubs, subReader, type AcquisitionContext } from '../../astro/acquisition/check.js';
 import { stopQualityJob } from '../../astro/acquisition/probe.js';
 import { displayJpeg, saveCapture } from '../../mcp/tools/common.js';
 import { unlessAborted, waitFor } from '../../util/abort.js';
@@ -111,16 +111,16 @@ export function seestarOperator(scope: Seestar, media: SeestarMedia, o: { focusM
       if (!scope.isStacking()) return null;
       // while a new stack shoots its darks the newest subs are the last target's: they would become this one's baseline
       if (!scope.stackedFrames()) return null;
-      const flux: number[] = [];
       let newest: FloatImage | null = null;
-      const r = await unlessAborted(seestarNewestSubs(scope, media, { count: 2, onImage: (_f, img) => {
+      const reader = await subReader(o.acquisition);
+      const r = await unlessAborted(seestarNewestSubs(scope, media, { count: 2, onImage: (f, img) => {
         newest = img;
-        flux.push(brightStarFlux(img) ?? NaN);
+        reader.see(f, img);
       } }), signal);
       if (!r.subs.length || !newest) return null;
       const file = saveCapture(await displayJpeg(newest, 1024), 'autopilot_sub');
-      const seen = flux.filter(Number.isFinite);
-      return { subs: r.subs.length, stars: r.median.stars !== undefined ? Math.round(r.median.stars) : null, hfrPx: r.median.hfrPx ?? null, roundness: r.median.roundness ?? null, flux: seen.length ? seen.reduce((a, b) => a + b, 0) / seen.length : null, image: `captures/${file}` };
+      const read = await reader.done();
+      return { subs: r.subs.length, stars: r.median.stars !== undefined ? Math.round(r.median.stars) : null, hfrPx: r.median.hfrPx ?? null, roundness: r.median.roundness ?? null, ...read, image: `captures/${file}` };
     },
     async recover(signal) {
       const { stopped } = await scope.stopWork();

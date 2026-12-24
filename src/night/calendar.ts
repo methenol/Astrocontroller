@@ -23,7 +23,7 @@ import { generalGoalMin } from '../astro/acquisition/snr-goal.js';
 import type { Horizon } from '../astro/horizon.js';
 import { planWindow, nightKey } from './clock.js';
 import { loadProgram, type PlanSettings, type ProgramTarget } from './program.js';
-import type { Collected } from './progress.js';
+import { towardGoal, type Collected } from './progress.js';
 import { CLEAR_NIGHTS, daysFromFull, MOON_HORIZON, moonFactor, moonRequiredSep, NIGHT_SHARE } from './solver.js';
 
 const DAY_MS = 86_400e3;
@@ -293,7 +293,7 @@ export async function buildCalendar(o: CalendarOptions) {
     // outside the program: the general goal, as minutes or as this target's minutes for the owner's SNR
     const goalMin = entry ? entry.goalMin : generalGoalMin(site, input.name, { raHours: input.raHours, decDeg: input.decDeg });
     const goalSnr = entry ? (entry.goalMode === 'snr' ? (entry.snrGoal ?? null) : null) : general.goalMode === 'snr' ? general.snrTarget : null;
-    const collectedMin = got?.totalMin ?? 0;
+    const collectedMin = towardGoal({ goalMode: goalSnr !== null ? 'snr' : 'time' }, got);
     const summary = summarizeWindows(hours.up, hours.clear, { minBlockH: settings.minBlockMin / 60, goalMin, collectedMin, efficiency: o.efficiency });
     return {
       key,

@@ -18,11 +18,12 @@ import { median } from '../../util/stats.js';
 import { electronRate } from './advise.js';
 import { rigFilter, type Rig } from './devices.js';
 import { zenithSky, type DarkFrameRef } from './index.js';
-import { frameStats, readRaw, type RawFrame } from './measure.js';
+import { frameStats, onSensorScale, readRaw, shifted, type RawFrame } from './measure.js';
 import { moonToward, skyBrightness, type MoonGeometry } from './skyglow.js';
 import { analyzeSubLength, referenceNoise, type Channel, type ReferenceNoise, type SubLengthResult } from './sublength.js';
 import type { SubLengthSample } from './store.js';
 import { sensorProfile } from './store.js';
+import { targetSignal } from './target-signal.js';
 
 /** reference frames fetched from the scope at most */
 export const MAX_REFERENCE = 2;
@@ -73,6 +74,7 @@ export interface CohortStars {
   count: number;
   fwhmArcsec?: number;
   roundness?: number;
+  meter?: 'fit' | 'aperture';
   error?: string;
 }
 
@@ -105,7 +107,11 @@ export interface CohortAnalysis {
   /** pixels at the clip level beyond the stars', % of the frame (median of the cohort) */
   clippedPct: number;
   stars: CohortStars | null;
+  /** the target's own light in the median sub */
+  signal: ReturnType<typeof targetSignal>;
   notes: string[];
+  /** subs the scope had already calibrated, read on the sensor's own scale */
+  calibrated: number;
   /** ready for store.recordSubLength */
   sample: SubLengthSample;
   /** the sky's electrons per pixel per second: the background above the level, the dark current taken off only when the level is a bias's */
@@ -114,12 +120,17 @@ export interface CohortAnalysis {
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+/** share of the sensor's clip level where a flat-fielded sub's cores may already be clipped */
+const CALIBRATED_CLIP = 0.85;
+/** The level a sub's pixels count as clipped at: its own maximum (undefined), or for a calibrated sub the least a flat leaves of the sensor's. */
+export const calibratedClip = (f: RawFrame, saturationAdu: number): number | undefined => (f.calibrated ? CALIBRATED_CLIP * saturationAdu : undefined);
+
 /** Analyse a cohort of light subs (same filter, gain and length) against their reference. */
-export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes: Array<Buffer | undefined>, o: CohortOptions): Promise<CohortAnalysis> {
-  if (!frames.length) throw new Error('no frames to analyse');
+export async function analyzeCohort(src: CohortSource, subs: RawFrame[], bytes: Array<Buffer | undefined>, o: CohortOptions): Promise<CohortAnalysis> {
+  if (!subs.length) throw new Error('no frames to analyse');
   const { rig } = src;
-  const light = frames[frames.length - 1];
-  const gains = new Set(frames.map((f) => f.gain));
+  const light = subs[subs.length - 1];
+  const gains = new Set(subs.map((f) => f.gain));
   if (gains.size > 1) throw new Error(`the subs are of several gains (${[...gains].join(', ')}): analyse one cohort at a time`);
   const gain = light.gain ?? rig.gains[0];
   const sensor = rig.sensorAt(gain);
@@ -220,6 +231,18 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
     readNoiseSource = sensor.source.readNoise === 'measured' ? 'measured on this rig (acquisition_measure sensor)' : `${sensor.source.readNoise} (${r2(sensor.readNoiseE)} e⁻ through ${Math.round(sensor.ePerAdu * 10000) / 10000} e⁻/ADU)`;
   }
 
+  // a sub the scope calibrated has no dark left in it: put back on the sensor's scale and set on the
+  // same black as the others, so one level serves the cohort whichever way its subs were saved
+  const frames: RawFrame[] = [];
+  for (const f of subs) {
+    const s = onSensorScale(f, sensor.readNoiseE / sensor.ePerAdu);
+    frames.push(s.calibrated ? shifted(s, levelAdu - s.biasAdu! + (levelHoldsDark ? 0 : darkAduPerS * subS)) : s);
+    // a quarter of a second of arithmetic a frame: the rest of the app gets its turn between them
+    await new Promise((r) => setImmediate(r));
+  }
+  const calibrated = frames.filter((f) => f.calibrated).length;
+  if (calibrated) notes.push(`${calibrated} of ${frames.length} subs were saved already calibrated by the scope (dark-subtracted, colours scaled): read on the sensor's own scale`);
+
   const results: SubLengthResult[] = frames.map((f) => analyzeSubLength({ light: f, readNoiseAdu, levelAdu, ePerAdu: sensor.ePerAdu, swamp: o.swamp, durationS: subS, channel, narrowband }));
   // the frame of the median swamp stands for the cohort
   const bySwamp = [...results].sort((x, y) => x.swamp - y.swamp);
@@ -251,7 +274,8 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
   // the limits as the subs show them
   const range = Math.max(1, sensor.saturationAdu - levelAdu);
   const backgroundPct = Math.round((Math.max(0, res.background.aboveReferenceAdu) / range) * 1000) / 10;
-  const clippedPct = r2(median(frames.map((f) => frameStats(f).saturatedPct)));
+  // a flat spreads the clip level across the field: a calibrated sub's clipped pixels start lower
+  const clippedPct = r2(median(frames.map((f) => frameStats(f, { clipAdu: calibratedClip(f, sensor.saturationAdu) }).saturatedPct)));
   let stars: CohortStars | null = null;
   if (o.stars) {
     const buf = bytes[pickIdx];
@@ -261,7 +285,7 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
         const img = await decode(buf, pick.name);
         const scale = rig.plateScale * (Math.max(pick.width, pick.height) / Math.max(img.width, img.height));
         const an = analyze(img, 'tele', scale);
-        stars = { count: an.stars.count, fwhmArcsec: an.stars.medianFwhmArcsec, roundness: an.stars.medianRoundness };
+        stars = { count: an.stars.count, fwhmArcsec: an.stars.medianFwhmArcsec, roundness: an.stars.medianRoundness, meter: an.stars.meter };
       } catch (err) {
         stars = { count: 0, error: errMsg(err) };
       }
@@ -312,7 +336,9 @@ export async function analyzeCohort(src: CohortSource, frames: RawFrame[], bytes
     backgroundPct,
     clippedPct,
     stars,
+    signal: targetSignal(pick, sensor.ePerAdu),
     notes,
+    calibrated,
     sample,
     skyEPerS: Math.max(0, res.background.ePerS - (levelHoldsDark ? 0 : sensor.darkCurrentEPerS)),
   };

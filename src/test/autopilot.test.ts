@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Autopilot, type EngineDeps, type QualityView } from '../autopilot/engine.js';
 import { decide, freshMemory, newRun, reduce, type Outcome, type RoofView } from '../autopilot/decide.js';
-import type { Look, OperatorDevice, ScopeSnapshot, SkyVerdict } from '../autopilot/device.js';
+import type { Look, OperatorDevice, ScopeSnapshot, SkyVerdict, SubStats } from '../autopilot/device.js';
 import { defaultPolicy, PolicySchema, type Policy } from '../autopilot/policy.js';
 import { evaluateRules } from '../autopilot/rules.js';
 import { trailCause, weatherView, type WeatherView } from '../autopilot/weather.js';
@@ -37,6 +37,7 @@ class Scope implements OperatorDevice {
   sweeps: Array<{ edge?: boolean; recorded?: boolean; confident?: boolean }> = [];
   checks: CheckCall[] = [{ call: 'KEEP' }];
   hfr = 2;
+  extra: Partial<SubStats> = {};
   /** the stars' brightness on the raw subs, where the scope gives one */
   flux: ((t: number, target: string | null) => number) | null = null;
   fail: Record<string, number> = {};
@@ -137,7 +138,7 @@ class Scope implements OperatorDevice {
     return this.checks;
   }
   async subs() {
-    return { subs: 5, stars: 200, hfrPx: this.hfr, roundness: 0.9, flux: this.flux?.(this.now, this.snap.target) ?? null };
+    return { subs: 5, stars: 200, hfrPx: this.hfr, roundness: 0.9, flux: this.flux?.(this.now, this.snap.target) ?? null, ...this.extra };
   }
   async recover() {
     await this.op('recover', 1);
@@ -431,6 +432,26 @@ describe('autopilot: the weather behind the frames', () => {
     };
     assert.equal(await grow(night6(() => ({}))), 2);
     assert.equal(await grow(night6(() => ({ gustKmh: 45 }))), 1);
+  });
+
+  test('fading is read from the same stars where they were matched, and widths only against their own meter', async () => {
+    const n = night({ weather: night6(() => ({})) });
+    // the brightest stars are saturated and hold; the matched ones say three quarters of the light is gone
+    n.scope.flux = () => 9;
+    n.scope.extra = { light: 1, field: 'a', hfrMeter: 'fit' };
+    await n.run(35);
+    const holds = () => n.ap.decisions.filter((d) => d.step === 'hold').length;
+    assert.equal(holds(), 0);
+    n.scope.extra = { light: 0.1, field: 'b', hfrMeter: 'aperture' };
+    n.scope.hfr = 4;
+    const focused = n.scope.calls.filter((c) => c === 'focus').length;
+    await n.run(20);
+    assert.equal(holds(), 0, 'another field\'s scale is not this one\'s');
+    assert.equal(n.scope.calls.filter((c) => c === 'focus').length, focused, 'another meter is no growth');
+    n.scope.extra = { light: 0.1, field: 'a', hfrMeter: 'fit' };
+    n.scope.hfr = 2;
+    await n.run(20);
+    assert.ok(holds() > 0);
   });
 
   test('a longer sub is not started into wind', () => {

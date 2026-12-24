@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../../config.js';
 import { errMsg, logger } from '../../log.js';
+import { roundMin } from '../../media/images.js';
 import * as sky from '../sky.js';
 import type { HourConditions } from '../weather.js';
 import { magForRate } from './advise.js';
@@ -295,6 +296,8 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
       stars: c.stars?.count ?? 0,
       fwhmArcsec: c.stars?.fwhmArcsec,
       roundness: c.stars?.roundness,
+      meter: c.stars?.meter,
+      signal: c.signal ?? undefined,
       skyMag: Number.isFinite(eSky) ? Math.round(magForRate(rig, eSky, c.filter.skyFraction) * 100) / 100 : null,
       modelSkyMag: c.model?.sqm ?? null,
       modelMoonlessMag: modelMoonless !== null ? Math.round(modelMoonless * 100) / 100 : null,
@@ -304,7 +307,7 @@ async function shootPoint(r: QualityRun, p: ProbePoint, dir: string, signal: Abo
     recordQuality(s);
     if (s.valid) groundTruth(r, c, s, eSky);
     else keepRejected(devKey, shot.files, s, c.levelSource, c.res.background.levelAdu, c.levelAdu);
-    say(`${s.filter} ${s.subS}s: sky ${s.skyMag ?? '?'} mag/arcsec², swamp ${s.swamp}, background ${s.backgroundPct}%, ${s.stars} stars${s.fwhmArcsec ? ` FWHM ${s.fwhmArcsec.toFixed(1)}″` : ''}${s.roundness ? ` round ${s.roundness.toFixed(2)}` : ''}${s.valid ? '' : ` — gap: ${s.invalidWhy}`}`);
+    say(`${s.filter} ${s.subS}s: sky ${s.skyMag ?? '?'} mag/arcsec², swamp ${s.swamp}, background ${s.backgroundPct}%, ${s.stars} stars${s.fwhmArcsec ? ` FWHM ${s.fwhmArcsec.toFixed(1)}″` : ''}${s.roundness ? ` round ${s.roundness.toFixed(2)}` : ''}${s.signal ? `, target ${s.signal.R}/${s.signal.G}/${s.signal.B} e⁻/s (R/G/B)` : ''}${s.valid ? '' : ` — gap: ${s.invalidWhy}`}`);
     return s;
   } catch (e) {
     return gap(`the analysis failed: ${errMsg(e)}`);
@@ -345,7 +348,7 @@ function groundTruth(r: QualityRun, c: Awaited<ReturnType<typeof analyzeCohort>>
       const trusted = zenith !== null && (c.sunAltDeg ?? 0) < TRUSTED_SUN_ALT && moonDown && c.pos.altitude >= TRUSTED_ALT;
       recordSky({ at: s.at, device: devKey, filter: s.filter, gain: s.gain, subS: s.subS, rateAduPerS: Math.round((eSky / Math.max(1e-9, s.ePerAdu)) * 100) / 100, sqmThere: s.skyMag, zenithSqm: zenith !== null ? Math.round(zenith * 100) / 100 : NaN, altDeg: Math.round(c.pos.altitude), moonAltDeg: Math.round(c.moon?.altDeg ?? -90), trusted });
     }
-    if (s.fwhmArcsec && s.stars >= 10 && (s.roundness === undefined || s.roundness >= 0.7)) recordSeeing({ at: s.at, device: devKey, fwhmArcsec: s.fwhmArcsec, roundness: s.roundness, seeingIdx: r.conditions?.(new Date(s.at))?.seeingIdx, altDeg: c.pos ? Math.round(c.pos.altitude) : undefined });
+    if (s.fwhmArcsec && s.stars >= 10 && (s.roundness === undefined || s.roundness >= roundMin(s.meter))) recordSeeing({ at: s.at, device: devKey, fwhmArcsec: s.fwhmArcsec, roundness: s.roundness, seeingIdx: r.conditions?.(new Date(s.at))?.seeingIdx, altDeg: c.pos ? Math.round(c.pos.altitude) : undefined, meter: s.meter });
   } catch (e) {
     log.debug(`ground truth from ${s.filter} ${s.subS}s: ${errMsg(e)}`);
   }
