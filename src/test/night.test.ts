@@ -640,7 +640,16 @@ describe('night journal: the recorder', () => {
       t += 400e3;
       probe.snap.stack = { ...probe.snap.stack, stacked: count };
       const again = new JournalRecorder({ journal: new Journal({ dir: d }), probe, site: () => SITE, now: () => t, settleMs: 0 });
+      // the second time the link comes up only after the recorder, and the stack is read later still (over ZWO)
+      const now = probe.snap.stack;
+      if (count === 74) Object.assign(probe.snap, { connected: false, stack: { running: false } });
       again.start();
+      if (count === 74) {
+        probe.set((x) => (x.connected = true));
+        again.observe();
+        probe.set((x) => (x.stack = now));
+        again.observe();
+      }
       again.stop();
     }
     const s = new Journal({ dir: d }).night(night).sessions;

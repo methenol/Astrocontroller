@@ -34,7 +34,7 @@ export interface AutopilotDeps {
   calibration: FocusOffsetContext;
   startNative(projectId: string): Promise<void>;
   /** Starfront's autonomous nights, on a scope that has them */
-  starfront?: { readonly enabled: boolean; roofNow(): boolean | null; transferHold(): string | null } | null;
+  starfront?: { readonly enabled: boolean; roofNow(): boolean | null; roofAwaited(): boolean; transferHold(): string | null } | null;
 }
 
 export function createController(d: AutopilotDeps): { controller: NightController; autopilot: Autopilot } {
@@ -75,7 +75,7 @@ export function createController(d: AutopilotDeps): { controller: NightControlle
       begin: async (field) => void (await beginCalibration(d.calibration, { field })),
       skip: async (why) => void (await skipCalibration(d.calibration, why)),
     },
-    roof: () => (d.starfront?.enabled ? { open: d.starfront.roofNow() } : null),
+    roof: () => (d.starfront?.enabled ? { open: d.starfront.roofNow(), awaited: d.starfront.roofAwaited() } : null),
     panel(projectId) {
       const p = findProject(projectId);
       if (!p) return null;

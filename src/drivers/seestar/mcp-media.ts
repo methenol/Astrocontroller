@@ -19,8 +19,8 @@ import { cropArg, capturedLine, imageResult, localTime, text, type ToolFn } from
 import { median } from '../../util/stats.js';
 import { BURST_MAX } from './capture.js';
 import type { Seestar } from './device.js';
-import { measureSeestar, NOMINAL_FOV, seestarFocusSweep } from './focus.js';
-import { observeSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
+import { journalSweep, measureSeestar, NOMINAL_FOV, seestarFocusSweep } from './focus.js';
+import { recordSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
 import type { SeestarMedia } from './web.js';
 
 const DEVICE_FILE_MAX_BYTES = 64 * 1024 * 1024;
@@ -232,8 +232,9 @@ export function registerSeestarMediaTools(tool: ToolFn, scope: Seestar, media: S
     async (o) => {
       const r = await seestarFocusSweep(scope, o);
       const { finalImage: _img, ...rest } = r;
-      const model = focusModel ? await observeSweep(focusModel, r) : undefined;
-      return text({ ...rest, focusModel: model });
+      const model = focusModel ? await recordSweep(focusModel, r) : undefined;
+      if (focusModel && model) journalSweep(focusModel, r, model);
+      return text({ ...rest, focusModel: model?.line });
     },
   );
 

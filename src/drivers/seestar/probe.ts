@@ -201,9 +201,10 @@ export function seestarProbeDriver(scope: Seestar, media: SeestarMedia | undefin
           let prev: { id: number; at: number } | null = null;
           while (files.length < o.count && Date.now() < until) {
             if (o.signal.aborted) throw new Error('cancelled');
-            // the exposure under way at the switch to RAW, then a whole one, before its first byte (a
-            // picture already coming in is waited for past this, see the image link)
-            const f = await unlessAborted(scope.grabRaw('tele', 2 * o.subS * 1000 + 60_000), o.signal);
+            // up to two exposures begun before the switch to RAW come first and are skipped, then a whole
+            // one, before its first byte (a picture already coming in is waited for past this, see the
+            // image link). 2026-12-24, S50 Pro: at 60 s a frame to skip came after 132 s of 180
+            const f = await unlessAborted(scope.grabRaw('tele', 3 * o.subS * 1000 + 60_000), o.signal);
             if (f.header.imgType !== IMG_TYPE.preview || f.at < changedAt + o.subS * 1000 - 1500) continue;
             // the counter goes up once per exposure: frames that many exposures apart, that long apart,
             // say how long the view really exposes (the FITS below is stamped with the asked length)

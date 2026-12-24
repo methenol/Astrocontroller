@@ -646,6 +646,57 @@ describe('Seestar camera selection', () => {
     assert.deepEqual(bins(), [2, 1, 2]);
   });
 
+  test('the bin a GoTo leaves behind is not set under the autofocus that follows it', async () => {
+    let end = () => {};
+    fake.on('start_auto_focuse', (_p, f) => {
+      end = () => f.event({ Event: 'AutoFocus', state: 'complete', lapse_ms: 10, route: [] });
+      return { result: 0 };
+    });
+    // one operation ends, and the next begins at once
+    const first = scope.autofocus();
+    await wait(100);
+    end();
+    await first;
+    const from = fake.calls.length;
+    const second = scope.autofocus();
+    await wait(3400);
+    assert.deepEqual(fake.calls.slice(from).filter((c) => c.method === 'set_camera_bin'), [], 'nothing changes the bin while it focuses');
+    end();
+    await second;
+  });
+
+  test("a new target's stack counts none of the last one's frames while it shoots its darks", async () => {
+    // 2026-12-24, S50 Pro: M 42's first check read Abell 7's subs, 143 frames still reported
+    fake.on('iscope_start_stack', (_p, f) => {
+      f.session.stage = 'Stack';
+      setTimeout(() => f.event({ Event: 'Stack', state: 'working' }), 20);
+      return { result: 0 };
+    });
+    fake.on('set_sequence_setting', () => ({ result: 0 }));
+    scope.state.stack.stacked = 143;
+    await scope.startStack(true);
+    assert.equal(scope.stackedFrames(), 0);
+    scope.state.stack.stacked = 0;
+    assert.equal(scope.stackedFrames(), 0);
+    scope.state.stack.stacked = 143;
+    assert.equal(scope.stackedFrames(), 143, 'its own count is believed once it has begun');
+  });
+
+  test('after an autofocus the camera says bin 1 while it streams bin 2: bin 2 is set first, then bin 1', async () => {
+    // 2026-12-24, S50 Pro: setting the bin the scope believes it has changed nothing for 240 s
+    fake.on('start_auto_focuse', (_p, f) => {
+      f.bin = 1;
+      setTimeout(() => f.event({ Event: 'AutoFocus', state: 'complete', lapse_ms: 10, route: [] }), 20);
+      return { result: 0 };
+    });
+    await scope.autofocus();
+    const from = fake.calls.length;
+    await scope.withFullRes('tele', 'a star measurement', async () => {
+      const bins = fake.calls.slice(from).filter((c) => c.method === 'set_camera_bin').map((c) => c.params);
+      assert.deepEqual(bins, [2, 1]);
+    });
+  });
+
   test('a stack runs at bin 1 and its bin is not changed while it runs (2026-11-17 C 33: invalid size)', async () => {
     fake.on('iscope_start_stack', (_p, f) => {
       f.session.stage = 'Stack';

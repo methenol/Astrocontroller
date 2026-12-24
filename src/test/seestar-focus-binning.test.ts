@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FloatImage } from '../media/images.js';
 import type { Seestar } from '../drivers/seestar/device.js';
-import { seestarFocusSweep } from '../drivers/seestar/focus.js';
+import { journalSweep, seestarFocusSweep } from '../drivers/seestar/focus.js';
 import { nextUnbinned } from '../drivers/seestar/device.js';
 
 /** A linear mono frame with Gaussian stars of one width on a flat, slightly noisy sky. */
@@ -109,5 +109,19 @@ describe('Seestar star focus: binned frames never decide the sweep', () => {
     assert.deepEqual(r.samples.filter((s) => s.error).map((s) => s.position), [900, 901, 902]);
     assert.equal(r.best.position, 903);
     assert.equal(r.bestAtEdge, true);
+  });
+});
+
+describe('Seestar star focus: the journal knows about it', () => {
+  test('a recorded sweep is noted as the focus; one set aside, or with its peak on the edge, is not', async () => {
+    const { scope } = stubScope({ binnedFrames: 0, chipKnown: true });
+    const r = await seestarFocusSweep(scope, { center: 897, range: 4, step: 1, settleMs: 0 });
+    const noted: number[] = [];
+    const model = { journal: (_t: string, p: number) => void noted.push(p) };
+    journalSweep(model, r, { recorded: false });
+    journalSweep(model, { ...r, bestAtEdge: true }, { recorded: true });
+    assert.deepEqual(noted, []);
+    journalSweep(model, r, { recorded: true });
+    assert.deepEqual(noted, [r.finalPosition]);
   });
 });

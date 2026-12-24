@@ -90,7 +90,7 @@ const norm = (s: string | undefined) => (s ?? '').trim().toLowerCase();
 
 export class JournalRecorder {
   private prev: ScopeSnapshot | null = null;
-  private current: { night: string; s: JournalSession; idleSince?: number; lastSampleAt?: number; lastRejectAt?: number; gotoAt?: number; focusAt?: number; fineAt?: number; stackAt?: number; baseRejected?: number } | null = null;
+  private current: { night: string; s: JournalSession; idleSince?: number; lastSampleAt?: number; lastRejectAt?: number; gotoAt?: number; focusAt?: number; fineAt?: number; stackAt?: number; baseRejected?: number; resumed?: boolean } | null = null;
   private timer: NodeJS.Timeout | null = null;
   private settle: NodeJS.Timeout | null = null;
   private readonly now: () => number;
@@ -129,7 +129,7 @@ export class JournalRecorder {
       const at = Math.max(x.startedAt, ...x.marks.map((m) => m.at), ...x.samples.map((y) => y.at));
       this.d.journal.closeSession(night, x, x.marks.some((m) => m.kind === 'stack-start') ? 'done' : 'aborted', `superseded by the ${last.target} session`, at);
     }
-    this.current = { night, s: last };
+    this.current = { night, s: last, resumed: true };
     if (this.openStack(last)) this.current.stackAt = [...last.marks].reverse().find((m) => m.kind === 'stack-start')?.at;
     log.info(`journal: carrying on with the open ${last.target} session`);
   }
@@ -214,6 +214,7 @@ export class JournalRecorder {
       const same = this.current && norm(this.current.s.target) === norm(target) && this.current.s.status === 'active';
       if (!same) this.open(night, target, t);
       this.current!.gotoAt = t;
+      this.current!.resumed = false;
       this.current!.s.stats.gotoAttempts = (this.current!.s.stats.gotoAttempts ?? 0) + 1;
       this.mark({ at: t, kind: 'goto-start', text: `GoTo ${target}` });
     }
@@ -271,7 +272,8 @@ export class JournalRecorder {
       const lastCount = (st.stacked ?? 0) - (st.priorStacks?.stacked ?? 0) + (st.scopeBase?.stacked ?? 0);
       // the recorder (re)started on a stack the session already holds open: the same stack, carried on
       // (unless the scope's count went back, a new stack begun while the recorder was not watching)
-      if (prev === null && this.openStack(c.s) && (cur.stack.stacked ?? 0) >= lastCount) {
+      // (over ZWO the link comes up after the recorder: the first sight of the stack is not its first look, 2026-12-23)
+      if ((prev === null || c.resumed) && this.openStack(c.s) && (cur.stack.stacked ?? 0) >= lastCount) {
         c.stackAt ??= t;
         c.idleSince = undefined;
         c.baseRejected = cur.stack.rejected ?? 0;
@@ -279,6 +281,7 @@ export class JournalRecorder {
       } else {
         this.beginStack(c, cur, prev, t);
       }
+      c.resumed = false;
     }
     if (cur.stack.running && this.current) {
       const c = this.current;

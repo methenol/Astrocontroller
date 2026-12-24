@@ -1,7 +1,7 @@
 /** What the autopilot reads from a wide frame. A starless or dark frame is never cloud. */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { brightStarFlux } from '../media/images.js';
+import { analyze, brightStarFlux } from '../media/images.js';
 import { wideVerdict } from '../media/sky-look.js';
 import type { FloatImage } from '../media/images.js';
 
@@ -52,4 +52,12 @@ test('star brightness follows the sky between raw frames, and a tone-mapped fram
   const r = brightStarFlux(dim)! / brightStarFlux(clear)!;
   assert.ok(Math.abs(r - 0.5) < 0.05, String(r));
   assert.equal(brightStarFlux({ ...clear, linear: false }), null);
+});
+
+test('a raw frame of a sparse field under a moonlit gradient still counts its stars; an empty one counts none', () => {
+  // the S50's Abell 7 subs of 2026-12-23: sharp stars, called blank
+  const moonlit = (stars: number): FloatImage => ({ ...frame({ sky: 0.1, stars, paint: (_x, y) => 0.08 + 0.05 * (y / H) }), linear: true, source: 'tele', camera: 'tele' });
+  const n = analyze(moonlit(40), 'tele').stars.count;
+  assert.ok(n >= 30 && n <= 42, String(n));
+  assert.equal(analyze(moonlit(0), 'tele').stars.count, 0);
 });

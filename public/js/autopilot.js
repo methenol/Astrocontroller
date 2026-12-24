@@ -96,7 +96,7 @@ function card(c) {
   const shadow = [...(c.shadow ?? [])].reverse();
   $('#ap-shadow-box').hidden = !shadow.length;
   $('#ap-shadow').innerHTML = shadow.map((d) => `<tr><td>${esc(fmtClock(d.at))}</td><td><b>${esc(d.would)}</b></td><td>${esc(d.why)}<div class="muted small">the scope: ${esc(d.scope)}${d.weather ? ` · ${esc(d.weather)}` : ''}</div></td></tr>`).join('');
-  $('#ap-log').innerHTML = [...c.decisions].reverse().map((d) => `<tr class="${d.failed ? 'failed' : ''}"><td>${esc(fmtClock(d.at))}</td><td><b>${esc(STEP[d.step] ?? d.step)}</b>${d.target ? ` ${esc(d.target)}` : ''}</td><td>${esc(d.why)}${d.result ? `<div class="muted small">${esc(d.result)}</div>` : ''}${d.weather ? `<div class="muted small">${esc(d.weather)}</div>` : ''}</td><td>${d.image ? `<a href="/${esc(d.image)}" target="_blank" rel="noopener">image</a>` : ''}</td></tr>`).join('') || '<tr><td class="muted">Nothing decided yet</td></tr>';
+  $('#ap-log').innerHTML = [...c.decisions].reverse().map((d) => `<tr class="${d.failed ? 'failed' : ''}"><td>${esc(fmtClock(d.at))}</td><td><b>${esc(STEP[d.step] ?? d.step)}</b>${d.target ? ` ${esc(d.target)}` : ''}</td><td>${esc(d.why)}${d.result ? `<div class="muted small">${esc(d.result)}</div>` : ''}${d.weather ? `<div class="muted small">${esc(d.weather)}</div>` : ''}</td><td>${d.image ? `<a href="${esc(d.image)}" target="_blank" rel="noopener">image</a>` : ''}</td></tr>`).join('') || '<tr><td class="muted">Nothing decided yet</td></tr>';
 }
 
 /** One card, on the tab that is open: under the switch on the Agent tab, else under the plan's head. */

@@ -70,6 +70,41 @@ const ANNULUS_OUT = STAR_RADIUS + 5;
 const NOISE_GRID_X = 12;
 const NOISE_GRID_Y = 20;
 
+/** Sky tiles (px) of a raw frame: far larger than a star, far smaller than a moonlight gradient. */
+const SKY_TILE_PX = 64;
+
+/**
+ * A raw frame with its smooth sky taken out (tile medians, interpolated) and its median put back. A
+ * moonlit gradient otherwise passes for noise: the S50's Abell 7 subs of 2026-12-23, with ~700 sharp
+ * stars on them, were called blank.
+ */
+function flattenSky(lum: Float32Array, W: number, H: number, median: number): Float32Array {
+  const cols = Math.floor(W / SKY_TILE_PX);
+  const rows = Math.floor(H / SKY_TILE_PX);
+  if (cols < 3 || rows < 3) return lum;
+  const sky = new Float32Array(cols * rows);
+  const buf = new Float32Array(Math.ceil((W / cols) / 3 + 1) * Math.ceil((H / rows) / 3 + 1));
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    let n = 0;
+    for (let y = Math.floor((j * H) / rows); y < Math.floor(((j + 1) * H) / rows); y += 3) for (let x = Math.floor((i * W) / cols); x < Math.floor(((i + 1) * W) / cols); x += 3) buf[n++] = lum[y * W + x];
+    sky[j * cols + i] = buf.subarray(0, n).sort()[n >> 1];
+  }
+  const out = new Float32Array(lum.length);
+  for (let y = 0; y < H; y++) {
+    const v = Math.min(rows - 1, Math.max(0, ((y + 0.5) * rows) / H - 0.5));
+    const j = Math.min(rows - 2, Math.floor(v));
+    for (let x = 0; x < W; x++) {
+      const u = Math.min(cols - 1, Math.max(0, ((x + 0.5) * cols) / W - 0.5));
+      const i = Math.min(cols - 2, Math.floor(u));
+      const k = j * cols + i;
+      const top = sky[k] + (sky[k + 1] - sky[k]) * (u - i);
+      const bottom = sky[k + cols] + (sky[k + cols + 1] - sky[k + cols]) * (u - i);
+      out[y * W + x] = lum[y * W + x] - (top + (bottom - top) * (v - j)) + median;
+    }
+  }
+  return out;
+}
+
 type Star = { x: number; y: number; hfr: number; peak: number; round: number };
 
 /** Strict local maxima above `thresh`, brightest first; ties are broken by scan order so flat (saturated) cores count once. */
@@ -251,16 +286,19 @@ export function analyze(img: FloatImage, cameraHint?: 'tele' | 'wide', plateScal
   const step = Math.max(1, Math.floor(n / STATS_SAMPLES));
   const sorted = sampleSorted(lum, step);
   const median = percentile(sorted, 0.5);
-  const devs = new Float32Array(sorted.length);
-  for (let i = 0; i < sorted.length; i++) devs[i] = Math.abs(sorted[i] - median);
+  // the noise and the stars are read on a raw frame's flattened sky
+  const flatLum = img.linear ? flattenSky(lum, img.width, img.height, median) : lum;
+  const skySorted = flatLum === lum ? sorted : sampleSorted(flatLum, step);
+  const devs = new Float32Array(skySorted.length);
+  for (let i = 0; i < skySorted.length; i++) devs[i] = Math.abs(skySorted[i] - median);
   devs.sort();
   // 8-bit sources can't resolve noise below one grey level; without this floor a flat
   // frame (σ≈0) turns every quantisation bump into a "star".
   const sigma = Math.max(img.linear ? 1e-6 : 1.5 / 255, percentile(devs, 0.5) * MAD_TO_SIGMA);
   // Blank: nothing stands out. Linear data (raw subs, stacks) is judged against its own noise,
   // since a faint narrowband sub is legitimately low-contrast; display images by a fixed range.
-  const range = percentile(sorted, 0.999) - percentile(sorted, 0.01);
-  const flat = img.linear ? range < 10 * sigma : range < 0.025;
+  const range = percentile(skySorted, 0.999) - percentile(skySorted, 0.01);
+  const lowContrast = img.linear ? range < 10 * sigma : range < 0.025;
   let sum = 0;
   let sat = 0;
   let black = 0;
@@ -291,8 +329,11 @@ export function analyze(img: FloatImage, cameraHint?: 'tele' | 'wide', plateScal
   const sharpness = lapN ? (lapSq / lapN - (lapSum / lapN) ** 2) * 1e4 : 0;
 
   // Stars: local maxima above background + 6σ, measured with HFR and moments (none on a blank frame).
-  const detected = flat ? [] : findStars(lum, img.width, img.height, median + STAR_SIGMA * sigma, median);
-  const found = significantStars(detected, lum, img.width, img.height);
+  // a raw frame is searched all the same: a sparse field under moonlight has as little contrast as a blank one
+  const detected = lowContrast && !img.linear ? [] : findStars(flatLum, img.width, img.height, median + STAR_SIGMA * sigma, median);
+  const significant = significantStars(detected, flatLum, img.width, img.height);
+  const flat = lowContrast && significant.length < MIN_STARS_TO_JUDGE;
+  const found = flat ? [] : significant;
   const noiseOnly = detected.length >= MIN_STARS_TO_JUDGE && found.length < MIN_STARS_TO_JUDGE;
   const med = (arr: number[]) => (arr.length ? middle(arr) : undefined);
   const camera = cameraHint ?? img.camera;

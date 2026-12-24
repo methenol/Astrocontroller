@@ -234,6 +234,8 @@ export function measuredCall(
 /** One thing check says to do, typed: the autopilot acts on it, the agent reads its verdict line. */
 export interface CheckCall {
   call: 'KEEP' | 'SHORTEN' | 'LENGTHEN' | 'CHANGE' | 'REFOCUS' | 'TRACKING';
+  /** the next shorter sub this rig offers: for a caller who knows of trails the kept subs do not show */
+  shorter?: number;
   subS?: number;
   filter?: string;
   gain?: number;
@@ -421,7 +423,7 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
     calls.push({ call: 'LENGTHEN', subS: higher });
     verdict.push(`LENGTHEN to ${higher}s if the mount holds it (model: nothing measured on this target yet — acquisition_quality action=measure settles it, and its answer outranks this): the sky gives ${r2(skyE)} e⁻ per sub, under ${SKY_LIMITED_K}×RN² = ${r2(SKY_LIMITED_K * sensor.readNoiseE ** 2)} — read noise still costs SNR (swamp ${r2(swamp)}× of ${swampWanted} wanted, sub efficiency ${subLength.efficiencyPct}%), and the background would be ${Math.round((bgFrac * higher * 100) / subS)}%`);
   }
-  if (!calls.length) calls.push({ call: 'KEEP' });
+  if (!calls.length) calls.push({ call: 'KEEP', ...(lower !== undefined ? { shorter: lower } : {}) });
   if (!verdict.length) verdict.push(m ? `KEEP: ${filter.name} ${subS}s ${isBest ? 'is the measured best' : `scores ${mine?.relative} of the measured best (${m.filter} ${m.subS}s); a restart is worth it only under ${RESTART}, and the pick between near-ties drifts with the window and forecast: stay on ${subS}s for the rest of this target`} — ${engineLine}. Background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp; the swamp factor (${r2(swamp)}× of ${swampWanted}) is information, not a reason to lengthen` : `KEEP: background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp`);
   const report = { device: devKey, verdict, measuredOnTarget: onTarget ?? undefined, measured, rules: `background ≤ ${BG_MAX_FRAC * 100}% of the range; clipped ≤ ${CLIPPED_PCT}% of the frame; roundness ≥ ${ROUND_MIN}; FWHM ≤ ${SOFT_FACTOR}× this rig's usual${baseline ? '' : ' (no baseline yet: three sky/check cohorts make one)'}` };
   return { report, calls, running, leftOut: all.length - lights.length };
@@ -443,6 +445,8 @@ export async function beginQuality(ctx: AcquisitionContext, name: string, o: { r
   if (q.answer.status === 'established' && !o.refresh) return { job: null, points: [] };
   if (q.answer.status === 'unsolvable' && !q.answer.points.length) throw new Error(q.answer.why.join('; '));
   if (!o.force) {
+    // a focus that ended a moment ago may still be waiting for the recorder to settle
+    ctx.night?.recorder.observe();
     const act = ctx.night?.recorder.active();
     const marks = act?.session.marks ?? [];
     const gotoAt = [...marks].reverse().find((m) => m.kind === 'goto-done')?.at ?? 0;

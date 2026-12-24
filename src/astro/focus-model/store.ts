@@ -39,8 +39,8 @@ export interface FocusPoint {
   /** HFR rise per focus unit² near the best (the curve's sharpness), when the sweep shows one */
   curvature?: number;
   target?: string;
-  /** sweep | calibration (a focus-offset calibration's reference sweep) */
-  source: 'sweep' | 'calibration';
+  /** sweep | calibration (a focus-offset calibration's reference sweep) | autofocus (the telescope's own, checked on a frame) */
+  source: 'sweep' | 'calibration' | 'autofocus';
   accepted: boolean;
   /** why it was set aside */
   rejectWhy?: string;

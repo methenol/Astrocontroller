@@ -4,7 +4,7 @@
  * free while the tele stacks, so nothing here borrows it then.
  */
 import { config } from '../../config.js';
-import { analyze } from '../../media/images.js';
+import { brightStarFlux, type FloatImage } from '../../media/images.js';
 import { wideVerdict } from '../../media/sky-look.js';
 import { applyFocus, recordSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
 import { measureSubs, type AcquisitionContext } from '../../astro/acquisition/check.js';
@@ -14,9 +14,10 @@ import { unlessAborted, waitFor } from '../../util/abort.js';
 import type { GotoSpec, OperatorDevice } from '../../autopilot/device.js';
 import type { TargetSettings } from '../../night/procedure.js';
 import type { Seestar } from './device.js';
-import { seestarFocusSweep } from './focus.js';
+import { journalSweep, seestarFocusSweep } from './focus.js';
 import { setSeestarFilter } from './filters.js';
 import { seestarCentring, seestarGoto } from './mcp.js';
+import { seestarNewestSubs } from './mcp-media.js';
 import { seestarVisibility } from './mcp-parity.js';
 import type { SeestarMedia } from './web.js';
 
@@ -42,7 +43,7 @@ export function seestarOperator(scope: Seestar, media: SeestarMedia, o: { focusM
         parked: st.mount.parked ?? null,
         stacking: scope.isStacking(),
         target: st.view.target ?? null,
-        stacked: st.stack.stacked ?? 0,
+        stacked: scope.stackedFrames(),
         rejected: st.stack.dropped ?? 0,
         batteryPct: st.power.batteryPct ?? null,
         charging: !!st.power.charging,
@@ -57,6 +58,8 @@ export function seestarOperator(scope: Seestar, media: SeestarMedia, o: { focusM
     },
     disconnect: () => scope.release(),
     async prepare(signal) {
+      // a connect whose first read failed knows of no stack: it is read before anything moves the scope
+      await unlessAborted(scope.refreshState(), signal);
       await scope.syncTimeLocation();
       if (scope.state.mount.parked) await unlessAborted(scope.openArm(), signal);
     },
@@ -80,13 +83,15 @@ export function seestarOperator(scope: Seestar, media: SeestarMedia, o: { focusM
       const v = await unlessAborted(seestarVisibility(scope, target), signal);
       return { verdict: v.visible ? 'clear' : 'unknown', why: v.report.reason ?? 'no stars measured', stars: v.sharp.starsUsed, hfrPx: v.sharp.hfrPx, image: v.report.image };
     },
-    applyFocus: (signal) => unlessAborted(applyFocus(o.focusModel), signal),
+    applyFocus: (signal) => unlessAborted(applyFocus(o.focusModel, { signal }), signal),
     async autofocus(signal) {
       await unlessAborted(scope.autofocus(), signal);
     },
     async sweep(center, signal) {
       const r = await unlessAborted(seestarFocusSweep(scope, { center: center ?? undefined }), signal);
-      return { edge: r.bestAtEdge, best: r.best.position, observation: await recordSweep(o.focusModel, r) };
+      const observation = await recordSweep(o.focusModel, r);
+      journalSweep(o.focusModel, r, observation);
+      return { edge: r.bestAtEdge, best: r.best.position, observation };
     },
     async captureDark() {
       /* the firmware makes its own darks */
@@ -101,12 +106,21 @@ export function seestarOperator(scope: Seestar, media: SeestarMedia, o: { focusM
     },
     check: async (signal) => (await unlessAborted(measureSubs(o.acquisition, 'check', { session: 'latest' }), signal)).calls,
     async subs(signal) {
-      // the live preview costs the tunnel one frame; a raw sub is ~16 MB
+      // raw subs (~16 MB each over the tunnel, 4-16 s): the live preview is tone-mapped frame by frame,
+      // so its star count and HFR drift on a steady sky (2026-12-23, S30: 2181 to 1575 stars while the raw subs held)
       if (!scope.isStacking()) return null;
-      const { image } = await unlessAborted(scope.grabImage('tele', 'preview'), signal);
-      const a = analyze(image, 'tele');
-      const file = saveCapture(await displayJpeg(image, 1024), 'autopilot_sub');
-      return { subs: 1, stars: a.stars.count, hfrPx: a.stars.medianHfrPx ?? null, roundness: a.stars.medianRoundness ?? null, image: `captures/${file}` };
+      // while a new stack shoots its darks the newest subs are the last target's: they would become this one's baseline
+      if (!scope.stackedFrames()) return null;
+      const flux: number[] = [];
+      let newest: FloatImage | null = null;
+      const r = await unlessAborted(seestarNewestSubs(scope, media, { count: 2, onImage: (_f, img) => {
+        newest = img;
+        flux.push(brightStarFlux(img) ?? NaN);
+      } }), signal);
+      if (!r.subs.length || !newest) return null;
+      const file = saveCapture(await displayJpeg(newest, 1024), 'autopilot_sub');
+      const seen = flux.filter(Number.isFinite);
+      return { subs: r.subs.length, stars: r.median.stars !== undefined ? Math.round(r.median.stars) : null, hfrPx: r.median.hfrPx ?? null, roundness: r.median.roundness ?? null, flux: seen.length ? seen.reduce((a, b) => a + b, 0) / seen.length : null, image: `captures/${file}` };
     },
     async recover(signal) {
       const { stopped } = await scope.stopWork();

@@ -282,6 +282,12 @@ export class PlanService extends SafeEmitter {
     this.timer = setInterval(() => void this.tick(), TICK_MS);
     this.timer.unref?.();
     setTimeout(() => void this.tick(), 3_000).unref?.();
+    // the plan on file is kept after a restart, so no solve reads the forecast for minutes: a focus in
+    // them had no air temperature to predict from and swept (2026-12-23, Abell 7)
+    void (async () => this.conditions())().then(
+      (c) => (this.lastConditions ??= c),
+      (e) => log.debug(`no forecast at the start: ${errMsg(e)}`),
+    );
   }
 
   stop(): void {

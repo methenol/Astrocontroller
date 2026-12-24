@@ -9,7 +9,11 @@
  * - refocusDue: the night plan's refocus line, from the temperature change since the focus and
  *   the fitted slope rather than a fixed number of degrees or minutes.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from '../../config.js';
 import { errMsg, logger } from '../../log.js';
+import { writeFileAtomic } from '../../util/fs.js';
 import type { FocusSweepResult } from '../../media/focus.js';
 import type { StarSharpness } from '../../media/focus/sharpness.js';
 import { judgeSweep } from './quality.js';
@@ -24,6 +28,8 @@ const CHECK_SOFT = 1.2;
 /** a check this soft says the focus may be far off: autofocus before the sweep */
 const CHECK_FAR = 2;
 const CHECK_MIN_STARS = 8;
+/** the check after the telescope's own autofocus waits no longer: it stands without one */
+const OWN_CHECK_MS = 60_000;
 
 export interface FocusModelDriver {
   driver: 'seestar' | 'dwarf';
@@ -38,7 +44,7 @@ export interface FocusModelDriver {
   position(): Promise<number | null>;
   moveTo(position: number): Promise<number | null>;
   /** one measured frame at the focuser's position */
-  measure(): Promise<StarSharpness>;
+  measure(o?: { timeoutMs?: number }): Promise<StarSharpness>;
   /** why the focuser must not move now (a stack collecting, an operation), else null */
   blocked(): string | null;
   min: number;
@@ -48,11 +54,16 @@ export interface FocusModelDriver {
   /** the sweep line the procedure runs when a sweep is needed */
   sweepCall(center: number): string;
   autofocusCall: string;
+  /**
+   * The telescope's own autofocus, where it beats the model: applyFocus runs it first and falls back
+   * on the model. Resolves with the position it chose; throws when it failed.
+   */
+  autofocus?(): Promise<number | null>;
   /** tell the journal what the focus is collecting on */
   journal?(text: string, position: number): void;
 }
 
-/** What the last focus of this process was, for the refocus line (per process: one scope each). */
+/** What the last focus was, for the refocus line (one scope per process); kept in a file, so a restart mid-stack does not fall back to the clock. */
 interface LastFocus {
   device: string;
   filter: string;
@@ -63,6 +74,27 @@ interface LastFocus {
   defaults: DriverDefaults;
 }
 let last: LastFocus | null = null;
+const lastFile = () => path.join(config.paths.data, 'last-focus.json');
+
+function setLast(l: LastFocus): void {
+  last = l;
+  try {
+    writeFileAtomic(lastFile(), JSON.stringify(l));
+  } catch (e) {
+    log.warn(`the last focus could not be kept for a restart: ${errMsg(e)}`);
+  }
+}
+
+/** Read the last focus from its file (the first question after a start; a test asks for it). */
+export function reloadLastFocus(): void {
+  last = null;
+  try {
+    const l = JSON.parse(fs.readFileSync(lastFile(), 'utf8')) as LastFocus;
+    if (typeof l.at === 'number' && typeof l.device === 'string' && typeof l.filter === 'string' && typeof l.position === 'number' && l.defaults) last = l;
+  } catch {
+    /* none kept */
+  }
+}
 let live: FocusModelDriver | null = null;
 
 /** The driver whose temperatures the refocus line reads. */
@@ -71,7 +103,7 @@ export function setFocusModelDriver(d: FocusModelDriver | null): void {
 }
 
 const notePoint = (d: FocusModelDriver, device: string, filter: string, position: number) => {
-  last = { device, filter, at: Date.now(), position, scopeC: d.scopeC(), airC: d.airC(), defaults: d.defaults };
+  setLast({ device, filter, at: Date.now(), position, scopeC: d.scopeC(), airC: d.airC(), defaults: d.defaults });
 };
 
 const id = () => `fp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
@@ -145,8 +177,68 @@ export interface ApplyResult {
   line: string;
 }
 
+/** The stars to compare a check with: tonight's seeing first (the sharpest its own focusing found through this filter), else the usual. */
+function baselineOf(device: string, filter: string, night: string, pr: FocusPrediction): number | null {
+  const tonight = (focusRecord(device)?.points ?? []).filter((p) => p.night === night && p.accepted && p.filter === filter && fin(p.hfrPx)).map((p) => p.hfrPx!);
+  return tonight.length ? Math.round(median(tonight) * 100) / 100 : (pr.fit?.baselineHfrPx ?? null);
+}
+
+function judgeCheck(x: StarSharpness | null, baseline: number | null, err?: string): { result: FocusCheck['result']; why: string } {
+  if (!x || !x.ok || x.starsUsed < CHECK_MIN_STARS) return { result: 'unclear', why: `too few stars to judge (${err ?? x?.blocking ?? `${x?.starsUsed ?? 0} stars`})` };
+  if (!baseline) return { result: 'pass', why: 'no usual HFR through this filter yet: not compared' };
+  const lim = baseline * CHECK_SOFT + 2 * (x.hfrUncertaintyPx ?? 0);
+  return { result: x.hfrPx <= lim ? 'pass' : 'fail', why: `HFR ${x.hfrPx.toFixed(2)} px against the usual ${baseline.toFixed(2)} (limit ${lim.toFixed(2)})` };
+}
+
+/**
+ * The telescope's own autofocus, then one frame to check it. Null when it failed or its stars are
+ * soft: the model takes over. (2026-12-24, both Seestars: their raw subs either side of a focus
+ * change were sharper at the autofocus's position wherever the two differed much, S50 Pro 858 to 793:
+ * HFR 1.98 to 1.38 px. The ±10 sweeps were centred on the model's own prediction and confirmed it.)
+ */
+async function ownAutofocus(d: FocusModelDriver, c: { dev: { key: string; label: string }; filter: string; night: string; scopeC?: number; airC?: number; prediction: FocusPrediction }): Promise<ApplyResult | null> {
+  let at: number | null;
+  try {
+    at = (await d.autofocus!()) ?? (await d.position());
+  } catch (e) {
+    log.info(`the telescope's autofocus failed (${errMsg(e)}): the focus model takes over`);
+    return null;
+  }
+  if (at === null) return null;
+  const baselineHfrPx = baselineOf(c.dev.key, c.filter, c.night, c.prediction);
+  let seen: StarSharpness | null = null;
+  let verdict: ReturnType<typeof judgeCheck> = { result: 'unclear', why: 'not measured' };
+  // a soft first frame may still have been settling: measured again before it counts
+  for (let i = 0; i < 2 && (i === 0 || verdict.result === 'fail'); i++) {
+    let err: string | undefined;
+    seen = await d.measure({ timeoutMs: OWN_CHECK_MS }).catch((e) => {
+      err = errMsg(e);
+      return null;
+    });
+    verdict = judgeCheck(seen, baselineHfrPx, err);
+  }
+  if (verdict.result === 'fail') {
+    log.info(`the telescope's autofocus at ${at} left soft stars (${verdict.why}): the focus model takes over`);
+    return null;
+  }
+  if (verdict.result === 'pass') {
+    const pt = d.pointing();
+    recordPoint({ id: id(), device: c.dev.key, at: Date.now(), night: c.night, filter: c.filter, position: at, scopeC: c.scopeC, airC: c.airC, altDeg: pt.altDeg, azDeg: pt.azDeg, hfrPx: seen!.hfrPx, stars: seen!.starsUsed, target: pt.target, source: 'autofocus', accepted: true }, c.dev.label);
+  }
+  setLast({ device: c.dev.key, filter: c.filter, at: Date.now(), position: at, scopeC: c.scopeC, airC: c.airC, defaults: d.defaults });
+  const checked = verdict.result === 'pass' ? `checked: ${verdict.why}` : `check unclear: ${verdict.why}`;
+  d.journal?.(`focus from the telescope's autofocus at ${at} (${checked})`, at);
+  return {
+    decision: 'FOCUSED',
+    position: at,
+    prediction: c.prediction,
+    check: { hfrPx: seen?.ok ? seen.hfrPx : undefined, hfrArcsec: seen?.ok ? seen.hfrArcsec : undefined, stars: seen?.starsUsed, baselineHfrPx, result: verdict.result, why: verdict.why },
+    line: `FOCUSED at ${at} by the telescope's autofocus (${checked}). Go on to the next step (no autofocus, no star_focus).`,
+  };
+}
+
 /** Put the focuser on the prediction and check one frame there. */
-export async function applyFocus(d: FocusModelDriver, o: { force?: boolean } = {}): Promise<ApplyResult> {
+export async function applyFocus(d: FocusModelDriver, o: { force?: boolean; signal?: AbortSignal } = {}): Promise<ApplyResult> {
   const why = d.blocked();
   if (why) throw new Error(`the focuser cannot move now: ${why}`);
   const dev = await d.device();
@@ -156,6 +248,14 @@ export async function applyFocus(d: FocusModelDriver, o: { force?: boolean } = {
   const scopeC = d.scopeC();
   const airC = d.airC();
   const pr = predictFocus(dev.key, filter, { night, scopeC, airC }, d.defaults);
+  if (d.autofocus) {
+    const own = await ownAutofocus(d, { dev, filter, night, scopeC, airC, prediction: pr });
+    if (own) return own;
+    // interrupted, or something else took the scope: the fallback must not move the focuser now
+    if (o.signal?.aborted) throw new Error('the focus was interrupted');
+    const busy = d.blocked();
+    if (busy) throw new Error(`the focuser cannot move now: ${busy}`);
+  }
   if (pr.position === null) {
     return { decision: 'SWEEP', next: `${d.autofocusCall}, then ${d.sweepCall(NaN)}`, sweep: { autofocusFirst: true, center: null }, position: null, prediction: pr, line: `SWEEP: ${pr.line}. Run ${d.autofocusCall}, then ${d.sweepCall(NaN)}; the sweep is recorded into the model.` };
   }
@@ -167,30 +267,34 @@ export async function applyFocus(d: FocusModelDriver, o: { force?: boolean } = {
   const at = (await d.moveTo(target)) ?? target;
   let sharp: StarSharpness | null = null;
   let err: string | undefined;
-  try {
-    sharp = await d.measure();
-  } catch (e) {
-    err = errMsg(e);
+  const measure = async () => {
+    try {
+      sharp = await d.measure();
+      err = undefined;
+    } catch (e) {
+      sharp = null;
+      err = errMsg(e);
+    }
+  };
+  await measure();
+  const baseline = baselineOf(dev.key, filter, night, pr);
+  const judge = (x: StarSharpness | null) => judgeCheck(x, baseline, err);
+  let verdict = judge(sharp);
+  // one soft frame is not a soft focus: just after a stack or a move it may have been exposed while
+  // something still settled (2026-12-23, S30: 3.14 px, then 1.61 px ten steps away; a sweep for nothing)
+  if (verdict.result === 'fail') {
+    const first = verdict.why;
+    await measure();
+    verdict = judge(sharp);
+    log.info(`focus check: ${first}; measured again: ${verdict.why}`);
   }
-  // tonight's seeing first: the sharpest stars tonight's own sweeps found through this filter, else the usual
-  const tonight = (focusRecord(dev.key)?.points ?? []).filter((p) => p.night === night && p.accepted && p.filter === filter && fin(p.hfrPx)).map((p) => p.hfrPx!);
-  const baseline = tonight.length ? Math.round(median(tonight) * 100) / 100 : (pr.fit?.baselineHfrPx ?? null);
-  let result: FocusCheck['result'] = 'unclear';
-  let why2: string | undefined;
-  if (!sharp || !sharp.ok || sharp.starsUsed < CHECK_MIN_STARS) why2 = `too few stars to judge (${err ?? sharp?.blocking ?? `${sharp?.starsUsed ?? 0} stars`})`;
-  else if (!baseline) {
-    result = 'pass';
-    why2 = 'no usual HFR through this filter yet: not compared';
-  } else {
-    const lim = baseline * CHECK_SOFT + 2 * (sharp.hfrUncertaintyPx ?? 0);
-    result = sharp.hfrPx <= lim ? 'pass' : 'fail';
-    why2 = `HFR ${sharp.hfrPx.toFixed(2)} px against the usual ${baseline.toFixed(2)} (limit ${lim.toFixed(2)})`;
-  }
+  const { result, why: why2 } = verdict;
+  const seen = sharp as StarSharpness | null;
   const decision: ApplyResult['decision'] = result === 'fail' ? 'SWEEP' : 'FOCUSED';
-  recordCheck(dev.key, { at: Date.now(), night, filter, predicted: at, sigma: pr.sigma ?? 0, hfrPx: sharp?.ok ? sharp.hfrPx : undefined, baselineHfrPx: baseline ?? undefined, stars: sharp?.starsUsed, result, decision: decision === 'FOCUSED' ? 'model' : 'sweep' }, dev.label);
-  const check = { hfrPx: sharp?.ok ? sharp.hfrPx : undefined, hfrArcsec: sharp?.ok ? sharp.hfrArcsec : undefined, stars: sharp?.starsUsed, baselineHfrPx: baseline, result, why: why2 };
+  recordCheck(dev.key, { at: Date.now(), night, filter, predicted: at, sigma: pr.sigma ?? 0, hfrPx: seen?.ok ? seen.hfrPx : undefined, baselineHfrPx: baseline ?? undefined, stars: seen?.starsUsed, result, decision: decision === 'FOCUSED' ? 'model' : 'sweep' }, dev.label);
+  const check = { hfrPx: seen?.ok ? seen.hfrPx : undefined, hfrArcsec: seen?.ok ? seen.hfrArcsec : undefined, stars: seen?.starsUsed, baselineHfrPx: baseline, result, why: why2 };
   if (decision === 'FOCUSED') {
-    last = { device: dev.key, filter, at: Date.now(), position: at, scopeC, airC, defaults: d.defaults };
+    setLast({ device: dev.key, filter, at: Date.now(), position: at, scopeC, airC, defaults: d.defaults });
     const text = `focus from the model at ${at} (${pr.position} ±${pr.sigma}${result === 'pass' ? `, checked: ${why2}` : `, check unclear: ${why2}`})`;
     d.journal?.(text, at);
     return {
@@ -201,7 +305,7 @@ export async function applyFocus(d: FocusModelDriver, o: { force?: boolean } = {
       line: `FOCUSED at ${at} by the model: ${pr.line}. Check: ${result === 'pass' ? why2 : `unclear — ${why2}; the prediction stands (if it is cloud, the procedure's cloud rules apply, not a sweep)`}. Go on to the next step (no autofocus, no star_focus).`,
     };
   }
-  const far = !!baseline && !!sharp?.ok && sharp.hfrPx > CHECK_FAR * baseline;
+  const far = !!baseline && !!seen?.ok && seen.hfrPx > CHECK_FAR * baseline;
   const next = far ? `${d.autofocusCall}, then ${d.sweepCall(NaN)}` : d.sweepCall(at);
   return { decision, next, sweep: far ? { autofocusFirst: true, center: null } : { autofocusFirst: false, center: at }, position: at, prediction: pr, check, line: `SWEEP: the check failed at ${at} (${why2}). Run ${next}; the sweep is recorded and the model re-anchored.` };
 }
@@ -217,6 +321,7 @@ export interface RefocusVerdict {
  * the caller falls back on its own rule.
  */
 export function refocusDue(focusAt: number, now = Date.now()): RefocusVerdict | null {
+  if (!last) reloadLastFocus();
   if (!live || !last || Math.abs(last.at - focusAt) > 10 * 60e3) return null;
   const sh = predictedShift(last.device, last.filter, { night: '', scopeC: last.scopeC, airC: last.airC }, { night: '', scopeC: live.scopeC(), airC: live.airC(), now }, last.defaults);
   if (!sh) {

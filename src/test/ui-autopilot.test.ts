@@ -171,3 +171,9 @@ test('Skip target asks, then skips it', async () => {
   assert.deepEqual(posts('autopilot').at(-1)?.body, { action: 'skip' });
   assert.equal(ui.$('#ap-skip').hidden, true);
 });
+
+test('a decision\'s image link stays under the profile\'s own address', () => {
+  push(status({ controller: 'autopilot', decisions: [{ at: Date.now(), step: 'sample', why: 'a look', image: 'captures/agent/x.jpg' }] }));
+  // behind the hub the app lives at /p/<id>/: a link from the root misses it
+  assert.equal(ui.$('#ap-log a').getAttribute('href'), 'captures/agent/x.jpg');
+});

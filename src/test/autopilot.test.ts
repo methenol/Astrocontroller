@@ -257,6 +257,14 @@ describe('autopilot: a night', () => {
     assert.ok(n.scope.calls.filter((c) => c.startsWith('goto')).length < 40, 'no endless retries');
   });
 
+  test('a sweep with its peak on the edge goes to the model when the model is sure', async () => {
+    const n = night();
+    n.scope.focus = ['SWEEP', 'FOCUSED'];
+    n.scope.sweeps = [{ edge: true, recorded: false, confident: true }];
+    await n.run(60);
+    assert.deepEqual(n.scope.calls.filter((c) => /^(sweep|focus|start)/.test(c)), ['focus', 'sweep 900', 'focus', 'start 30']);
+  });
+
   test('a sweep with its peak on the edge is re-centred; one that never settles holds the target', async () => {
     const n = night();
     n.scope.focus = ['SWEEP'];
@@ -349,6 +357,26 @@ describe('autopilot: the weather behind the frames', () => {
     const n = await trails(night6(() => ({})));
     assert.deepEqual(starts(n.scope), ['start 30', 'start 30', 'start 10']);
     assert.equal(n.scope.calls.filter((c) => c === 'goto M 1').length, 2);
+  });
+
+  test('most frames rejected under a bright sky are trails, though the kept subs are round', async () => {
+    const n = night({ weather: night6(() => ({})) });
+    n.scope.checks = [{ call: 'KEEP', shorter: 10 }];
+    n.scope.flux = () => 9;
+    await n.run(35);
+    n.st.checks = rejecting();
+    await n.run(90);
+    assert.deepEqual(starts(n.scope), ['start 30', 'start 30', 'start 10']);
+    // a short burst is left to the scope's rejections
+    const burst = night({ weather: night6(() => ({})) });
+    burst.scope.checks = [{ call: 'KEEP', shorter: 10 }];
+    burst.scope.flux = () => 9;
+    await burst.run(35);
+    burst.st.checks = rejecting();
+    await burst.run(9);
+    burst.st.checks = null;
+    await burst.run(60);
+    assert.deepEqual(starts(burst.scope), ['start 30']);
   });
 
   test('a tree that moves in front of a running stack is noticed by its light, filed, and the next target taken', async () => {
@@ -451,6 +479,41 @@ describe('autopilot: who has the scope', () => {
     await n.run(20);
     assert.ok(n.scope.snap.stacking);
     assert.deepEqual(n.scope.violations, []);
+  });
+
+  test('just restarted, the roof not answered for yet: a running stack is neither stopped nor parked', async () => {
+    const n = night();
+    n.scope.roof = { open: true };
+    await n.run(60);
+    assert.ok(n.scope.snap.stacking);
+    const calls = n.scope.calls.length;
+    n.scope.roof = { open: null, awaited: true };
+    await n.run(2);
+    assert.ok(n.scope.snap.stacking);
+    assert.equal(n.scope.calls.length, calls, 'nothing is sent');
+  });
+
+  test('restarted while the scope still shoots its darks: the stack just started is waited for, then checked', async () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ap-')), 'autopilot.json');
+    const n = night({ file });
+    while (!n.scope.snap.stacking) await n.run(1);
+    n.scope.snap.stacking = false;
+    n.scope.snap.stacked = 0;
+    const calls = n.scope.calls.length;
+    const again = night({ file, scope: n.scope });
+    await again.run(3);
+    assert.equal(n.scope.calls.length, calls, `nothing is sent: ${n.scope.calls.slice(calls).join()}`);
+    n.scope.snap.stacking = true;
+    await again.run(6);
+    assert.deepEqual(n.scope.calls.slice(calls), ['check']);
+    assert.equal(again.ap.memory.target?.at, 'collect');
+    // one that never shows is begun again
+    const m = night({ file: `${file}.2` });
+    while (!m.scope.snap.stacking) await m.run(1);
+    m.scope.snap.stacking = false;
+    const later = night({ file: `${file}.2`, scope: m.scope });
+    await later.run(20);
+    assert.equal(starts(m.scope).length, 2);
   });
 
   test('an interruption while it is still reading the situation starts no step', async () => {

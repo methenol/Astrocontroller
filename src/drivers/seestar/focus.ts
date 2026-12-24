@@ -8,6 +8,7 @@ import { errMsg, logger } from '../../log.js';
 import { fitMinimum, type FocusSample, type FocusSweepResult } from '../../media/focus.js';
 import { sharpnessLine, starSharpness, type StarSharpness } from '../../media/focus/sharpness.js';
 import type { FloatImage } from '../../media/images.js';
+import type { FocusModelDriver, SweepObservation } from '../../astro/focus-model/index.js';
 import type { Seestar } from './device.js';
 
 const log = logger('seestar.focus');
@@ -51,11 +52,11 @@ export interface SeestarSweepOptions {
  * full-res frame's, so they won the sweep and sent it chasing a false edge): they are discarded,
  * bin 1 asked for again while they keep coming, and no measurement is made from one.
  */
-export async function measureSeestar(scope: Seestar): Promise<{ sharp: StarSharpness; img: FloatImage }> {
+export async function measureSeestar(scope: Seestar, o: { timeoutMs?: number } = {}): Promise<{ sharp: StarSharpness; img: FloatImage }> {
   await scope.ensureLiveView();
   return scope.withCamera('tele', 'a star measurement', () =>
     scope.withFullRes('tele', 'a star measurement', async () => {
-      const grabMs = scope.state.connection === 'zwo' ? TUNNEL_GRAB_TIMEOUT_MS : GRAB_TIMEOUT_MS;
+      const grabMs = o.timeoutMs ?? (scope.state.connection === 'zwo' ? TUNNEL_GRAB_TIMEOUT_MS : GRAB_TIMEOUT_MS);
       const until = Date.now() + grabMs;
       let img: FloatImage | undefined;
       let binned = 0;
@@ -183,6 +184,15 @@ export async function seestarFocusSweep(scope: Seestar, o: SeestarSweepOptions =
   if (bestAtEdge) notes.push(`PEAK AT THE EDGE: the sharpest position (${best.position}) is at the edge of the sweep, so the best focus may lie beyond it: run star_focus again with center=${best.position} and the same range and step, until the peak is inside the sweep`);
   const verdict = `${o.apply === false ? 'Measured' : 'Focused'}: sharpest at ${best.position} (HFR ${best.hfrPx.toFixed(2)} px${best.hfrArcsec ? `, ${best.hfrArcsec.toFixed(1)}″` : ''})${fitted ? `, fitted ${fitted.toFixed(0)}` : ''}; the focuser is at ${finalPosition}${final && !final.error ? ` (HFR ${final.hfrPx.toFixed(2)} px)` : ''}.`;
   return { start, samples, best, finalPosition, final, fittedPosition: fitted ?? undefined, bestAtEdge, improvementPct, verdict, notes, settings: 'tele full-resolution frames', elapsedS: Math.round((Date.now() - startedAt) / 1000), arcsecPerPx: best.arcsecPerPx };
+}
+
+/**
+ * A good sweep is the session's focus: the settings measurement asks the journal for one before it
+ * shoots, and the refocus rule counts from it (2026-12-23, C 20: the sweep left no mark, so the
+ * measurement was refused and no refocus could come due).
+ */
+export function journalSweep(model: Pick<FocusModelDriver, 'journal'>, r: FocusSweepResult, o: Pick<SweepObservation, 'recorded'>): void {
+  if (o.recorded && !r.bestAtEdge) model.journal?.(`fine focus at ${r.finalPosition}: ${r.verdict.slice(0, 140)}`, r.finalPosition);
 }
 
 export { sharpnessLine };

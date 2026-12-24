@@ -14,7 +14,7 @@ import { estop } from '../safety/estop.js';
 import { SafeEmitter } from '../util/events.js';
 import { writeFileAtomic } from '../util/fs.js';
 import type { PlanAction, SessionChecks } from '../night/service.js';
-import { decide, freshMemory, holdMinutes, newRun, reduce, type Memory, type Outcome, type RoofView, type Situation, type Step } from './decide.js';
+import { decide, freshMemory, holdMinutes, newRun, reduce, START_SHOWS_MS, type Memory, type Outcome, type RoofView, type Situation, type Step } from './decide.js';
 import type { GotoSpec, Look, OperatorDevice, SubStats } from './device.js';
 import { loadPolicy, type Facts, type Policy, type Rule } from './policy.js';
 import { evaluateRules, type RuleStates } from './rules.js';
@@ -29,7 +29,7 @@ const LOG_KEPT = 400;
 /** steps in one tick at most: a chain of quick steps runs on, a loop does not */
 const MAX_CHAIN = 12;
 
-const LIMIT_MIN: Partial<Record<Step['do'], number>> = { connect: 15, prepare: 8, goto: 12, look: 5, focus: 8, autofocus: 8, sweep: 25, quality: 5, shutdown: 3, transfer: 5, dark: 40, start: 10, check: 8, sample: 8, recover: 10, reboot: 8, stop: 5, park: 8, close: 10, calibrate: 25 };
+const LIMIT_MIN: Partial<Record<Step['do'], number>> = { connect: 15, prepare: 8, goto: 12, look: 5, focus: 15, autofocus: 8, sweep: 25, quality: 5, shutdown: 3, transfer: 5, dark: 40, start: 10, check: 8, sample: 8, recover: 10, reboot: 8, stop: 5, park: 8, close: 10, calibrate: 25 };
 
 export interface Decision {
   at: number;
@@ -456,7 +456,10 @@ export class Autopilot extends SafeEmitter {
         const a = s.action;
         if (!a || (a.kind !== 'stay' && a.kind !== 'target')) throw new Error('nothing to adopt');
         const r = newRun(a.target, s.panel?.goto, s.panel?.until ?? null);
-        return { out: { ok: true, run: { ...r, at: 'collect', focused: true, firstChecked: true, startedAt: this.now(), lastSampleAt: null } }, line: 'the running stack is kept' };
+        // begun just before a restart: its settings are the ones it was started with, and its first subs are still to be checked
+        const begun = this.memory.startedBefore?.key === r.key ? this.memory.startedBefore : null;
+        if (begun) r.settings = begun.settings;
+        return { out: { ok: true, run: { ...r, at: 'collect', focused: true, firstChecked: !begun, startedAt: this.now(), lastSampleAt: null } }, line: 'the running stack is kept' };
       }
       case 'stop':
         await d.stopStack();
@@ -589,7 +592,10 @@ export class Autopilot extends SafeEmitter {
       const v = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<Saved>;
       if (!v.memory || typeof v.memory !== 'object') return;
       // the target is not carried over a restart: the scope is read, and its stack adopted or not
-      this.memory = { ...freshMemory(), ...v.memory, target: null, prepared: false, calibration: null };
+      const t = v.memory.target;
+      const until = t?.at === 'collect' && !t.firstChecked && t.startedAt ? t.startedAt + START_SHOWS_MS : 0;
+      const startedBefore = t && this.now() < until ? { key: t.key, settings: t.settings, until } : (v.memory.startedBefore ?? null);
+      this.memory = { ...freshMemory(), ...v.memory, startedBefore, target: null, prepared: false, calibration: null };
       this.rules = v.rules ?? {};
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log.warn(`ignoring an unreadable ${this.file}: ${errMsg(e)}`);

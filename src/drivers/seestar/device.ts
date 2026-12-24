@@ -59,6 +59,8 @@ const FULL_POLL_MS = 10_000;
  */
 const TUNNEL_FULL_POLL_MS = 30_000;
 const PREVIEW_BIN = 2;
+/** between leaving a bin and setting it again */
+const REBIN_GAP_MS = 1500;
 const WORK_BIN = 1;
 const PREVIEW_BIN_AFTER_OP_MS = 3_000;
 /** binned frames in a row, while full resolution is wanted, before bin 1 is sent again */
@@ -197,6 +199,14 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   /** stopWork() came while the operation was still being prepared: it must not start */
   private pendingCancel = false;
   private fullRes = 0;
+  /** the frame count of the stack before this one, reported until this one's own begins (its darks come first, minutes) */
+  private staleStacked: number | null = null;
+  /**
+   * An autofocus ran since the bin was last set: the scope then says bin 1 while its frames come at
+   * bin 2, and setting bin 1 again changes nothing (2026-12-24, S50 Pro: 55 binned frames in
+   * 240 s; bin 2 and then bin 1 brought full frames back).
+   */
+  private binDoubt = false;
   /** each camera's live exposure (exp_ms.continuous, ms) as last set or read back; null = not known */
   private liveExpMs: Record<Camera, number | null> = { tele: null, wide: null };
   /**
@@ -875,9 +885,17 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
   }
 
   private async setBin(want: number, reason: string, force = false): Promise<boolean> {
-    const cur = force ? null : await this.call('get_camera_bin', undefined, { allowError: true }).catch(() => null);
+    const doubt = force || this.binDoubt;
+    const cur = doubt ? null : await this.call('get_camera_bin', undefined, { allowError: true }).catch(() => null);
     if (cur && typeof cur.result === 'number' && cur.result === want) return false;
+    if (doubt && want === WORK_BIN) {
+      // the scope takes a bin it believes is set as no change: away from it first
+      await this.call('set_camera_bin', PREVIEW_BIN);
+      await sleep(REBIN_GAP_MS);
+      if (this.isStacking()) return false;
+    }
     await this.call('set_camera_bin', want);
+    this.binDoubt = false;
     log.info(`camera bin ${want} (${reason})`);
     return true;
   }
@@ -977,7 +995,11 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
         void this.refreshState()
           .then(() => this.applySelection(`after ${label}`))
           .catch(() => undefined);
-        setTimeout(() => void this.applyBin(`after ${label}`).catch(() => undefined), PREVIEW_BIN_AFTER_OP_MS);
+        // not under an operation begun since (2026-12-24, S50 Pro: the bin set 3 s after a GoTo landed in the
+        // autofocus that followed it, and the camera streamed bin 2 from then on whatever was set); its own end sets it
+        setTimeout(() => {
+          if (!this.operation) void this.applyBin(`after ${label}`).catch(() => undefined);
+        }, PREVIEW_BIN_AFTER_OP_MS);
       }
     }
   }
@@ -1121,6 +1143,16 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     return this.call('iscope_stop_view', { stage: 'AutoGoto' }, { timeoutMs: VIEW_TIMEOUT_MS });
   }
 
+  /** Frames in the stack now running: none until its own count begins, whatever the scope still says of the one before. */
+  stackedFrames(): number {
+    const n = this.st.stack.stacked ?? 0;
+    if (this.staleStacked !== null) {
+      if (n === this.staleStacked) return 0;
+      this.staleStacked = null;
+    }
+    return n;
+  }
+
   /**
    * Stack on the tele's view (restart = drop what is stacked so far). The stack is named after the
    * GoTo's target, and starts fresh after the scope moved: a stack continued across targets files
@@ -1156,6 +1188,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
     if (fresh && !restart) log.info(`stacking ${name ?? 'the new pointing'} from scratch: the scope moved since the last stack`);
     const r = await this.call('iscope_start_stack', { restart: fresh });
     this.pointingChanged = false;
+    if (fresh) this.staleStacked = this.st.stack.stacked ?? null;
     this.st.stack.state = 'working';
     this.st.stack.at = Date.now();
     this.changed();
@@ -1304,6 +1337,7 @@ export class Seestar extends SafeEmitter implements TelescopeDevice {
           ['AutoFocus'],
           async () => {
             await this.prepareNightExposure('autofocus');
+            this.binDoubt = true;
             return this.call('start_auto_focuse');
           },
           AUTOFOCUS_TIMEOUT_MS,

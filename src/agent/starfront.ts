@@ -147,6 +147,7 @@ function localHm(at: number): string {
 
 export class StarfrontNights extends SafeEmitter {
   private st: Persisted;
+  private readonly since = Date.now();
   private timer: NodeJS.Timeout | null = null;
   private roofs: Roof[] | null = null;
   private roofAt: number | null = null;
@@ -231,6 +232,11 @@ export class StarfrontNights extends SafeEmitter {
   roofNow(maxAgeMs = 10 * 60_000): boolean | null {
     if (this.roofAt === null || this.now() - this.roofAt > maxAgeMs) return null;
     return this.roofOpen();
+  }
+
+  /** Just started and no answer about the roof yet: not the same as a roof whose status was lost. */
+  roofAwaited(graceMs = 3 * 60_000): boolean {
+    return this.roofAt === null && this.now() - this.since < graceMs;
   }
 
   /** Our roof as the API reports it: the building's, or (unknown building) any of the candidates'. */

@@ -45,7 +45,7 @@ export function seestarFocusModel(scope: Seestar, night?: NightServices | null, 
     night: () => night?.nightOf() ?? new Date().toISOString().slice(0, 10),
     position: () => scope.focuserPosition('tele'),
     moveTo: (p) => scope.focusTo(p, 'tele'),
-    measure: async () => (await measureSeestar(scope)).sharp,
+    measure: async (o) => (await measureSeestar(scope, o)).sharp,
     blocked() {
       if (!scope.state.connected || scope.state.released) return 'the Seestar is not connected';
       if (scope.state.mount.parked) return 'the arm is parked';
@@ -61,6 +61,10 @@ export function seestarFocusModel(scope: Seestar, night?: NightServices | null, 
     },
     sweepCall: (c) => `star_focus center=${Number.isFinite(c) ? c : '<the autofocus result>'} range=10 step=1`,
     autofocusCall: 'autofocus',
+    async autofocus() {
+      await scope.autofocus();
+      return scope.focuserPosition('tele');
+    },
     journal: (t, p) => night?.recorder.noteFocus(t, p),
   };
 }

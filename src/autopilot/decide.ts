@@ -26,6 +26,11 @@ const TARGETS_BEFORE_SKY_WAIT = 3;
 const FIRST_CHECK_SUBS = 5;
 /** a shortened sub needs this many frames of evidence, most of them rejected, at two samples */
 const TRAIL_FRAMES = 10;
+/** most frames rejected under stars this bright (% of the first subs): trails, though the frames that were kept are round */
+const CLEAR_PCT = 70;
+/** samples in a row before trails are acted on: seen in the subs, and only inferred from the rejections (a burst of gusts is over by then) */
+const TRAILS_SEEN = 2;
+const TRAILS_INFERRED = 3;
 /** a stack that keeps ending within this long is not started again and again */
 const SHORT_STACK_MS = 10 * MIN;
 const MAX_SHORT_STACKS = 3;
@@ -39,6 +44,8 @@ const NOTHING_KEPT = 0.9;
 /** passing cloud is left to the rejections: gone means at this many samples in a row */
 const GONE_SAMPLES = 2;
 const MAX_CLOSE_TRIES = 3;
+/** a stack just started may show nothing for this long (the scope's own darks) */
+export const START_SHOWS_MS = 8 * MIN;
 /** steps that fail when the telescope's own services hang; a focus or a look that fails is the sky's more often */
 const REBOOT_CURES = new Set<Acquire>(['goto', 'autofocus', 'dark', 'start']);
 
@@ -105,16 +112,23 @@ export interface Memory {
   thenShutdown: boolean;
   /** a target was left tonight and its sessions are not copied yet */
   transferDue: boolean;
+  /**
+   * A restart cut in just after this target's stack was started. The Seestar shoots its darks first and
+   * need not report a stack until they are done: it is waited for, not driven over with a GoTo.
+   */
+  startedBefore: { key: string; settings: TargetSettings; until: number } | null;
   /** reboots tonight: one is a cure, a second would be a habit */
   reboots: number;
 }
 
-export const freshMemory = (night: string | null = null): Memory => ({ night, prepared: false, target: null, failedTargets: [], otherHolds: {}, skyWaitUntil: null, paused: null, needsYou: null, calibration: null, closed: false, closeTries: 0, closingOut: null, errand: null, thenShutdown: false, transferDue: false, reboots: 0 });
+export const freshMemory = (night: string | null = null): Memory => ({ night, prepared: false, target: null, failedTargets: [], otherHolds: {}, skyWaitUntil: null, paused: null, needsYou: null, calibration: null, closed: false, closeTries: 0, closingOut: null, errand: null, thenShutdown: false, transferDue: false, startedBefore: null, reboots: 0 });
 
 /** Starfront's say over the scope, when its autonomous nights are on. */
 export interface RoofView {
   /** null: no roof status, or one too old to trust */
   open: boolean | null;
+  /** the app has just started and the first answer is not in yet */
+  awaited?: boolean;
 }
 
 export interface Situation {
@@ -168,6 +182,8 @@ export function decide(s: Situation, m: Memory): Step {
   const { snap, policy, now } = s;
   // --- what comes before the plan, always in this order
   if (s.roof && s.roof.open !== true && (s.onDuty || m.closingOut || m.errand)) {
+    // a restart is not a lost status: the stack it left running goes on until the first answer (2026-12-23)
+    if (s.roof.open === null && s.roof.awaited) return { do: 'idle', why: 'waiting for the first roof status' };
     // closed, or not known: the scope is not left out under a roof nobody can vouch for
     const why = s.roof.open === false ? 'the roof is closed' : 'the roof status is unknown';
     if (snap.stacking) return { do: 'stop', then: 'leave', why };
@@ -204,6 +220,8 @@ export function decide(s: Situation, m: Memory): Step {
     if (a.kind === 'stay' || (a.kind === 'target' && sameTarget(snap.target, a.target.gotoName))) return { do: 'adopt', why: `already stacking ${snap.target}` };
     return { do: 'stop', then: 'leave', why: `stacking ${snap.target ?? 'something'} the plan does not have now` };
   }
+  const begun = m.startedBefore;
+  if (begun && !m.target && now < begun.until && (a.kind === 'target' || a.kind === 'stay') && a.target.key === begun.key) return { do: 'idle', why: `the stack of ${a.target.displayName} was started just before the restart: waiting for it to show`, until: begun.until };
   if (!m.prepared) return { do: 'prepare', why: 'getting the scope ready' };
   if (a.kind === 'wait') {
     if (snap.stacking) return { do: 'stop', then: 'leave', why: 'the plan has no target now' };
@@ -259,7 +277,7 @@ export function decide(s: Situation, m: Memory): Step {
     case 'look':
       return { do: 'look', why: run.hiddenSince ? 'second look' : 'is the target in view?' };
     case 'focus':
-      return { do: 'focus', why: "the focus model's prediction, checked on a frame" };
+      return { do: 'focus', why: "focus on the stars, checked on a frame" };
     case 'autofocus':
       return { do: 'autofocus', why: 'the focus model has nothing sure to go by' };
     case 'sweep':
@@ -402,9 +420,11 @@ export function reduce(m: Memory, step: Step, out: Outcome, o: { now: number; po
     case 'adopt':
       next.target = out.run ?? null;
       next.prepared = true;
+      next.startedBefore = null;
       break;
     case 'goto':
       next.calibration = null;
+      next.startedBefore = null;
       // a plate solve is the target in view: no look needed after it
       next.target = { ...step.run, at: out.solved ? 'focus' : 'look', focused: false, sweeps: 0, recentres: 0, startedAt: null, firstChecked: step.run.firstChecked };
       break;
@@ -430,7 +450,8 @@ export function reduce(m: Memory, step: Step, out: Outcome, o: { now: number; po
       if (!run || !out.sweep) break;
       const w = out.sweep;
       const sweeps = run.sweeps + 1;
-      if (w.edge) set({ sweeps, recentres: run.recentres + 1, sweepCenter: w.best });
+      // a peak on the edge is swept again only while the model cannot say where it is: its word is checked on a frame
+      if (w.edge && !w.confident) set({ sweeps, recentres: run.recentres + 1, sweepCenter: w.best });
       else if (w.recorded) set({ sweeps, focused: true, at: run.startedAt !== null ? 'start' : afterFocus(run, o.policy), failures: 0 });
       // the sky spoiled the sweep but the model is sure: the model focuses it
       else if (w.confident) set({ sweeps, at: 'focus' });
@@ -459,7 +480,7 @@ export function reduce(m: Memory, step: Step, out: Outcome, o: { now: number; po
     case 'sample': {
       if (!run) break;
       const patch: Partial<TargetRun> = { lastSampleAt: o.now, firstChecked: run.firstChecked || step.do === 'check' };
-      Object.assign(patch, afterCheck(run, out.calls ?? [], step.do === 'check', out.rejecting ?? null, o.weather ?? null));
+      Object.assign(patch, afterCheck(run, out.calls ?? [], step.do === 'check', out.rejecting ?? null, o.weather ?? null, out.transparencyPct));
       if (!patch.at) {
         const gone = lightGone(out, o.weather ?? null) ? run.gone + 1 : 0;
         if (gone === 0) Object.assign(patch, { gone: 0, goneLooked: false });
@@ -511,7 +532,7 @@ function lightGone(out: Extract<Outcome, { ok: true }>, weather: WeatherView | n
 }
 
 /** What a check of the subs changes: once per target at the first one, and one shortening for trails after it. */
-function afterCheck(run: TargetRun, calls: CheckCall[], first: boolean, rejecting: { rejected: number; frames: number } | null, weather: WeatherView | null): Partial<TargetRun> {
+function afterCheck(run: TargetRun, calls: CheckCall[], first: boolean, rejecting: { rejected: number; frames: number } | null, weather: WeatherView | null, transparencyPct?: number): Partial<TargetRun> {
   const has = (c: CheckCall['call']) => calls.find((x) => x.call === c);
   if (has('REFOCUS')) return { at: 'focus', focused: false, sweeps: 0, recentres: 0, trailing: 0 };
   if (first) {
@@ -522,15 +543,21 @@ function afterCheck(run: TargetRun, calls: CheckCall[], first: boolean, rejectin
     }
     return {};
   }
-  const trail = has('TRACKING');
-  if (!trail || !rejecting || rejecting.frames < TRAIL_FRAMES || rejecting.rejected * 2 <= rejecting.frames) return { trailing: 0 };
+  if (!rejecting || rejecting.frames < TRAIL_FRAMES || rejecting.rejected * 2 <= rejecting.frames) return { trailing: 0 };
+  // the Seestar saves few of the subs it rejects, so the ones checked are round while most are lost
+  // (2026-12-24, S30 Pro: 6 of 10 rejected, the check said KEEP): a bright sky says it was trails
+  const seen = has('TRACKING');
+  const inferred = !seen && transparencyPct !== undefined && transparencyPct >= CLEAR_PCT && rejecting.rejected < NOTHING_KEPT * rejecting.frames;
+  if (!seen && !inferred) return { trailing: 0 };
+  const shorter = seen ? seen.subS : has('KEEP')?.shorter;
+  const enough = seen ? TRAILS_SEEN : TRAILS_INFERRED;
   // the forecast says what the trails are: only wind that lasts, or trails that stay after the
   // target was acquired again in calm air, are worth a shorter sub
   const { cause } = trailCause(weather);
   if (cause === 'cloud' || cause === 'passing-wind') return { trailing: 0 };
   const trailing = run.trailing + 1;
-  if (trailing >= 2 && cause === 'mount' && !run.retracked) return { at: 'goto', focused: false, retracked: true, trailing: 0, sweeps: 0, recentres: 0 };
-  if (trailing >= 2 && !run.shortened && trail.subS !== undefined) return { at: 'start', shortened: true, trailing: 0, settings: { ...run.settings, subS: trail.subS } };
+  if (trailing >= enough && cause === 'mount' && !run.retracked) return { at: 'goto', focused: false, retracked: true, trailing: 0, sweeps: 0, recentres: 0 };
+  if (trailing >= enough && !run.shortened && shorter !== undefined) return { at: 'start', shortened: true, trailing: 0, settings: { ...run.settings, subS: shorter } };
   return { trailing };
 }
 

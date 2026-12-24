@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyFocus, focusFit, focusRecord, judgeSweep, observeSweep, predictFocus, recordCheck, recordPoint, refocusDue, setFocusModelDriver, type FocusModelDriver, type FocusPoint } from '../astro/focus-model/index.js';
+import { applyFocus, focusFit, focusRecord, judgeSweep, observeSweep, predictFocus, recordCheck, recordPoint, refocusDue, reloadLastFocus, setFocusModelDriver, type FocusModelDriver, type FocusPoint } from '../astro/focus-model/index.js';
 import type { FocusSample, FocusSweepResult } from '../media/focus.js';
 import type { StarSharpness } from '../media/focus/sharpness.js';
 import { driverSteps, planObjective } from '../night/procedure.js';
@@ -228,6 +228,64 @@ describe('focus model: apply', () => {
     assert.equal(predictFocus(dev, 'IRCUT', { night: d.night() }, SEESTAR_DEF).confident, false);
   });
 
+  test('one soft frame (still settling after a stack) is measured again, not swept', async () => {
+    const dev = 'test:apply-settling';
+    seed(dev);
+    const d = fakeDriver(dev, { truth: 900 });
+    const real = d.measure;
+    let n = 0;
+    d.measure = async () => {
+      const x = await real();
+      return ++n === 1 ? { ...x, hfrPx: x.hfrPx * 1.6 } : x;
+    };
+    const r = await applyFocus(d);
+    assert.equal(n, 2);
+    assert.equal(r.decision, 'FOCUSED', r.line);
+  });
+
+  test("the telescope's own autofocus goes first: its position stands, not the model's", async () => {
+    // 2026-12-23, S50 Pro: the model said 824, the autofocus 778, and the stars were sharper there
+    const dev = 'test:apply-af';
+    seed(dev, 824);
+    const d = fakeDriver(dev, { truth: 778 });
+    d.autofocus = async () => (d.at = 778);
+    const r = await applyFocus(d);
+    assert.equal(r.decision, 'FOCUSED', r.line);
+    assert.equal(r.position, 778);
+    assert.deepEqual(d.moves, [], 'the model moved nothing');
+    assert.match(d.journalled[0], /autofocus at 778/);
+    assert.equal(focusRecord(dev)!.points.at(-1)!.source, 'autofocus');
+  });
+
+  test('an autofocus that fails, or leaves soft stars, hands over to the model', async () => {
+    for (const [name, af] of [['fails', null], ['soft', 960]] as const) {
+      const dev = `test:apply-af-${name}`;
+      seed(dev);
+      const d = fakeDriver(dev, { truth: 900 });
+      d.autofocus = async () => {
+        if (af === null) throw new Error('autofocus failed');
+        return (d.at = af);
+      };
+      const r = await applyFocus(d);
+      assert.equal(r.decision, 'FOCUSED', r.line);
+      assert.equal(d.at, 900);
+      assert.ok(!focusRecord(dev)!.points.some((p) => p.source === 'autofocus'), 'a soft autofocus is not recorded');
+    }
+  });
+
+  test('interrupted during the autofocus: the focuser is left alone', async () => {
+    const dev = 'test:apply-af-abort';
+    seed(dev);
+    const d = fakeDriver(dev, { truth: 900 });
+    const c = new AbortController();
+    d.autofocus = async () => {
+      c.abort();
+      throw new Error('stopped');
+    };
+    await assert.rejects(applyFocus(d, { signal: c.signal }), /interrupted/);
+    assert.deepEqual(d.moves, []);
+  });
+
   test('far off (stars over twice the usual): autofocus first', async () => {
     const dev = 'test:apply-far';
     seed(dev);
@@ -285,6 +343,8 @@ describe('focus model: refocus', () => {
     const v2 = refocusDue(at)!;
     assert.equal(v2.due, true, v2.line);
     assert.match(v2.line, /-15\.2/);
+    reloadLastFocus();
+    assert.equal(refocusDue(at)!.line, v2.line, 'the same after a restart');
     assert.equal(refocusDue(at - 3600e3), null, 'a focus this process did not see: the old rule');
     setFocusModelDriver(null);
   });
