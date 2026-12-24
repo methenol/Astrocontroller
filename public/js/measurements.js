@@ -186,7 +186,7 @@ const SECTIONS = () => [
     { title: 'Cloud forecast', series: [line('cloudPct')], fmt: (v) => `${dp(v)}%`, zero: true, max: 100, span: 100 },
     { title: `Wind, ${speedUnit()}`, series: [line('windKmh', 'wind', C[0], mph), line('gustKmh', 'gusts', C[1], mph)], fmt: (v) => dp(v), zero: true, span: 10 },
     { title: `Dew margin, ${degUnit()}`, series: [line('dewSpreadC', undefined, C[0], spreadC)], fmt: (v) => `${dp(v, 1)}°`, span: 4 },
-    { title: 'Altitude', series: [line('altDeg', 'target'), line('moonAltDeg', 'Moon', C[1])], fmt: (v) => `${dp(v)}°`, span: 20 },
+    { title: 'Target and Moon altitude', series: [line('altDeg', 'target'), line('moonAltDeg', 'Moon', C[1])], fmt: (v) => `${dp(v)}°`, span: 20, hint: 'degrees above the horizon; below 0° it has set' },
   ]],
   ['Telescope', [
     { title: 'Battery', series: [line('battery')], fmt: (v) => `${dp(v)}%`, min: 0, max: 100, span: 20 },
@@ -195,7 +195,7 @@ const SECTIONS = () => [
     { title: 'Storage free', series: [line('storageFreeGB')], fmt: (v) => `${dp(v, 1)} GB`, min: 0, span: 4 },
   ]],
   ['Network', [
-    { title: 'Round trip', series: [line('rttMs', 'median'), line('jitterMs', 'jitter', C[1])], fmt: (v) => `${dp(v)} ms`, zero: true, span: 20 },
+    { title: 'Link latency', series: [line('rttMs', 'median'), line('jitterMs', 'jitter', C[1])], fmt: (v) => `${dp(v)} ms`, zero: true, span: 20 },
     { title: 'Keepalives lost', series: [line('lossPct')], fmt: (v) => `${dp(v)}%`, zero: true, max: 100, span: 10 },
   ]],
 ];

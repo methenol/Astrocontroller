@@ -43,7 +43,7 @@ test('gauges and charts show what there is, and name what there is not', () => {
   assert.match(text('#ms-gauges'), /1–1\.25″Seeing/);
   assert.match(text('#ms-gauges'), /dew likely/);
   assert.match(text('#ms-charts'), /Star width \(FWHM\)7\.4″/);
-  assert.match(text('#ms-charts'), /Nothing in this range for:.*round trip/);
+  assert.match(text('#ms-charts'), /Nothing in this range for:.*link latency/);
 });
 
 test('a target name is text in the table, never markup', async () => {

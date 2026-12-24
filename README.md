@@ -98,7 +98,7 @@ You can talk to it the whole time. A message during its turn steers it at the ne
 
 The planning side is where the maths lives. The goal is to turn a list of things you want into the most useful integration a given night can produce, and to keep re-solving as the night changes.
 
-**Your program.** You add targets with an integration goal, given either as hours or as a target signal-to-noise ratio (on the planner's scale: 3 is a detection, 10 a clean picture, 20 a deep one, 30+ ultra-deep; the plan works out how many hours this rig needs for that SNR on each target), a priority (1 to 5), and optionally a filter, a minimum altitude, a "not before" date, "keep collecting after the goal", and a note (which only the agent can act on). **Find targets** filters the whole catalog (about 75,000 merged objects) by type, source catalogs (any mix: Messier, Caldwell, Sharpless…), frame fill, magnitude and size, and the same filter picks the plan's **fillers**: what to shoot in the hours none of your own targets can use. The fillers are drawn to cover every hour of the night in every quadrant of the sky, so there is something to shoot, and an alternate in another direction when cloud or an obstruction takes one out. A filler you have already started is finished (up to the integration goal in the target memory, in minutes or as an SNR turned into each object's own minutes, or a goal suited to the object when none is set) before a new one begins. You decide what counts as a filler, so the scope is never idle on a clear night but never wastes dark time on things you do not want.
+**Your program.** You add targets with an integration goal, given either as hours or as a target signal-to-noise ratio (on the planner's scale: 3 is a detection, 10 a clean picture, 20 a deep one, 30+ ultra-deep; the plan works out how many hours this rig needs for that SNR on each target), a priority (1 to 5), and optionally a filter, a minimum altitude, a "not before" date, "keep collecting after the goal", and a note (which only the agent can act on). **Find targets** filters the whole catalog (about 80,000 merged objects) by type, source catalogs (any mix: Messier, Caldwell, Sharpless…), frame fill, magnitude and size, and the same filter picks the plan's **fillers**: what to shoot in the hours none of your own targets can use. The fillers are drawn to cover every hour of the night in every quadrant of the sky, so there is something to shoot, and an alternate in another direction when cloud or an obstruction takes one out. A filler you have already started is finished (up to the integration goal in the target memory, in minutes or as an SNR turned into each object's own minutes, or a goal suited to the object when none is set) before a new one begins. You decide what counts as a filler, so the scope is never idle on a clear night but never wastes dark time on things you do not want.
 
 **The night solver.** Every night is solved from astronomical dusk to dawn as a dispatch schedule over 10-minute slots. A target's merit in a slot is the product of its altitude above the plan's minimum, its own, and the site's obstruction map (weighted by airmass); field rotation near the zenith on an alt-az mount; Moon avoidance (a Lorentzian whose width depends on phase and filter) and what moonlight leaves of the target through that filter; and the forecast (cloud hours are not scheduled, poor seeing costs galaxies and planetaries most, poor transparency costs broadband most). Targets are valued by priority, by how far they are from their goal, and by how fast their **season** is closing (usable time over the next 90 nights against what they still need), so the target about to be lost for the year beats the one that will still be there in March. A switch costs the measured **overhead** (GoTo, centring, focus) and only a share of stacking time becomes integration (the **efficiency**); both are learned from your journal, not assumed.
 
@@ -165,24 +165,40 @@ The first nights with a new scope spend some time measuring: focus sweeps, test 
 
 The live view and the controls stay on the left; the sections sit on the right, picked from the rail along the right edge.
 
-![The Agent tab: the agent's report at the end of a duty, beside the live view and the aiming controls](docs/screenshots/desktop-agent.png)
+![A Seestar S50 Pro stacking the Orion Nebula: the live stack, the Measurements tab beside it, and tonight's plan with Autopilot running it](docs/screenshots/desktop-overview.png)
+
+**Measurements** is the tab to leave open. What the telescope is doing and how far it is stays on top, with gauges of now below, then everything over time: star width, star count, roundness and drift of the subs as they come in, the sky and its forecast, temperatures, focus, battery and the link.
+
+![The Measurements tab: status and progress, ten gauges, and charts over six hours of the collection, the sky, the telescope and the network](docs/screenshots/desktop-measurements.png)
+
+**Agent**: tell it what you want in your own words, or put it on duty for the night. It works with the same controls you have and reports what it measured.
+
+![The Agent tab on a Dwarf 3: the agent's report at the end of a duty, beside the live stack, the wide and tele views and the aiming controls](docs/screenshots/desktop-agent.png)
 
 | | |
 |---|---|
-| ![The Plan tab: tonight's solved schedule as blocks over each target's altitude, and the program](docs/screenshots/desktop-plan.png) | ![The Weather tab: the Rain Guard and tonight's hour-by-hour safety report](docs/screenshots/desktop-weather.png) |
-| **Plan**: the solved night, each block over its target's altitude, the sky forecast and the Moon, and your program below. | **Weather**: the Rain Guard and an hour-by-hour report on whether the scope can stay out. |
-| ![The Database tab: the merged catalog searched and filtered by what is up tonight](docs/screenshots/desktop-database.png) | ![The telescope switcher open over the app: each profile with its status and Activate or Deactivate](docs/screenshots/desktop-switcher.png) |
-| **Database**: about 75,000 objects with tonight's visibility, filterable by type, catalog, constellation and time. | **Profiles**: switch telescopes from the top bar, activate or deactivate one, or open the profile manager. |
+| ![The Plan tab: Autopilot collecting M 42, tonight's solved schedule as blocks over each target's altitude, and the program](docs/screenshots/desktop-plan.png) | ![The Weather tab: the coming nights, the Rain Guard, tonight's hour-by-hour safety report, and radar and satellite maps](docs/screenshots/desktop-weather.png) |
+| **Plan**: the solved night, each block over its target's altitude, the sky forecast and the Moon, who runs it, and your program below. | **Weather**: the Rain Guard, an hour-by-hour report on whether the scope can stay out, and radar and satellite. |
+| ![The Calendar tab: targets whose season or best window ends soon, each with its progress and the hours left night by night](docs/screenshots/desktop-calendar.png) | ![The Journal tab: a night's totals, then each target with its timeline, focus, integration and frames](docs/screenshots/desktop-journal.png) |
+| **Calendar**: which targets are closing, whether each will reach its goal, and the usable hours of every night ahead. | **Journal**: what each night really collected, target by target, with its timeline, focus and rejections. |
+| ![The Stellarium tab: the sky over the site with tonight's plan drawn across it, the telescope's position and the mapped obstructions](docs/screenshots/desktop-stellarium.png) | ![The Database tab: the merged catalog filtered to nebulae that are up tonight](docs/screenshots/desktop-database.png) |
+| **Stellarium**: the sky from your site, with the night's plan, the telescope and your mapped obstructions drawn in. | **Database**: about 80,000 objects with tonight's visibility, filterable by type, catalog, constellation and time. |
+
+Several telescopes run side by side, each with its own plan, site and library. Switch between them from the top bar, activate or deactivate one, or open the profile manager.
+
+![The telescope switcher: four profiles, three running, each with Activate or Deactivate](docs/screenshots/desktop-switcher.png)
 
 On a phone the same page becomes one screen at a time, with a capture bar and a bottom tab bar in reach of your thumb; the telescope switcher opens as a sheet.
 
 <p>
-  <img src="docs/screenshots/phone-view.png" alt="The phone layout: the live views, the aiming pad, the capture bar and the bottom tabs" width="260">
+  <img src="docs/screenshots/phone-view.png" alt="The phone layout: the live stack, the capture bar and the bottom tabs" width="260">
+  &nbsp;
+  <img src="docs/screenshots/phone-measurements.png" alt="The Measurements group on a phone: status, progress and gauges" width="260">
   &nbsp;
   <img src="docs/screenshots/phone-switcher.png" alt="The telescope switcher on a phone, as a bottom sheet" width="260">
 </p>
 
-<sub>Taken with no telescope connected, so the live views are empty.</sub>
+<sub>Recorded nights replayed in a demo setup: the images, frame counts, star measurements and focus are real; the site is a stand-in, and the battery, storage and link readings are sample values.</sub>
 
 ## What it currently supports
 
@@ -473,7 +489,7 @@ Open the **Plan** tab and find the **Program** card:
    - mosaic or crop-to-target
    - a **note for the agent** (Autopilot cannot follow notes; "frame it with the Pelican in the corner")
 
-You can also add targets from other tabs. **Plan → Find targets** ranks what is good tonight, and **Add** takes one with a suggested goal. The **Database** tab (45,000 objects), **Calendar** and **Stellarium** can add to the program as well. On a target's row, **Pause** keeps it in the program without planning it, and the remove button takes it out.
+You can also add targets from other tabs. **Plan → Find targets** ranks what is good tonight, and **Add** takes one with a suggested goal. The **Database** tab (about 80,000 objects), **Calendar** and **Stellarium** can add to the program as well. On a target's row, **Pause** keeps it in the program without planning it, and the remove button takes it out.
 
 Each row shows progress towards the goal, counted from the sessions in your library. A target that reaches its goal is rested, unless you ticked *keep collecting*.
 

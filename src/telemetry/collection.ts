@@ -159,8 +159,10 @@ const sameDevice = (a: string, b: string) => a === b || a.startsWith(`${b}:`) ||
 /** Every measurement of this rig's collection since `since`, oldest first: this log and the stores that keep their own. */
 export async function collectionHistory(since: number): Promise<CollectionReading[]> {
   const by = new Map<number, CollectionReading>();
+  // a sub stamped by a scope whose clock was wrong is not off the end of the chart
+  const until = Date.now() + 5 * 60e3;
   const put = (r: Record<string, unknown> & { at: number }) => {
-    if (r.at >= since) by.set(r.at, clean({ ...by.get(r.at), ...r }));
+    if (r.at >= since && r.at <= until) by.set(r.at, clean({ ...by.get(r.at), ...r }));
   };
   const rig = facts ? await facts().then(resolveRig).catch(() => null) : null;
   if (rig) {
