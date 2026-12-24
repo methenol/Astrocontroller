@@ -16,6 +16,7 @@ import { Journal } from './journal.js';
 import { JournalRecorder, type JournalProbe } from './recorder.js';
 import { PlanService } from './service.js';
 import { journalNight } from './clock.js';
+import { setCollectionContext } from '../telemetry/collection.js';
 import { setFrameField } from '../processing/roi.js';
 import type { FactsSource } from '../astro/acquisition/index.js';
 import { cleanQualityTmp } from '../astro/acquisition/probe.js';
@@ -43,6 +44,7 @@ export interface NightDeps {
 
 export function createNight(d: NightDeps): NightServices {
   setFrameField(d.fovArcmin);
+  setCollectionContext({ facts: d.facts, by: () => (d.duty.status().status === 'active' ? d.duty.status().controller : undefined) });
   const journal = new Journal();
   let plan: PlanService | null = null;
   const tz = config.observer.timezone;

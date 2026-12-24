@@ -24,6 +24,7 @@ import './library.js';
 import './acquisition.js';
 import './skills.js';
 import './logs.js';
+import './measurements.js';
 // after every screen: its 'telescope' listener runs last and keeps unsupported controls off
 import './capabilities.js';
 import './hub-link.js';

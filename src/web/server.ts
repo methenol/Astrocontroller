@@ -19,12 +19,14 @@ import { estop } from '../safety/estop.js';
 import { agentRoutes } from './routes/agent.js';
 import { stellariumRoutes } from './routes/stellarium.js';
 import { researchRoutes } from './routes/research.js';
+import { measurementRoutes } from './routes/measurements.js';
 import { weatherRoutes } from './routes/weather.js';
 import { nightRoutes } from './routes/night.js';
 import { autopilotRoutes } from './routes/autopilot.js';
 import { toolRoutes } from './routes/tools.js';
 import { RainGuard } from '../astro/weather/guard.js';
 import * as weather from '../astro/weather.js';
+import { Telemetry } from '../telemetry/sampler.js';
 import { DewAuto } from './dew-auto.js';
 import { observerSite } from './context.js';
 import { escapeHtml } from '../hub/html.js';
@@ -52,6 +54,8 @@ export function mountWeb(app: Express, server: http.Server, deps: Omit<WebContex
     file: path.join(config.paths.data, 'dew-auto.json'),
     event: (text) => deps.duty.event(text, true),
   });
+  // and the record of the scope, its link and the sky over time
+  const telemetry = new Telemetry({ state: () => deps.scope.state, site: () => observerSite(deps.scope), forecast: (site) => weather.forecast(site, config.observer.timezone) });
   const sockets = mountSockets(server, deps, guard);
   dew.on('state', (s: unknown) => sockets.broadcast({ type: 'dewAuto', dewAuto: s }));
   const ctx: WebContext = { ...deps, broadcast: sockets.broadcast };
@@ -62,6 +66,7 @@ export function mountWeb(app: Express, server: http.Server, deps: Omit<WebContex
     return s.armed ? s.state === 'alarm' : null;
   });
   dew.start();
+  telemetry.start();
   if (estop.engaged) {
     log.warn('starting with the E-Stop engaged (CONTROL_ENABLED_ON_STARTUP=false): no telescope control until Enable Control is pressed');
     deps.duty.pause('E-Stop');
@@ -80,6 +85,7 @@ export function mountWeb(app: Express, server: http.Server, deps: Omit<WebContex
   api.use(stellariumRoutes());
   api.use(researchRoutes());
   api.use(weatherRoutes(ctx, guard));
+  api.use(measurementRoutes(ctx, telemetry));
   api.use(nightRoutes(ctx));
   api.use(toolRoutes(ctx));
   // the driver's own API (the Seestar's tunnel and raw RPC)
@@ -108,6 +114,7 @@ export function mountWeb(app: Express, server: http.Server, deps: Omit<WebContex
     close: () => {
       guard.close();
       dew.close();
+      telemetry.close();
       sockets.close();
     },
   };

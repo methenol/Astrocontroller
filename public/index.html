@@ -351,8 +351,14 @@
           </details>
 
           <details class="group" id="grp-measure">
-            <summary>Measure<span class="grp-hint">sky · visibility · images</span></summary>
-            <div class="group-body">
+            <summary>Measurements<span class="grp-hint">status · gauges · over time</span></summary>
+            <div class="group-body ms">
+              <section class="ms-status" id="ms-status" aria-label="What the telescope is doing"></section>
+              <section class="ms-gauges" id="ms-gauges" aria-label="Now"></section>
+              <div class="ms-bar"><span class="ms-range" id="ms-range" role="group" aria-label="Time range"></span><span class="muted small" id="ms-note"></span></div>
+              <div id="ms-charts"></div>
+              <details class="sub" id="ms-table-box"><summary>Every reading as a table</summary><div id="ms-table"></div></details>
+              <h4 class="sub-h">Take a measurement</h4>
               <form class="tool-form" data-tool="sky_check" data-label="Sky check">
                 <div class="fld-row">
                   <label>exp <input name="exposure_s" type="number" min="0.2" max="15" step="any" inputmode="decimal" placeholder="2.5" class="num-sm"> s</label>

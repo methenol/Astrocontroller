@@ -29,6 +29,7 @@ import { isTransferred, parseSessionFolder, sessionLocalDir } from '../../librar
 import { analyze, brightStarFlux, decode, profileOf, roundMin, type FloatImage } from '../../media/images.js';
 import { resolveLocalPath } from '../../media/image/load.js';
 import type { NightServices } from '../../night/index.js';
+import { frameTime, recordReading } from '../../telemetry/collection.js';
 import { median } from '../../util/stats.js';
 import { timeArg } from '../../mcp/tools/night.js';
 
@@ -224,9 +225,11 @@ export async function subReader(ctx: AcquisitionContext) {
   const headers: Array<{ name: string; header?: Record<string, unknown> }> = [];
   const rank: number[] = [];
   let hfrMeter: string | undefined;
+  let newestAt = 0;
   return {
     see: (name: string, img: FloatImage): void => {
       headers.push({ name, header: img.header });
+      newestAt = Math.max(newestAt, frameTime(img));
       const fit = img.linear && profileOf(img).profile !== null;
       hfrMeter = fit ? 'fit' : 'aperture';
       const r = rig ? readSub(img, name, rig) : null;
@@ -237,6 +240,7 @@ export async function subReader(ctx: AcquisitionContext) {
     },
     done: async (): Promise<{ flux: number | null; light?: number | null; field?: string | null; hfrMeter?: string; effectivePct?: number | null; driftPx?: number | null }> => {
       const note = await readSubs(ctx, readings, await targetOfSubs(ctx, headers));
+      if (newestAt && note) recordReading({ at: newestAt, source: 'look', effectivePct: note.effectivePct, driftPx: note.driftPx });
       return { flux: rank.length ? rank.reduce((a, b) => a + b, 0) / rank.length : null, light: note?.light, field: note?.field, hfrMeter, effectivePct: note?.effectivePct, driftPx: note?.driftPx };
     },
   };
@@ -498,6 +502,11 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
     cadence: cadence(names.map((n) => ({ at: stampOfName(n), exposureS: subS }))),
     subLength,
   };
+  const reading = {
+    at: at.getTime(), target: onto, filter: filter.name, gain, subS, stars: stars.error ? undefined : stars.count, fwhmArcsec: stars.fwhmArcsec, meter: stars.meter, roundness: stars.roundness,
+    skyMag: skyKept.recorded ? r2(sqmThere) : undefined, backgroundPct: measured.backgroundPctOfRange, clippedPct: measured.clippedPctOfFrame, swamp: subLength.swamp, effectivePct: read?.effectivePct, driftPx: read?.driftPx,
+  };
+  if (action === 'sky') recordReading({ ...reading, source: 'sky' });
   if (action === 'sky') return { report: { device: devKey, measured, siteSky: zenithSky(), nowUsed: sensorLine(resolveRig(facts), gain) }, calls: [], running, leftOut: all.length - lights.length };
 
   // check: against the limits, for the sub length running now
@@ -548,6 +557,7 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   if (!calls.length) calls.push({ call: 'KEEP', ...(lower !== undefined ? { shorter: lower } : {}) });
   if (!verdict.length) verdict.push(m ? `KEEP: ${filter.name} ${subS}s ${isBest ? 'is the measured best' : `scores ${mine?.relative} of the measured best (${m.filter} ${m.subS}s); a restart is worth it only under ${RESTART}, and the pick between near-ties drifts with the window and forecast: stay on ${subS}s for the rest of this target`} — ${engineLine}. Background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp; the swamp factor (${r2(swamp)}× of ${swampWanted}) is information, not a reason to lengthen` : `KEEP: background ${Math.round(bgFrac * 100)}% of the range, nothing clipping beyond stars, stars round and sharp`);
   const report = { device: devKey, verdict, measuredOnTarget: onTarget ?? undefined, measured, rules: `background ≤ ${BG_MAX_FRAC * 100}% of the range; clipped ≤ ${CLIPPED_PCT}% of the frame; roundness ≥ ${roundMin(stars.meter)}; FWHM ≤ ${SOFT_FACTOR}× this rig's usual${baseline ? '' : ' (no baseline yet: three sky/check cohorts make one)'}` };
+  recordReading({ ...reading, source: 'check', verdict: calls.map((x) => x.call).join(', ') });
   return { report, calls, running, leftOut: all.length - lights.length };
 }
 

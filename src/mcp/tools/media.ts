@@ -7,6 +7,7 @@ import { listDir } from '../../drivers/dwarf/ftp.js';
 import { analyze, crop as cropImage, loadImage, type FloatImage } from '../../media/images.js';
 import * as library from '../../library/transfer.js';
 import { median } from '../../util/stats.js';
+import { lookedSub, recordLook, type LookedSub } from '../../telemetry/collection.js';
 import { cameraArg, capturedLine, cropArg, imageResult, localTime, text, type ToolContext, type ToolFn } from './common.js';
 
 const FITS_HEADER_KEYS = /EXPTIME|GAIN|DATE|OBJECT|RA|DEC|CCD-TEMP|FILTER|BAYER|INSTRUME|FOCAL|TELESCOP/;
@@ -22,10 +23,12 @@ export async function dwarfNewestSubs(hub: ToolContext['hub'], { count, session,
   const stamp = (n: string) => n.match(/(\d{8}-\d{9})/)?.[1] ?? n;
   files.sort((a, b) => stamp(a.name).localeCompare(stamp(b.name)));
   const subs = [];
+  const looked: LookedSub[] = [];
   for (const f of files.slice(-(count ?? 3))) {
     const { img } = await loadImage(`device:${http.cardRoot()}/Astronomy/${folder}/${f.name}`, hub);
     const a = analyze(img, parsed.camera);
     onImage?.(f.name, img);
+    looked.push(lookedSub(img, a));
     subs.push({
       file: f.name,
       rejectedByScope: f.name.startsWith('failed_'),
@@ -39,6 +42,7 @@ export async function dwarfNewestSubs(hub: ToolContext['hub'], { count, session,
       notes: a.assessment.length ? a.assessment : undefined,
     });
   }
+  if (parsed.camera === 'tele') await recordLook(looked);
   return {
     session: folder,
     camera: parsed.camera,

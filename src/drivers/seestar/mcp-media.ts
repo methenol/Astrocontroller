@@ -21,6 +21,7 @@ import { BURST_MAX } from './capture.js';
 import type { Seestar } from './device.js';
 import { journalSweep, measureSeestar, NOMINAL_FOV, seestarFocusSweep } from './focus.js';
 import { recordSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
+import { lookedSub, recordLook, type LookedSub } from '../../telemetry/collection.js';
 import type { SeestarMedia } from './web.js';
 
 const DEVICE_FILE_MAX_BYTES = 64 * 1024 * 1024;
@@ -57,12 +58,14 @@ export async function seestarNewestSubs(scope: Seestar, media: SeestarMedia, { c
   const names = await media.storage.sessionSubs(s.folder);
   const album = deviceLibrary().album;
   const subs = [];
+  const looked: LookedSub[] = [];
   for (const rel of names.slice(-(count ?? 3))) {
     const name = path.posix.basename(rel);
     const img = await decode(await album.fetch(`/SEESTAR/${rel}`, DEVICE_FILE_MAX_BYTES), name);
     const scale = arcsecPerPxOf(scope, img);
     const a = analyze(img, 'tele', scale);
     onImage?.(name, img);
+    looked.push(lookedSub(img, a));
     subs.push({
       file: name,
       sensorC: typeof img.header?.['CCD-TEMP'] === 'number' ? +(img.header['CCD-TEMP'] as number).toFixed(1) : undefined,
@@ -75,6 +78,7 @@ export async function seestarNewestSubs(scope: Seestar, media: SeestarMedia, { c
       notes: a.assessment.length ? a.assessment : undefined,
     });
   }
+  if (s.camera === 'tele') await recordLook(looked);
   return {
     session: s.folder,
     camera: s.camera,
