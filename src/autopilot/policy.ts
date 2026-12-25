@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { errMsg, logger } from '../log.js';
 import { writeFileAtomic } from '../util/fs.js';
+import type { RefocusReadiness } from '../night/service.js';
 
 const log = logger('autopilot');
 
@@ -64,6 +65,29 @@ export type Rule = z.infer<typeof RuleSchema>;
 
 const min = (d: number, lo: number, hi: number) => z.number().min(lo).max(hi).default(d);
 
+export const FOCUS_DRIFT = ['relaxed', 'balanced', 'eager'] as const;
+export type FocusDrift = (typeof FOCUS_DRIFT)[number];
+
+/**
+ * How hard focus drift is chased. `ready` is for the drift predicted from the temperature; `rule` is
+ * what the star-growth rule (id "hfr") is set to when the level is chosen, and it stays editable.
+ * From the night of 2026-12-24: an S30 Pro's stars grew 15-20 % over 4.5 h before the balanced level
+ * refocused (8 units, ~10 % sharper; eager does it about 1.5 h sooner), while an S50 Pro's refocus after
+ * 4 h moved the focuser by 1 unit and gained nothing. Trails alone move a sample's star size by some
+ * 10 %, so eager still asks for three samples in a row.
+ */
+export const DRIFT_LEVELS: Record<FocusDrift, { ready: RefocusReadiness; rule: { risePct: number; samples: number; cooldownMin: number; maxPerTarget: number } }> = {
+  relaxed: { ready: { modelShare: 1.5, deltaC: 3, maxMin: 240, minGapMin: 90 }, rule: { risePct: 25, samples: 4, cooldownMin: 90, maxPerTarget: 2 } },
+  balanced: { ready: { modelShare: 1, deltaC: 2, maxMin: 120, minGapMin: 0 }, rule: { risePct: 15, samples: 3, cooldownMin: 45, maxPerTarget: 3 } },
+  eager: { ready: { modelShare: 0.6, deltaC: 1, maxMin: 60, minGapMin: 45 }, rule: { risePct: 10, samples: 3, cooldownMin: 45, maxPerTarget: 6 } },
+};
+
+/** The policy at another level: the star-growth rule gets that level's numbers, when it is still there. */
+export function atDriftLevel(p: Policy, level: FocusDrift): Policy {
+  const { risePct, ...rule } = DRIFT_LEVELS[level].rule;
+  return { ...p, focusDrift: level, rules: p.rules.map((r) => (r.id === 'hfr' ? { ...r, ...rule, when: r.when.map((c) => (c.fact === 'hfrRisePct' ? { ...c, value: risePct } : c)) } : r)) };
+}
+
 export const DEFAULT_RULES: Rule[] = [
   { id: 'hfr', name: 'Stars grew while their number held: refocus', enabled: true, when: [{ fact: 'hfrRisePct', op: '>', value: 15 }, { fact: 'starLossPct', op: '<', value: 20 }], samples: 3, then: 'refocus', cooldownMin: 45, maxPerTarget: 3, maxPerNight: 0 },
   { id: 'battery', name: 'Battery getting low', enabled: true, when: [{ fact: 'batteryPct', op: '<', value: 15 }], samples: 1, then: 'notify', cooldownMin: 120, maxPerTarget: 0, maxPerNight: 2 },
@@ -95,6 +119,8 @@ export const PolicySchema = z.object({
       takeoverMin: min(30, 0, 240),
     })
     .prefault({}),
+  /** how readily a stack is stopped to correct focus drift (DRIFT_LEVELS) */
+  focusDrift: z.enum(FOCUS_DRIFT).default('balanced'),
   rules: z.array(RuleSchema).max(40).default(DEFAULT_RULES),
 });
 export type Policy = z.infer<typeof PolicySchema>;

@@ -16,6 +16,7 @@ import type { HourForecast } from '../astro/weather/score.js';
 import { NightController } from './controller.js';
 import type { OperatorDevice } from './device.js';
 import { Autopilot } from './engine.js';
+import { DRIFT_LEVELS, loadPolicy } from './policy.js';
 import { weatherView } from './weather.js';
 
 export { NightController } from './controller.js';
@@ -63,7 +64,7 @@ export function createController(d: AutopilotDeps): { controller: NightControlle
     },
     action: async () => (await d.night.plan.nowView()).action,
     leadMs: () => (d.starfront?.enabled ? Math.max(LEAD_MS, config.starfront.connectLeadMin * 60_000) : LEAD_MS),
-    checks: () => d.night.plan.sessionChecks(),
+    checks: () => d.night.plan.sessionChecks(undefined, DRIFT_LEVELS[loadPolicy().focusDrift].ready),
     weather: (until) => weatherView(forecast(Date.now()), Date.now(), until),
     facts: () => {
       const s = d.night.recorder.active()?.session;

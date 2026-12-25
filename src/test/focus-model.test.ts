@@ -339,6 +339,7 @@ describe('focus model: refocus', () => {
     const at = Date.now();
     T = 33;
     assert.equal(refocusDue(at)!.due, false);
+    assert.equal(refocusDue(at, Date.now(), 0.01)!.due, true, 'a smaller share of the limit is reached sooner');
     T = 30;
     const v2 = refocusDue(at)!;
     assert.equal(v2.due, true, v2.line);

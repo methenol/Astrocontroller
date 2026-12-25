@@ -83,6 +83,18 @@ const FILLER_STARTED_MIN = 10;
 /** refocus once the forecast temperature has moved this much since the last focus, or after this long */
 const REFOCUS_DELTA_C = 2;
 const REFOCUS_MAX_MIN = 120;
+
+/** How readily a running stack is stopped to focus again. The defaults are the balanced ones. */
+export interface RefocusReadiness {
+  /** the share of the focus model's limit the predicted drift must reach */
+  modelShare: number;
+  /** without a model: a forecast temperature change (°C) or an age (minutes) since the focus */
+  deltaC: number;
+  maxMin: number;
+  /** never sooner than this after the last focus, minutes */
+  minGapMin: number;
+}
+const BALANCED: RefocusReadiness = { modelShare: 1, deltaC: REFOCUS_DELTA_C, maxMin: REFOCUS_MAX_MIN, minGapMin: 0 };
 /** the stack is flagged when, over the last REJECT_WINDOW_MIN, more than this fraction of at least REJECT_MIN_FRAMES frames was rejected */
 const REJECT_WINDOW_MIN = 15;
 const REJECT_FLAG = 0.5;
@@ -1266,7 +1278,7 @@ export class PlanService extends SafeEmitter {
    * What the journal says about the stack running now: a focus that is due (the temperature has
    * moved since it, or it is old), none at all, or a stack that is rejecting most of its frames.
    */
-  sessionChecks(at = this.now()): SessionChecks {
+  sessionChecks(at = this.now(), ready: RefocusReadiness = BALANCED): SessionChecks {
     const checks: SessionChecks = { focus: 'ok', rejecting: null, lines: [] };
     const act = this.d.active?.();
     if (!act) return checks;
@@ -1286,15 +1298,17 @@ export class PlanService extends SafeEmitter {
       const t1 = tempAt(at);
       const dT = t0 !== undefined && t1 !== undefined ? t1 - t0 : null;
       // the focus model, when it can tell: the fitted slope times the temperature change since the focus
-      const model = refocusDue(focus.at, at);
-      if (model) {
+      const model = refocusDue(focus.at, at, ready.modelShare);
+      if (ageMin < ready.minGapMin) {
+        // too soon after the last one
+      } else if (model) {
         if (model.due) {
           checks.focus = 'due';
           checks.focusWhy = model.line;
           out.push(`- refocus due: ${model.line}; ${driverSteps().refocus}`);
         }
-      } else if ((dT !== null && Math.abs(dT) >= REFOCUS_DELTA_C) || ageMin >= REFOCUS_MAX_MIN) {
-        const why = dT !== null && Math.abs(dT) >= REFOCUS_DELTA_C ? `the forecast temperature has ${dT < 0 ? 'fallen' : 'risen'} ${Math.abs(dT).toFixed(1)} °C since the focus at ${hm(focus.at)}` : `the last focus was ${dur(ageMin)} ago (${hm(focus.at)})`;
+      } else if ((dT !== null && Math.abs(dT) >= ready.deltaC) || ageMin >= ready.maxMin) {
+        const why = dT !== null && Math.abs(dT) >= ready.deltaC ? `the forecast temperature has ${dT < 0 ? 'fallen' : 'risen'} ${Math.abs(dT).toFixed(1)} °C since the focus at ${hm(focus.at)}` : `the last focus was ${dur(ageMin)} ago (${hm(focus.at)})`;
         checks.focus = 'due';
         checks.focusWhy = why;
         out.push(`- refocus due: ${why}${focus.value !== undefined ? ` at position ${focus.value}` : ''}; check analyze_subs, and if the stars have grown: ${driverSteps().refocus}`);

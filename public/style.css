@@ -466,7 +466,8 @@ details.thinking pre.t-body { white-space: pre-wrap; max-height: 320px; overflow
 .ap-pre .warn, .ap-pre .fail { color: var(--warn); }
 #ap-settings .np-fs > label { flex-wrap: nowrap; }
 #ap-settings .np-fs > label > span { flex: 1 1 auto; min-width: 0; }
-#ap-settings .np-fs > label > input { flex: none; }
+#ap-settings .np-fs > label > :is(input, select) { flex: none; }
+#ap-settings .np-fs > label > select { min-height: 34px; font-size: 13px; }
 .ap-rule { grid-column: 1 / -1; }
 .ap-rule legend { width: 100%; }
 .ap-rule legend label { flex-wrap: nowrap; }

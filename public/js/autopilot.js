@@ -155,6 +155,12 @@ const LIMITS = {
   batteryStopPct: ['stop and park below battery', '%', 5, 50],
   takeoverMin: ['after you used the controls, carry on after (0: only on Resume)', 'min', 0, 240],
 };
+const DRIFT = { relaxed: 'relaxed', balanced: 'balanced', eager: 'eager' };
+const DRIFT_NOTE = {
+  relaxed: 'Only a large drift stops a stack.',
+  balanced: 'Refocuses when the drift reaches the focus model’s limit or the stars clearly grow.',
+  eager: 'Refocuses on smaller drifts: sharper stars, more interruptions.',
+};
 const DO = { refocus: 'refocus', regoto: 'GoTo again', hold: 'hold the target', skip: 'skip the target tonight', pause: 'pause', park: 'stop and park', end: 'end the night', transfer: 'transfer', notify: 'notify' };
 let policy = null;
 let facts = {};
@@ -173,6 +179,7 @@ function ruleHtml(r, i) {
 function drawPolicy() {
   $('#ap-settings').innerHTML = `<fieldset class="np-fs"><legend>Steps</legend>${Object.entries(STEPS).map(([k, [l, t]]) => `<label title="${esc(t)}"><input type="checkbox" data-step="${k}" ${policy.steps[k] ? 'checked' : ''}> <span>${esc(l)}</span></label>`).join('')}</fieldset>
     <fieldset class="np-fs"><legend>Limits</legend>${Object.entries(LIMITS).map(([k, [l, u, lo, hi]]) => `<label><span>${esc(l)}</span> ${num(`data-limit="${k}"`, policy.thresholds[k], lo, hi, l)} ${esc(u)}</label>`).join('')}</fieldset>
+    <fieldset class="np-fs"><legend>Focus drift</legend><label title="How soon a running stack is stopped to focus again when the temperature or the stars say the focus has moved. Each refocus costs a few minutes. Choosing a level also sets the numbers of the rule “Stars grew while their number held”, which you can still change below."><span>correct focus drift</span> <select id="ap-drift" aria-label="Focus drift correction">${options(DRIFT, policy.focusDrift)}</select></label><div class="muted small">${esc(DRIFT_NOTE[policy.focusDrift])}</div></fieldset>
     ${policy.rules.map(ruleHtml).join('')}
     <div class="ctl-row"><button type="button" class="ghost" id="ap-addrule">Add a rule</button><button type="button" class="ghost" id="ap-reset">Reset to defaults</button></div>
     <p class="muted small">No setting or rule can override the E-Stop, Sun avoidance, a closed roof, Starfront’s transfer hold, or the confirmed focus every stack needs, and none can delete files.</p>`;
@@ -203,6 +210,7 @@ const edited = () => structuredClone(policy);
 
 $('#ap-settings')?.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.id === 'ap-drift') return save({ setFocusDrift: el.value });
   const n = edited();
   const v = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value;
   if (el.type === 'number' && (el.value === '' || !Number.isFinite(v))) return drawPolicy();

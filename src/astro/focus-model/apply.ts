@@ -320,7 +320,8 @@ export interface RefocusVerdict {
  * the model cannot say (no fit with a slope, no temperature, a focus not seen by this process):
  * the caller falls back on its own rule.
  */
-export function refocusDue(focusAt: number, now = Date.now()): RefocusVerdict | null {
+/** `share`: the part of the model's limit the drift must reach (1: the limit itself). */
+export function refocusDue(focusAt: number, now = Date.now(), share = 1): RefocusVerdict | null {
   if (!last) reloadLastFocus();
   if (!live || !last || Math.abs(last.at - focusAt) > 10 * 60e3) return null;
   const sh = predictedShift(last.device, last.filter, { night: '', scopeC: last.scopeC, airC: last.airC }, { night: '', scopeC: live.scopeC(), airC: live.airC(), now }, last.defaults);
@@ -329,8 +330,9 @@ export function refocusDue(focusAt: number, now = Date.now()): RefocusVerdict | 
     if (fit && !fit.variable) return { due: false, line: `the focus model finds no temperature slope (${fit.n} sweeps): the focus at ${last.position} holds` };
     return null;
   }
-  const due = Math.abs(sh.shift) >= sh.limit;
-  return { due, line: `the focus model puts the best focus ${sh.shift >= 0 ? '+' : ''}${sh.shift} from the focus at ${last.position} (${sh.variable === 'scope' ? "the scope's" : 'the air'} temperature since; limit ±${sh.limit})` };
+  const limit = Math.round(sh.limit * share * 10) / 10;
+  const due = Math.abs(sh.shift) >= limit;
+  return { due, line: `the focus model puts the best focus ${sh.shift >= 0 ? '+' : ''}${sh.shift} from the focus at ${last.position} (${sh.variable === 'scope' ? "the scope's" : 'the air'} temperature since; limit ±${limit})` };
 }
 
 const fin = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);

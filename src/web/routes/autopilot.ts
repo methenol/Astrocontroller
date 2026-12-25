@@ -1,7 +1,7 @@
 /** The Agent / Autopilot switch, the autopilot's own controls, and its policy. */
 import express, { type Router } from 'express';
 import { z } from 'zod';
-import { FACTS, loadPolicy, RULE_ACTIONS, savePolicy } from '../../autopilot/policy.js';
+import { atDriftLevel, FACTS, FOCUS_DRIFT, loadPolicy, RULE_ACTIONS, savePolicy } from '../../autopilot/policy.js';
 import { preflight } from '../../autopilot/preflight.js';
 import { config } from '../../config.js';
 import { observerSite } from '../context.js';
@@ -60,6 +60,11 @@ export function autopilotRoutes({ controller, autopilot, scope, night }: WebCont
     '/autopilot/policy',
     route(async (req) => {
       try {
+        // a level chosen on its own also sets the star-growth rule; a whole policy is saved as it is
+        if (req.body && typeof req.body === 'object' && 'setFocusDrift' in req.body) {
+          const { setFocusDrift } = z.object({ setFocusDrift: z.enum(FOCUS_DRIFT) }).strict().parse(req.body);
+          return { policy: savePolicy(atDriftLevel(loadPolicy(), setFocusDrift)) };
+        }
         return { policy: savePolicy(req.body) };
       } catch (e) {
         throw badRequest(e instanceof z.ZodError ? e.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') : errMsg(e));

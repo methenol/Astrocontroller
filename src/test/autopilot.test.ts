@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Autopilot, type EngineDeps, type QualityView } from '../autopilot/engine.js';
 import { decide, freshMemory, newRun, reduce, type Outcome, type RoofView } from '../autopilot/decide.js';
 import type { Look, OperatorDevice, ScopeSnapshot, SkyVerdict, SubStats } from '../autopilot/device.js';
-import { defaultPolicy, PolicySchema, type Policy } from '../autopilot/policy.js';
+import { atDriftLevel, defaultPolicy, DRIFT_LEVELS, PolicySchema, type Policy } from '../autopilot/policy.js';
 import { evaluateRules } from '../autopilot/rules.js';
 import { trailCause, weatherView, type WeatherView } from '../autopilot/weather.js';
 import type { ActionTarget, PlanAction, SessionChecks } from '../night/service.js';
@@ -729,6 +729,18 @@ describe('autopilot: what the settings switch', () => {
 });
 
 describe('autopilot: rules and policy', () => {
+  test('the focus drift level sets how soon a refocus is due, and the star-growth rule with it', () => {
+    const p = defaultPolicy();
+    assert.equal(p.focusDrift, 'balanced');
+    assert.deepEqual(atDriftLevel(p, 'balanced'), p, 'balanced is what the autopilot did before the setting');
+    const eager = atDriftLevel(p, 'eager');
+    assert.equal(eager.rules.find((r) => r.id === 'hfr')!.when[0].value, 10);
+    assert.deepEqual(eager.rules.slice(1), p.rules.slice(1));
+    assert.deepEqual(atDriftLevel(eager, 'balanced'), p);
+    assert.ok(DRIFT_LEVELS.eager.ready.modelShare < 1 && DRIFT_LEVELS.relaxed.ready.modelShare > 1);
+    assert.equal(atDriftLevel({ ...p, rules: [] }, 'eager').rules.length, 0, 'a removed rule stays removed');
+  });
+
   test('a rule needs its samples in a row, its cooldown, and facts that are known', () => {
     const rule = { ...defaultPolicy().rules[0], samples: 2, cooldownMin: 10, maxPerTarget: 2 };
     let states = {};
