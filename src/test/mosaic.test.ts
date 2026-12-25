@@ -87,7 +87,8 @@ test('a target setting beats the global one, inherit follows it', () => {
 
 test('crop percentage: a target at 10 % of the frame gets a crop just outside what it needs', () => {
   const opts = { maxFillPct: 25, marginPct: 20 };
-  assert.deepEqual(roiCropPercent(17.7, field, opts), { percent: 22, recommendedPercent: 17.7, fillPct: 10 });
+  assert.deepEqual(roiCropPercent(17.7, field, opts), { arcmin: 24.8, percent: 25, recommendedPercent: 17.7, fillPct: 10 });
+  assert.equal(roiCropPercent(17.7, field, { maxFillPct: 25, marginPct: 100 })?.arcmin, 53.1, '100 % on each side: the target is the middle third');
   assert.equal(roiCropPercent(120, field, opts), null, 'fills the frame already');
   assert.equal(roiCropPercent(undefined, field, opts), null, 'no size in the catalog');
   assert.equal(roiCropPercent(44, { w: 177, h: 45 }, opts), null, 'a crop of 100 % or more is none');
@@ -97,15 +98,15 @@ test('crop request: off by default, on globally or per target, and only from the
   setFrameField(() => field);
   saveSettings({ roiCropEnabled: false });
   addTarget({ name: 'M 27', goalMin: 60 }, '2026-11-09');
-  assert.equal(roiForTarget('M 27'), undefined);
+  assert.deepEqual(roiForTarget('M 27'), {});
   updateTarget('M 27', { roiCrop: 'on' });
-  assert.ok(roiForTarget('M 27')! > 0 && roiForTarget('M 27')! < 40, `got ${roiForTarget('M 27')}`);
+  assert.ok(roiForTarget('M 27').roiCropPercent! > 0 && roiForTarget('M 27').roiCropPercent! < 40, `got ${JSON.stringify(roiForTarget('M 27'))}`);
   updateTarget('M 27', { roiCrop: 'off' });
   saveSettings({ roiCropEnabled: true });
-  assert.equal(roiForTarget('M 27'), undefined, 'the target wins over the global switch');
+  assert.deepEqual(roiForTarget('M 27'), {}, 'the target wins over the global switch');
   updateTarget('M 27', { roiCrop: 'inherit' });
-  assert.ok(roiForTarget('M 27')! > 0);
-  assert.equal(roiForTarget('not a catalog object at all'), undefined);
+  assert.ok(roiForTarget('M 27').roiCropArcmin! > 0);
+  assert.deepEqual(roiForTarget('not a catalog object at all'), {});
   saveSettings({ roiCropEnabled: false });
 });
 
@@ -215,9 +216,10 @@ async function send(q: ProcessingQueue, it: { sent: unknown[] }, o: Parameters<P
 test('the crop percentage is in the processing request, and absent without one', async () => {
   withLibrary(['DWARF_RAW_TELE_M 27_EXP_60_GAIN_60_2026-11-01-22-00-00-000']);
   const a = queue();
-  await send(a.q, a, { sessions: ['DWARF_RAW_TELE_M 27_EXP_60_GAIN_60_2026-11-01-22-00-00-000'], target: 'M 27', roiCropPercent: 18 });
+  await send(a.q, a, { sessions: ['DWARF_RAW_TELE_M 27_EXP_60_GAIN_60_2026-11-01-22-00-00-000'], target: 'M 27', roiCropPercent: 18, roiCropArcmin: 20.1 });
   assert.equal(a.sent[0].via, 'jobs');
   assert.equal(a.sent[0].roi_crop_percent, 18);
+  assert.equal(a.sent[0].roi_crop_arcmin, 20.1);
   const b = queue();
   await send(b.q, b, { sessions: ['DWARF_RAW_TELE_M 27_EXP_60_GAIN_60_2026-11-01-22-00-00-000'], target: 'M 27' });
   assert.equal('roi_crop_percent' in b.sent[0], false);

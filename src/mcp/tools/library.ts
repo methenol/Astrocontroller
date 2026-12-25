@@ -151,8 +151,8 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
       const unique = [...new Set(names)];
       if (!unique.length) throw new Error(target ? `no library sessions of "${target}" (list_library)` : 'give sessions and/or target');
       const targets = [...new Set(unique.map((n) => library.parseSessionFolder(n)?.target ?? n))];
-      const roiCropPercent = roi_crop_percent ?? roiForTarget(target ?? targets[0]);
-      const it = processing.enqueueProcessing({ sessions: unique, target: label ?? target ?? targets[0], profile, kind, origin: 'agent', roiCropPercent });
+      const crop = roi_crop_percent !== undefined ? { roiCropPercent: roi_crop_percent } : roiForTarget(target ?? targets[0]);
+      const it = processing.enqueueProcessing({ sessions: unique, target: label ?? target ?? targets[0], profile, kind, origin: 'agent', ...crop });
       return text({ ...it, note: `${unique.length} session(s) pooled into one image${targets.length > 1 ? ` (folder targets: ${targets.join(', ')})` : ''}` });
     },
   );

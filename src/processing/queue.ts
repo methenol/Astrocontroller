@@ -124,7 +124,7 @@ export class ProcessingQueue {
   }
 
   /** Queue sessions (DWARF_RAW_… folder names in the library; several = one target over several nights). */
-  enqueue(o: { sessions: string[]; target: string; profile?: string; kind?: string; origin?: string; roiCropPercent?: number; mosaic?: MosaicManifest }): ProcessingItem {
+  enqueue(o: { sessions: string[]; target: string; profile?: string; kind?: string; origin?: string; roiCropPercent?: number; roiCropArcmin?: number; mosaic?: MosaicManifest }): ProcessingItem {
     if (!config.studio.url) throw new Error('ASTROPHOTO_URL is not set in .env: processing is off');
     const target = o.target.trim();
     if (!target || target.length > MAX_TARGET_CHARS) throw new Error(`the target name must be 1-${MAX_TARGET_CHARS} characters`);
@@ -145,6 +145,7 @@ export class ProcessingQueue {
       kind: o.kind || 'all',
       origin: o.origin || 'agent',
       ...(o.roiCropPercent ? { roiCropPercent: o.roiCropPercent } : {}),
+      ...(o.roiCropArcmin ? { roiCropArcmin: o.roiCropArcmin } : {}),
       ...(o.mosaic ? { mosaic: o.mosaic } : {}),
       createdAt: Date.now(),
       state: 'waiting',
@@ -324,6 +325,7 @@ export class ProcessingQueue {
           kind: it.kind,
           label: it.sessions.length > 1 ? `${it.target} (${it.sessions.length} sessions)` : it.target,
           ...(it.roiCropPercent ? { roi_crop_percent: it.roiCropPercent } : {}),
+          ...(it.roiCropArcmin ? { roi_crop_arcmin: it.roiCropArcmin } : {}),
         });
     try {
       live();

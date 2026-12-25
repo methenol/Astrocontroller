@@ -676,7 +676,7 @@ Both are off by default and switched on globally (Plan tab, **Settings → Mosai
 
 Panels are planned as squares of the frame's short side unless the scope is in EQ mode and `mosaicCameraAngleDeg` is set (a rectangle only holds its place when its orientation is known); in alt-az the overlap is widened too. Panel-by-panel GoTo is the default on both scopes. `mosaicAllowNative` lets the firmware's own mosaic run when the target fits inside it (Dwarf 3: 1.8 × 1.8 frames, EQ only; Seestar: `mosaic` of `iscope_start_view`); their scale units are not confirmed on hardware, see `devices/README.md`.
 
-**Cropping.** When a target spans at most `roiCropMaxFillPct` of the frame, the processing request carries `roi_crop_percent`: the percentage of the frame's width and height to keep, from the catalog size plus `roiCropMarginPct`, so there is room to frame it tighter afterwards. AstroPhoto Studio does the crop.
+**Cropping.** When a target spans at most `roiCropMaxFillPct` of the frame, the processing request asks AstroPhoto Studio to crop to it. `roiCropMarginPct` is the room on each side, as a share of the target's catalog size: 100 (the default) puts the target in the middle third of the crop's short side, 50 in the middle half, 200 in the middle fifth. The request carries the crop's size on the sky (`roi_crop_arcmin`), so the framing does not change with how much of the stack's edges Studio trimmed, and `roi_crop_percent` as the fallback. When the room asked for does not fit in the frame, the image is not cropped.
 
 ## Validation status
 

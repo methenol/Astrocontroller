@@ -66,7 +66,7 @@ function queueProcessing(s: DeviceSession, failed: FailedFile[], opts: TransferO
   const sessions = pooled.includes(s.folder) ? pooled : [...pooled, s.folder];
   // the files are here whatever happens next: a refusal to queue is reported, it does not fail the transfer
   try {
-    return enqueueProcessing({ sessions, target: s.target, profile: opts.profile, origin: opts.origin === 'ui' ? 'ui-transfer' : 'transfer', roiCropPercent: roiForTarget(s.target) });
+    return enqueueProcessing({ sessions, target: s.target, profile: opts.profile, origin: opts.origin === 'ui' ? 'ui-transfer' : 'transfer', ...roiForTarget(s.target) });
   } catch (err) {
     return `not queued: ${errMsg(err)}`;
   }

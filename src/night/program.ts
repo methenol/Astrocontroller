@@ -124,7 +124,7 @@ export const PlanSettingsSchema = z.object({
   roiCropEnabled: z.boolean(),
   /** request a crop only for targets spanning at most this share of the frame's long side */
   roiCropMaxFillPct: z.number().min(1).max(95),
-  /** how far outside the target's own share of the frame the crop goes, to leave room for reframing */
+  /** the room the crop leaves on each side of the target, as a share of the target's size: 100 = the target in the middle third */
   roiCropMarginPct: z.number().min(0).max(200),
   /** schedule a focus-calibration block (the filter focus offsets) in the first clear, steady stretch until they are settled */
   focusCalibration: z.boolean(),
@@ -163,7 +163,7 @@ export const PLAN_DEFAULTS: PlanSettings = {
   mosaicCameraAngleDeg: null,
   roiCropEnabled: false,
   roiCropMaxFillPct: 25,
-  roiCropMarginPct: 20,
+  roiCropMarginPct: 100,
   focusCalibration: true,
 };
 

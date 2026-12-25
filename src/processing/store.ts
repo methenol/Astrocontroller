@@ -31,6 +31,8 @@ export interface ProcessingItem {
   outputs?: string[];
   /** ask Studio to keep this percentage of the frame's width and height around its centre */
   roiCropPercent?: number;
+  /** the crop's short side on the sky, arcminutes; Studio prefers it to the percentage */
+  roiCropArcmin?: number;
   /** a mosaic project's processing: the sessions per panel go to Studio's mosaic job */
   mosaic?: MosaicManifest;
   message?: string;

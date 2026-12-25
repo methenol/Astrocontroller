@@ -450,7 +450,7 @@ const SETTINGS = [
     ['mosaicAllowNative', "the scope's own mosaic", 'checkbox', { title: 'use the firmware mosaic when the target fits inside it; not confirmed on hardware. Off: always panel by panel' }],
     ['roiCropEnabled', 'crop to the target', 'checkbox', { title: 'ask AstroPhoto Studio to crop targets that are small in the frame (each target can override it)' }],
     ['roiCropMaxFillPct', 'crop targets up to', 'number', { min: 1, max: 95, unit: '% of the frame' }],
-    ['roiCropMarginPct', 'room around the target', 'number', { min: 0, max: 200, unit: '%' }],
+    ['roiCropMarginPct', 'room around the target', 'number', { min: 0, max: 200, unit: '% per side', title: "room on each side of the target, as a share of the target's size: 100 = the target fills the middle third of the crop's short side, 50 = the middle half, 200 = the middle fifth. Applies to images processed from now on" }],
   ]],
   ['Fillers', [
     ['fillerWeight', 'filler value', 'number', { min: 0, max: 1, step: 0.05, title: "a filler's value next to a normal-priority program target (their filter: Find targets)" }],
