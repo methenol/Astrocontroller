@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyFocus, focusFit, focusRecord, judgeSweep, observeSweep, predictFocus, recordCheck, recordPoint, refocusDue, reloadLastFocus, setFocusModelDriver, type FocusModelDriver, type FocusPoint } from '../astro/focus-model/index.js';
+import { applyFocus, focusFit, focusRecord, judgeSweep, observeSweep, predictFocus, recordCheck, recordPoint, recordSweep, refocusDue, reloadLastFocus, setFocusModelDriver, type FocusModelDriver, type FocusPoint } from '../astro/focus-model/index.js';
 import type { FocusSample, FocusSweepResult } from '../media/focus.js';
 import type { StarSharpness } from '../media/focus/sharpness.js';
 import { driverSteps, planObjective } from '../night/procedure.js';
@@ -314,6 +314,46 @@ describe('focus model: apply', () => {
     const d = fakeDriver('test:apply-blocked', { truth: 900 });
     d.blocked = () => 'a stack is collecting';
     await assert.rejects(applyFocus(d), /stack is collecting/);
+  });
+
+  test('a curve still falling at its edge overrules a confident model it measured softer', async () => {
+    const dev = 'test:observe-edge';
+    for (let i = 0; i < 8; i++) recordPoint(point(dev, NIGHT(i % 4), 584 + (i % 3) - 1, { filter: 'VIS', hfrPx: 1.5 }));
+    const d = fakeDriver(dev, { truth: 573, filter: 'VIS', defaults: DWARF_DEF });
+    // 2026-12-25, Dwarf 3, through 10 px: 3.91 px at the model's 584 down to 2.48 at 574, the lowest swept
+    const falling: Array<[number, number]> = [[0, 2.48], [1, 2.55], [2, 2.63], [3, 2.81], [4, 2.9], [5, 3.19], [6, 3.34], [7, 3.41], [8, 3.72], [9, 3.85], [10, 3.91]];
+    const w = await recordSweep(d, sweepOf(574, falling, { edge: true }));
+    assert.equal(w.recorded, false);
+    assert.equal(w.confident, false, w.line);
+    assert.match(w.line, /star_focus center=574/);
+    // an edge that is only noise on a flat curve leaves the model its word
+    const flat = await recordSweep(d, sweepOf(574, falling.map(([x]) => [x, x === 0 ? 1.5 : 1.52]), { edge: true }));
+    assert.equal(flat.confident, true, flat.line);
+  });
+
+  test("the check reads the frame through the sweep's aperture, which sees softness the usual reading hides", async () => {
+    const dev = 'test:apply-wide';
+    for (let i = 0; i < 8; i++) recordPoint(point(dev, NIGHT(i % 4), 580 + (i % 3) - 1, { hfrPx: 1.75, wide: { hfrPx: 2.48, aperturePx: 10 } }));
+    const at = (wide: number) => {
+      const d = fakeDriver(dev, { truth: 580, defaults: DWARF_DEF });
+      const asked: Array<number | undefined> = [];
+      d.measure = async (o) => {
+        asked.push(o?.wideAperturePx);
+        return { ok: true, hfrPx: 1.78, hfrUncertaintyPx: 0.02, starsUsed: 60, wide: { hfrPx: wide, aperturePx: 10, uncertaintyPx: 0.04 }, cautions: [] } as unknown as StarSharpness;
+      };
+      return { d, asked };
+    };
+    const soft = at(3.34);
+    assert.equal((await applyFocus(soft.d)).decision, 'SWEEP');
+    assert.deepEqual(soft.asked, [10, 10]);
+  });
+
+  test('a check as sharp as the last sweep through its aperture passes', async () => {
+    const dev = 'test:apply-wide-ok';
+    for (let i = 0; i < 8; i++) recordPoint(point(dev, NIGHT(i % 4), 580 + (i % 3) - 1, { hfrPx: 1.75, wide: { hfrPx: 2.48, aperturePx: 10 } }));
+    const d = fakeDriver(dev, { truth: 580, defaults: DWARF_DEF });
+    d.measure = async () => ({ ok: true, hfrPx: 1.86, hfrUncertaintyPx: 0.02, starsUsed: 60, wide: { hfrPx: 2.6, aperturePx: 10, uncertaintyPx: 0.04 }, cautions: [] }) as unknown as StarSharpness;
+    assert.equal((await applyFocus(d)).decision, 'FOCUSED');
   });
 
   test('observeSweep records a good sweep and sets aside an artefact, saying why', async () => {

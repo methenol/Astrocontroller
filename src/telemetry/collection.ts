@@ -8,6 +8,7 @@
  * quality engine's probes, the sky and seeing samples and the focus sweeps have stores of their
  * own; collectionHistory() puts them all on one time line.
  */
+import { headerTime } from '../util/frame-time.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
@@ -104,11 +105,9 @@ export function recordReading(r: { [K in keyof CollectionReading]?: CollectionRe
   }
 }
 
-/** When a sub was taken: its header's DATE-OBS (UTC), as acquisition/measure.ts reads it. */
+/** When a sub was taken: its header's DATE-OBS (util/frame-time.ts), else when it was captured. */
 export function frameTime(img: Pick<FloatImage, 'header' | 'capturedAt'>): number {
-  const d = img.header?.['DATE-OBS'];
-  const t = typeof d === 'string' && d.trim() ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(d.trim()) ? d.trim() : `${d.trim()}Z`) : Number.NaN;
-  return Number.isFinite(t) ? t : (img.capturedAt ?? Date.now());
+  return headerTime(img.header) ?? img.capturedAt ?? Date.now();
 }
 
 export interface LookedSub {

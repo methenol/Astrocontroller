@@ -117,6 +117,8 @@ export interface StarSharpness {
   starsDetected: number;
   saturatedStars: number;
   aperturePx: number;
+  /** the same frame read through a sweep's common aperture, when one was asked for (measureTele) */
+  wide?: { hfrPx: number; aperturePx: number; uncertaintyPx: number };
   arcsecPerPx?: number;
   background: number;
   noiseSigma: number;

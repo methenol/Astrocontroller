@@ -20,6 +20,7 @@ import { logger, errMsg } from '../log.js';
 import { deviceLibrary, setDefaultDeviceLibrary } from './device-library.js';
 import { dwarfLibrary } from '../drivers/dwarf/library.js';
 import { sameFilter } from '../astro/acquisition/devices.js';
+import { findObject, gotoLabel, objectKey } from '../astro/catalog.js';
 
 setDefaultDeviceLibrary(() => dwarfLibrary);
 
@@ -111,10 +112,11 @@ function librarySessions(): DeviceSession[] {
   return entries.filter((d) => d.isDirectory()).map((d) => parseSessionFolder(d.name)).filter((s): s is DeviceSession => !!s);
 }
 
-/** Library sessions of one target (the target name in the folder), optionally one camera, oldest first. */
+/** Library sessions of one target (by any of its names: a C 49 folder and an NGC 2237 one are both the Rosette), optionally one camera, oldest first. */
 export function librarySessionsFor(target: string, camera?: 'tele' | 'wide'): string[] {
+  const key = objectKey(target);
   return librarySessions()
-    .filter((s) => s.target === target && (!camera || s.camera === camera))
+    .filter((s) => objectKey(s.target) === key && (!camera || s.camera === camera))
     .sort(oldestFirst)
     .map((s) => s.folder);
 }
@@ -176,8 +178,9 @@ export function librarySessionsLike(folder: string): string[] {
   if (!me) return [];
   const device = sessionDevice(folder);
   const filter = sessionFilter(folder);
+  const key = objectKey(me.target);
   return librarySessions()
-    .filter((s) => s.target === me.target && s.camera === me.camera && sessionDevice(s.folder) === device && sameFilter(sessionFilter(s.folder), filter))
+    .filter((s) => objectKey(s.target) === key && s.camera === me.camera && sessionDevice(s.folder) === device && sameFilter(sessionFilter(s.folder), filter))
     .sort(oldestFirst)
     .map((s) => s.folder);
 }
@@ -209,7 +212,7 @@ export interface LibrarySession {
 
 /** Summary of what's in the library: sessions (DWARF_RAW_… / SEESTAR_RAW_… folders) grouped by target. */
 export function listLibrary(): Array<{ target: string; sessions: LibrarySession[] }> {
-  const byTarget = new Map<string, LibrarySession[]>();
+  const byTarget = new Map<string, { names: Set<string>; sessions: LibrarySession[] }>();
   for (const s of librarySessions()) {
     let files: string[];
     try {
@@ -219,9 +222,16 @@ export function listLibrary(): Array<{ target: string; sessions: LibrarySession[
       continue;
     }
     const rejected = files.filter((f) => f.startsWith('failed_')).length;
-    const list = byTarget.get(s.target) ?? [];
-    list.push({ name: s.folder, camera: s.camera, lights: files.length - rejected, rejected, startedAt: s.startedAt });
-    byTarget.set(s.target, list);
+    const key = objectKey(s.target);
+    const group = byTarget.get(key) ?? { names: new Set<string>(), sessions: [] };
+    group.names.add(s.target);
+    group.sessions.push({ name: s.folder, camera: s.camera, lights: files.length - rejected, rejected, startedAt: s.startedAt });
+    byTarget.set(key, group);
   }
-  return [...byTarget.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([target, sessions]) => ({ target, sessions: sessions.sort(oldestFirst) }));
+  // folders under several names go by the one GoTo gives the object, when it is among them
+  const nameOf = ([key, g]: [string, { names: Set<string> }]) => {
+    const o = g.names.size > 1 ? findObject(key) : null;
+    return o && g.names.has(gotoLabel(o)) ? gotoLabel(o) : [...g.names][0]!;
+  };
+  return [...byTarget.entries()].map((e) => ({ target: nameOf(e), sessions: e[1].sessions.sort(oldestFirst) })).sort((a, b) => a.target.localeCompare(b.target));
 }

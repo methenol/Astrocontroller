@@ -545,10 +545,13 @@ export class Autopilot extends SafeEmitter {
   private async sample(kind: 'check' | 'sample', s: Situation, signal: AbortSignal): Promise<{ out: Outcome; line?: string; image?: string }> {
     const run = this.memory.target;
     const rejecting = s.checks?.rejecting ?? null;
-    const subs = await this.d.device.subs(signal).catch((e) => {
-      log.debug(`autopilot: subs not read: ${errMsg(e)}`);
-      return null;
-    });
+    const read = () =>
+      this.d.device.subs(signal).catch((e) => {
+        if (!signal.aborted) log.info(`autopilot: subs not read: ${errMsg(e)}`);
+        return null;
+      });
+    // once more: a fetch that failed on the link says nothing about the sky
+    const subs = (await read()) ?? (signal.aborted ? null : await read());
     const key = run && `${run.key}/${run.settings.filter}/${run.settings.subS}/${run.settings.gain ?? ''}`;
     if (key && subs && this.baseline?.key !== key) this.baseline = { key, stars: subs.stars, hfrPx: subs.hfrPx, flux: subs.flux ?? null, hfrMeter: subs.hfrMeter, light: subs.light, field: subs.field };
     // the full check reads raw subs: the first one, and whenever most frames are being rejected
@@ -557,8 +560,8 @@ export class Autopilot extends SafeEmitter {
     const r = evaluateRules(s.policy.rules, facts, this.rules, { now: this.now(), target: run?.key ?? null });
     this.rules = r.states;
     this.fired = [...this.fired.filter((f) => !r.fired.some((x) => x.id === f.id)), ...r.fired];
-    const line = [subs ? `${subs.stars ?? '?'} stars, HFR ${subs.hfrPx?.toFixed(1) ?? '?'} px${facts.transparencyPct !== undefined ? `, star brightness ${Math.round(facts.transparencyPct)}% of the first subs` : ''}${facts.effectivePct !== undefined ? `, worth ${facts.effectivePct}% of this field's best` : ''}${facts.driftPx !== undefined ? `, drift ${facts.driftPx} px per sub` : ''}` : '', calls.map((c) => c.call).join(', '), rejecting ? `${rejecting.rejected} of ${rejecting.frames} rejected${calls.some((c) => c.call === 'TRACKING') ? ` (trails; ${trailCause(s.weather).why})` : ''}` : '', r.fired.length ? `rule: ${r.fired.map((x) => x.name).join('; ')}` : ''].filter(Boolean).join('; ');
-    return { out: { ok: true, calls, rejecting, transparencyPct: facts.transparencyPct }, line, image: subs?.image };
+    const line = [subs ? `${subs.stars ?? '?'} stars, HFR ${subs.hfrPx?.toFixed(1) ?? '?'} px${facts.transparencyPct !== undefined ? `, star brightness ${Math.round(facts.transparencyPct)}% of the first subs` : ''}${facts.effectivePct !== undefined ? `, worth ${facts.effectivePct}% of this field's best` : ''}${facts.driftPx !== undefined ? `, drift ${facts.driftPx} px per sub` : ''}` : 'the subs could not be read', calls.map((c) => c.call).join(', '), rejecting ? `${rejecting.rejected} of ${rejecting.frames} rejected${calls.some((c) => c.call === 'TRACKING') ? ` (trails; ${trailCause(s.weather).why})` : ''}` : '', r.fired.length ? `rule: ${r.fired.map((x) => x.name).join('; ')}` : ''].filter(Boolean).join('; ');
+    return { out: { ok: true, calls, rejecting, transparencyPct: facts.transparencyPct, unread: !subs }, line, image: subs?.image };
   }
 
   private factsOf(s: Situation, subs: SubStats | null): Facts {

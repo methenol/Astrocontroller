@@ -333,3 +333,21 @@ describe('StackTracker when the scope stacks at another exposure than assumed', 
     assert.ok(!tr.info.tele.currentCount, `currentCount ${tr.info.tele.currentCount}`);
   });
 });
+
+test('a stack first seen under way is not judged on its first count (a reconnect, 2026-12-26)', () => {
+  let now = Date.UTC(2026, 11, 26, 5, 17);
+  const seen: string[] = [];
+  const tr = new StackTracker(() => now, () => 90);
+  tr.on('health', (_c: CameraName, h: StackHealth) => seen.push(h.verdict));
+  const say = (d: Record<string, unknown>) => tr.onNotification('teleStackingProgress', d, now);
+  tr.onNotification('teleStackingState', { state: 1 }, now);
+  say({ currentCount: 29, totalCount: 999 });
+  say({ updateType: 1, stackedCount: 28 });
+  assert.ok(!seen.includes('rejecting'), seen.join());
+  // one that keeps nothing is still caught at the next frames
+  for (let k = 30; k < 34; k++) {
+    now += 90e3;
+    say({ currentCount: k });
+  }
+  assert.ok(seen.includes('rejecting'), seen.join());
+});

@@ -184,13 +184,15 @@ async function restoreShot(dwarf: Dwarf, hub: StreamHub, s: Shot, done: ShotChan
 }
 
 /** One full tele still at the shot's settings, scored. */
-async function shootStill(dwarf: Dwarf, hub: StreamHub, s: Shot, crop?: Crop): Promise<{ img: FloatImage; sharp: StarSharpness }> {
+async function shootStill(dwarf: Dwarf, hub: StreamHub, s: Shot, crop?: Crop): Promise<{ img: FloatImage; sharp: StarSharpness; file: Buffer; label: string }> {
   if (s.effExp !== null && s.effExp >= 1) hub.camera('tele').expectPause(s.effExp * 1000 + STILL_OVERHEAD_MS);
   const item = await dwarf.takePhoto('tele');
   if (!item) throw new Error('the tele produced no still for the focus measurement (camera service hung? check telescope_status health)');
-  const img = await decode(await fetchFile(item.filePath), `tele focus still ${s.effExp ?? 'current'}s (${item.filePath})`);
+  const file = await fetchFile(item.filePath);
+  const label = `tele focus still ${s.effExp ?? 'current'}s (${item.filePath})`;
+  const img = await decode(file, label);
   img.capturedAt = item.modificationTime * 1000;
-  return { img, sharp: starSharpness(img, { crop }) };
+  return { img, sharp: starSharpness(img, { crop }), file, label };
 }
 
 /**
@@ -207,7 +209,7 @@ let lastSweepShot: { filter: string; exposureS?: number; gain?: number } | null 
  * exposure when it is not already on one, since a long exposure writes star trails into the reading.
  * The settings are restored afterwards, so a night's imaging settings survive a focus check.
  */
-export async function measureTele({ dwarf, hub }: FocusDeps, o: { exposureS?: number; gain?: number; crop?: Crop } = {}): Promise<{ sharp: StarSharpness; img: FloatImage; settings: string }> {
+export async function measureTele({ dwarf, hub }: FocusDeps, o: { exposureS?: number; gain?: number; crop?: Crop; wideAperturePx?: number } = {}): Promise<{ sharp: StarSharpness; img: FloatImage; settings: string }> {
   // checked before anything is changed: a refusal half way would leave the gain behind
   dwarf.assertNoOperation('a focus measurement');
   dwarf.assertCameraFree('tele', 'a focus measurement');
@@ -219,6 +221,10 @@ export async function measureTele({ dwarf, hub }: FocusDeps, o: { exposureS?: nu
     try {
       await setShot(dwarf, s, done);
       const { img, sharp } = await shootStill(dwarf, hub, s, o.crop);
+      if (o.wideAperturePx !== undefined && sharp.ok && sharp.aperturePx < o.wideAperturePx) {
+        const w = starSharpness(img, { crop: o.crop, aperturePx: o.wideAperturePx });
+        if (w.ok) sharp.wide = { hfrPx: w.hfrPx, aperturePx: w.aperturePx, uncertaintyPx: w.hfrUncertaintyPx };
+      }
       const at = Date.now();
       sharp.cautions.push(...s.notes, ...filterNotes(s.filter, s.effExp, dwarf.isTracking()));
       // Every open web UI sees the last reading, not just the one that asked for it.
@@ -266,7 +272,10 @@ export interface FocusSweepOptions {
 export interface FocusSample {
   position: number;
   score: number;
+  /** the median HFR the positions are compared by: through one aperture for the whole sweep where that worked */
   hfrPx: number;
+  /** the HFR of the usual single-frame reading (star_sharpness), when `hfrPx` is through the sweep's own aperture */
+  readingHfrPx?: number;
   hfrArcsec?: number;
   arcsecPerPx?: number;
   hfrUncertaintyPx: number;
@@ -287,6 +296,8 @@ export interface FocusSweepResult {
   fittedPosition?: number;
   /** the sharpest sample was the first or last one: the optimum may lie outside the range swept */
   bestAtEdge: boolean;
+  /** the aperture every position was compared through, when the sweep read them all through one */
+  aperturePx?: number;
   /** percent the median HFR tightened from the start sample to the best one (negative = it grew) */
   improvementPct: number;
   verdict: string;
@@ -296,6 +307,66 @@ export interface FocusSweepResult {
   arcsecPerPx?: number;
   /** the verification frame at the final position, for the caller to show */
   finalImage?: FloatImage;
+}
+
+/**
+ * A sweep's common aperture: this many times the one its sharpest frame was read through, the widest
+ * that still keeps COMMON_STARS of the stars. Wider tells a soft star better but gathers more sky:
+ * 2026-12-25 the Dwarf 3's frames kept all 60 stars at twice the aperture, the Dwarf mini's fell from
+ * 60 to ~24 and their readings scattered by more than the curve, where 1.6 times it kept ~57.
+ */
+const COMMON_APERTURES = [2, 1.6, 1.3];
+const COMMON_STARS = 0.6;
+
+/** One position's stills, kept for the second reading. */
+export interface SweepFrames {
+  sample: FocusSample;
+  aperturePx: number;
+  read: (aperturePx: number) => Promise<StarSharpness[]>;
+}
+
+/**
+ * Read a sweep's frames again, all through one aperture wide enough for soft stars, and put those
+ * readings in the samples. A single frame's reading sizes its aperture by the radius it measures
+ * inside that same aperture, so a slightly soft star, its light spread past the circle, still reads
+ * as fitting it: 2026-12-25, Dwarf 3, the stills from 580 down to 574 read 1.73-1.92 px through 5 px
+ * and the noise chose 578, where through 10 px they fall 3.34 → 2.48 px without a break (the night's
+ * subs were sharper at 574 too). Frames so soft that they needed a wider aperture keep their reading:
+ * it is larger than any through the common one, and they are not near the best.
+ * Returns the aperture used, or null when it left too few readings (the samples are then untouched).
+ */
+export async function commonReading(frames: SweepFrames[]): Promise<number | null> {
+  const ok = frames.filter((f) => !f.sample.error && f.sample.hfrPx > 0);
+  if (ok.length < 3) return null;
+  const sharpest = ok.reduce((a, b) => (b.sample.hfrPx < a.sample.hfrPx ? b : a));
+  for (const times of COMMON_APERTURES) {
+    const aperture = Math.round(times * sharpest.aperturePx);
+    if (aperture <= sharpest.aperturePx) break;
+    if (await readThrough(ok, aperture)) return aperture;
+  }
+  return null;
+}
+
+/** Every frame through one aperture, into the samples; false (nothing changed) when a frame does not read or too many stars are lost. */
+async function readThrough(frames: SweepFrames[], aperture: number): Promise<boolean> {
+  const read: Array<{ sample: FocusSample; usable: StarSharpness[] }> = [];
+  for (const f of frames) {
+    if (f.aperturePx >= aperture) continue;
+    const usable = (await f.read(aperture)).filter((x) => x.ok);
+    // a frame the wide aperture cannot read has no number to compare with the others'
+    if (!usable.length) return false;
+    read.push({ sample: f.sample, usable });
+  }
+  const kept = median(read.map((r) => Math.max(...r.usable.map((x) => x.starsUsed)) / Math.max(1, r.sample.stars)));
+  if (kept < COMMON_STARS) return false;
+  for (const { sample, usable } of read) {
+    sample.readingHfrPx = sample.hfrPx;
+    sample.hfrPx = round(median(usable.map((x) => x.hfrPx)), 2);
+    sample.hfrUncertaintyPx = round(median(usable.map((x) => x.hfrUncertaintyPx)), 2);
+    if (sample.arcsecPerPx) sample.hfrArcsec = round(sample.hfrPx * sample.arcsecPerPx, 2);
+    sample.score = Math.round(1000 / (sample.hfrArcsec ?? sample.hfrPx));
+  }
+  return true;
 }
 
 /** Options that cannot describe a sweep are refused before the focuser moves. */
@@ -430,19 +501,22 @@ async function sweep(deps: FocusDeps, o: FocusSweepOptions): Promise<FocusSweepR
 
   const shoot = () => shootStill(dwarf, hub, shot, o.crop);
 
-  const sampleAt = async (position: number): Promise<{ sample: FocusSample; image?: FloatImage }> => {
+  const frames: SweepFrames[] = [];
+  const sampleAt = async (position: number): Promise<{ sample: FocusSample; image?: FloatImage; frames: SweepFrames }> => {
     const t0 = Date.now();
     const reached = await dwarf.focusTo(position);
     await sleep(o.settleMs ?? DEFAULT_SETTLE_MS);
-    const frames: StarSharpness[] = [];
+    const readings: StarSharpness[] = [];
+    const files: Array<{ file: Buffer; label: string }> = [];
     let image: FloatImage | undefined;
     for (let i = 0; i < repeats; i++) {
-      const { img, sharp } = await shoot();
+      const { img, sharp, file, label } = await shoot();
       image = img;
-      frames.push(sharp);
+      readings.push(sharp);
+      files.push({ file, label });
     }
-    const usable = frames.filter((f) => f.ok);
-    if (!usable.length) throw new Error(frames[0]?.blocking ?? 'the frame gave no focus reading');
+    const usable = readings.filter((f) => f.ok);
+    if (!usable.length) throw new Error(readings[0]?.blocking ?? 'the frame gave no focus reading');
     const hfrPx = median(usable.map((f) => f.hfrPx));
     const hfrArcsec = usable[0].hfrArcsec !== undefined ? median(usable.map((f) => f.hfrArcsec!)) : undefined;
     const sample: FocusSample = {
@@ -457,7 +531,13 @@ async function sweep(deps: FocusDeps, o: FocusSweepOptions): Promise<FocusSweepR
       seconds: +((Date.now() - t0) / 1000).toFixed(1),
       cautions: [...new Set(usable.flatMap((f) => f.cautions))],
     };
-    return { sample, image };
+    // the files, not the pictures: a decoded still is 100 MB
+    const read = async (aperturePx: number) => {
+      const out: StarSharpness[] = [];
+      for (const f of files) out.push(starSharpness(await decode(f.file, f.label), { crop: o.crop, aperturePx }));
+      return out;
+    };
+    return { sample, image, frames: { sample, aperturePx: median(usable.map((f) => f.aperturePx)), read } };
   };
 
   try {
@@ -466,7 +546,9 @@ async function sweep(deps: FocusDeps, o: FocusSweepOptions): Promise<FocusSweepR
     for (let i = 0; i < total; i++) {
       let sample: FocusSample;
       try {
-        ({ sample } = await sampleAt(positions[i]));
+        const taken = await sampleAt(positions[i]);
+        sample = taken.sample;
+        frames.push(taken.frames);
       } catch (err) {
         if (i === 0 || samples.every((s) => s.error)) {
           throw new Error(`star focus could not measure ${positions[i]}: ${errMsg(err)} — check the sky (sky_check) and the camera health`);
@@ -493,6 +575,8 @@ async function sweep(deps: FocusDeps, o: FocusSweepOptions): Promise<FocusSweepR
       }
     }
 
+    const aperture = await commonReading(frames);
+    if (aperture !== null) notes.push(`all positions compared through one ${aperture} px aperture`);
     const measured = samples.filter((s) => !s.error).sort((a, b) => a.position - b.position);
     if (measured.length < 3) {
       throw new Error(`star focus got readings at only ${measured.length} of ${samples.length} positions: ${samples.find((s) => s.error)?.error ?? 'no stars'}`);
@@ -526,6 +610,15 @@ async function sweep(deps: FocusDeps, o: FocusSweepOptions): Promise<FocusSweepR
     let finalImage: FloatImage | undefined;
     try {
       const done = await sampleAt(finalPosition);
+      if (aperture !== null && done.frames.aperturePx < aperture) {
+        const wide = (await done.frames.read(aperture)).filter((x) => x.ok);
+        if (wide.length) {
+          done.sample.readingHfrPx = done.sample.hfrPx;
+          done.sample.hfrPx = round(median(wide.map((x) => x.hfrPx)), 2);
+          if (done.sample.arcsecPerPx) done.sample.hfrArcsec = round(done.sample.hfrPx * done.sample.arcsecPerPx, 2);
+          done.sample.score = Math.round(1000 / (done.sample.hfrArcsec ?? done.sample.hfrPx));
+        }
+      }
       final = done.sample;
       finalImage = done.image;
       finalPosition = done.sample.position;
@@ -556,6 +649,7 @@ async function sweep(deps: FocusDeps, o: FocusSweepOptions): Promise<FocusSweepR
       final,
       fittedPosition,
       bestAtEdge,
+      aperturePx: aperture ?? undefined,
       improvementPct: +improvementPct.toFixed(1),
       verdict,
       notes,

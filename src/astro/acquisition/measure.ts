@@ -15,6 +15,7 @@
  *   through K and the optics to mag/arcsec² (advise.ts's electron model run backwards).
  * - Clip level: the frame's maximum when enough pixels sit on it (saturated star cores).
  */
+import { headerTime } from '../../util/frame-time.js';
 import { readFits } from '../../media/fits.js';
 import { calibrationGains, rawChannels, toSensorScale, type ByColour } from '../../media/raw-scale.js';
 import { median } from '../../util/stats.js';
@@ -73,8 +74,6 @@ export function readRaw(buf: Buffer, name: string): RawFrame {
   const f = readFits(buf);
   if (f.rgb) throw new Error(`${name} is a colour (RGB) image, not a raw sub: measurements need the camera's raw mosaic`);
   const h = f.header;
-  const date = str(h['DATE-OBS']);
-  const at = date ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(date) ? date : `${date}Z`) : NaN;
   const ra = num(h.RA);
   const type = `${str(h.IMAGETYP) ?? ''} ${name}`.toLowerCase();
   return {
@@ -87,7 +86,7 @@ export function readRaw(buf: Buffer, name: string): RawFrame {
     exposureS: num(h.EXPTIME) ?? num(h.EXPOSURE),
     gain: num(h.GAIN),
     tempC: num(h['CCD-TEMP']) ?? num(h['DET-TEMP']),
-    at: Number.isFinite(at) ? at : undefined,
+    at: headerTime(h),
     // ZWO and DWARFLAB both write RA in degrees
     raHours: ra !== undefined ? ra / 15 : undefined,
     decDeg: num(h.DEC),
@@ -175,6 +174,37 @@ export function frameStats(fr: RawFrame, o: { crop?: number; clipAdu?: number } 
   };
 }
 
+/** Pixels further than this many σ out (hot pixels, stars) are left out of a noise. */
+const NOISE_CLIP = 4;
+
+/**
+ * The standard deviation of a sample without its outliers. A median absolute deviation of whole ADU is a
+ * whole number: at the Dwarf mini's 3-4 ADU of noise it can only answer 2.97, 4.45, 5.93 (1.05 apart per
+ * pair), and a sub length was chosen on those steps (2026-12-26).
+ */
+export function clippedSd(xs: ArrayLike<number>): number {
+  const v = Array.from(xs);
+  if (v.length < 2) return 0;
+  const m = median(v);
+  let sigma = Math.max(1, median(v.map((x) => Math.abs(x - m))) * MAD_SIGMA);
+  for (let pass = 0; pass < 8; pass++) {
+    let n = 0;
+    let s1 = 0;
+    let s2 = 0;
+    for (const x of v) {
+      const d = x - m;
+      if (Math.abs(d) > NOISE_CLIP * sigma) continue;
+      n++;
+      s1 += d;
+      s2 += d * d;
+    }
+    const next = n > 1 ? Math.sqrt(Math.max(0, s2 / n - (s1 / n) ** 2)) : 0;
+    if (Math.abs(next - sigma) < 0.001 || next === 0) return next;
+    sigma = next;
+  }
+  return sigma;
+}
+
 /** Noise of the difference of two frames of the same kind, per frame (ADU): read noise for darks. */
 export function pairSigma(a: RawFrame, b: RawFrame): number {
   if (a.width !== b.width || a.height !== b.height) throw new Error(`${a.name} and ${b.name} differ in size`);
@@ -182,8 +212,7 @@ export function pairSigma(a: RawFrame, b: RawFrame): number {
   const step = Math.max(2, Math.floor(Math.sqrt((a.width * a.height) / 4 / TARGET_SAMPLES)) * 2);
   const diff: number[] = [];
   for (let y = py; y < a.height; y += step) for (let x = px; x < a.width; x += step) diff.push(a.data[y * a.width + x] - b.data[y * a.width + x]);
-  const m = median(diff);
-  return (median(diff.map((v) => Math.abs(v - m))) * MAD_SIGMA) / Math.SQRT2;
+  return clippedSd(diff) / Math.SQRT2;
 }
 
 /** The clip level a set of frames shows: the highest maximum that enough pixels share. */

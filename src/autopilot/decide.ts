@@ -34,6 +34,8 @@ const TRAILS_INFERRED = 3;
 /** a stack that keeps ending within this long is not started again and again */
 const SHORT_STACK_MS = 10 * MIN;
 const MAX_SHORT_STACKS = 3;
+/** GoTos made on one target because the tracking had ended: past these the report is not believed */
+const MAX_TRACKING_GOTOS = 3;
 /**
  * The target's light is gone below this share of what its first subs had. Over 35 Dwarf 3 sessions it
  * stayed above 43% in all but four, which fell to 8–31% and stayed there; the star count did not move.
@@ -78,6 +80,8 @@ export interface TargetRun {
   retracked: boolean;
   /** stacks in a row that ended by themselves soon after they started */
   shortStacks: number;
+  /** GoTos made because the scope had stopped tracking */
+  trackingGotos?: number;
   /** worked by the firmware's own mosaic: the project it runs */
   native: string | null;
   lastSampleAt: number | null;
@@ -271,8 +275,12 @@ export function decide(s: Situation, m: Memory): Step {
   if (run.failures === 2 && !run.recovered) return { do: 'recover', why: `${run.at} failed twice` };
   if (run.lookAgainAt !== null && now < run.lookAgainAt) return { do: 'idle', why: 'the target was hidden; looking again before saying why', until: run.lookAgainAt };
 
-  // every step but collecting is for a scope that is not stacking
-  if (snap.stacking && run.at !== 'collect') return { do: 'stop', then: run.at, why: run.at === 'start' ? 'collecting again with other settings' : run.at === 'look' && run.goneLooked ? 'the subs get next to nothing from the target: is it still in view?' : `before the ${run.at}` };
+  // a Dwarf's test cohorts are small stacks: the measurement's own, not one in its way (both Dwarfs stopped every measurement seconds in, 2026-12-25)
+  const measuring = run.at === 'quality-wait' && s.quality?.status === 'running';
+  // every other step but collecting is for a scope that is not stacking
+  if (snap.stacking && run.at !== 'collect' && !measuring) return { do: 'stop', then: run.at, why: run.at === 'start' ? 'collecting again with other settings' : run.at === 'look' && run.goneLooked ? 'the subs get next to nothing from the target: is it still in view?' : `before the ${run.at}` };
+  // subs of a scope that no longer follows the sky are all trails: nothing is shot before a new GoTo (Dwarf mini, 2026-12-25 23:36)
+  if (trackingLost(snap, run) && (run.at === 'start' || run.at === 'quality')) return { do: 'goto', goto: run.goto, settings: run.settings, run: { ...run, trackingGotos: (run.trackingGotos ?? 0) + 1 }, why: 'the tracking has ended: back to the target before anything is shot' };
   if (run.shortStacks >= MAX_SHORT_STACKS) return { do: 'hold', key: run.key, cause: 'other', why: `the stack ended by itself ${run.shortStacks} times in a row` };
 
   switch (run.at) {
@@ -308,9 +316,13 @@ function errand(s: Situation, m: Memory): Step {
   return s.snap.connected ? { do: 'disconnect', why: 'the night is copied' } : { do: 'idle', why: 'the roof is closed' };
 }
 
+const trackingLost = (snap: ScopeSnapshot, run: TargetRun): boolean => snap.tracking === false && (run.trackingGotos ?? 0) < MAX_TRACKING_GOTOS;
+
 function collect(s: Situation, m: Memory, run: TargetRun): Step {
   const { snap, now, policy } = s;
   if (!snap.stacking) return { do: 'look', why: 'the stack ended by itself: is the sky still there?' };
+  // the report and a sub the scope refused, both: a stack that is going well is not stopped on a report alone
+  if (snap.rejected > 0 && trackingLost(snap, run)) return { do: 'stop', then: 'goto', why: 'the tracking has ended and the subs are refused: back to the target' };
   if (!run.firstChecked && snap.stacked >= FIRST_CHECK_SUBS) return { do: 'check', why: `first ${FIRST_CHECK_SUBS} subs` };
   if (s.checks?.focus === 'due') return { do: 'stop', then: 'focus', why: `refocus: ${s.checks.focusWhy ?? 'due'}` };
   const last = run.lastSampleAt ?? run.startedAt ?? now;
@@ -345,6 +357,8 @@ export type Outcome =
       rejecting?: { rejected: number; frames: number } | null;
       /** the stars' brightness against the target's first subs, where raw subs were read */
       transparencyPct?: number;
+      /** sample: the subs could not be read, so the stars' brightness is not known */
+      unread?: boolean;
       /** adopt: the run the found stack belongs to */
       run?: TargetRun;
     };
@@ -489,7 +503,10 @@ export function reduce(m: Memory, step: Step, out: Outcome, o: { now: number; po
       Object.assign(patch, afterCheck(run, out.calls ?? [], step.do === 'check', out.rejecting ?? null, o.weather ?? null, out.transparencyPct));
       if (!patch.at) {
         const gone = lightGone(out, o.weather ?? null) ? run.gone + 1 : 0;
-        if (gone === 0) Object.assign(patch, { gone: 0, goneLooked: false });
+        // unread is no news: it neither adds to the suspicion nor clears it (2026-12-26, a covered target
+        // at 15% of its light: the one failed read counted as a clear sky)
+        if (gone === 0 && out.unread) patch.gone = run.gone;
+        else if (gone === 0) Object.assign(patch, { gone: 0, goneLooked: false });
         else if (gone >= GONE_SAMPLES && !run.goneLooked) Object.assign(patch, { at: 'look', gone: 0, goneLooked: true });
         else patch.gone = gone;
       }
@@ -501,7 +518,7 @@ export function reduce(m: Memory, step: Step, out: Outcome, o: { now: number; po
         next.target = null;
         next.transferDue = true;
       }
-      else set({ at: step.then, focused: step.then === 'focus' || step.then === 'goto' ? false : (run?.focused ?? false), sweeps: 0, recentres: 0 });
+      else set({ at: step.then, focused: step.then === 'focus' || step.then === 'goto' ? false : (run?.focused ?? false), sweeps: 0, recentres: 0, ...(step.then === 'goto' ? { trackingGotos: (run?.trackingGotos ?? 0) + (m.target?.at === 'collect' ? 1 : 0) } : {}) });
       break;
     case 'hold': {
       const failed = m.failedTargets.includes(step.key) || step.skip ? m.failedTargets : [...m.failedTargets, step.key];

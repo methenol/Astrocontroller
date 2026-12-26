@@ -338,6 +338,21 @@ export function initialPoints(i: Pick<QualityInput, 'rig' | 'filterMode' | 'mode
   return pts.sort((a, b) => filters.indexOf(a.filter) - filters.indexOf(b.filter) || a.gain - b.gain || a.subS - b.subS);
 }
 
+/** The points that measure one filter of the target never measured on it: its sub length and the ones either side, as many as a comparison needs to find its best. */
+function filterPoints(i: Pick<QualityInput, 'rig' | 'model'>, filter: string, compared: string[]): ProbePoint[] {
+  const { rig, model } = i;
+  const own = filterName(rig, model.settings.filter) === filter;
+  const alt = own ? undefined : model.alternatives.find((a) => filterName(rig, a.filter) === filter);
+  const gain = model.settings.gain;
+  const subs = offered(rig, gain);
+  const wanted = alt?.subS ?? model.settings.subS;
+  const t = subs.includes(wanted) ? wanted : (subs.find((x) => x >= wanted) ?? subs[subs.length - 1]);
+  if (t === undefined) return [];
+  const { below, above } = neighbours(subs, t);
+  const others = compared.filter((f) => f !== filter).join(', ');
+  return [t, below, above].flatMap((subS, k) => (subS === undefined ? [] : [{ filter, gain, subS, why: k ? `${filter} at a second sub length` : `${filter} not measured on this target yet: nothing to compare ${others} with` }]));
+}
+
 interface Group {
   filter: Rig['filters'][number];
   gain: number;
@@ -728,10 +743,20 @@ export function solveQuality(i: QualityInput): QualityAnswer {
   const invalidList = invalid.map((s) => ({ filter: s.filter, gain: s.gain, subS: s.subS, why: s.gapWhy! }));
   const setInfo = { at: set[set.length - 1].at, points: set.length, valid: valid.length, invalid: invalidList, sittings: sits.length };
   const budgetLeft = maxPoints - used;
+  // the filters are chosen by comparison: while one was never measured there is none, and what would measure it comes first
+  const unmeasuredFilters = wantedFilters.filter((fName) => !everMeasured.has(fName));
+  const comparing = wantedFilters.length > 1 && unmeasuredFilters.length > 0;
+  const missingPoints = !comparing
+    ? []
+    : unmeasuredFilters
+        .flatMap((f) => filterPoints(i, f, wantedFilters))
+        .filter((p) => !retried.has(pointKey(p, rig)))
+        .map((p) => (testedKeys.has(pointKey(p, rig)) ? { ...p, retry: true, why: `again: ${invalidList.find((x) => same(x, p, rig))?.why ?? 'no usable cohort'}` } : p))
+        .slice(0, Math.max(0, budgetLeft));
   if (!scored.length || scored.every((c) => c.merit <= 0)) {
     // nothing usable: every cohort was a gap — shoot the model's points again, once
     const again = initialPoints(i).filter((p) => !retried.has(pointKey(p, rig))).slice(0, Math.max(0, budgetLeft)).map((p) => ({ ...p, retry: true, why: `again: ${invalidList.find((x) => same(x, p, rig))?.why ?? 'no usable cohort'}` }));
-    return { status: again.length ? 'more' : 'unsolvable', settings: null, points: again, why: [`no cohort of the set saw the sky (${invalidList.map((x) => `${x.filter} ${x.subS}s: ${x.why}`).join('; ') || 'none valid'})`], table: [], moon: null, set: setInfo, budget: { used, max: maxPoints } };
+    return { status: comparing ? 'needed' : again.length ? 'more' : 'unsolvable', settings: null, points: again, why: [`no cohort of the set saw the sky (${invalidList.map((x) => `${x.filter} ${x.subS}s: ${x.why}`).join('; ') || 'none valid'})`], table: [], moon: null, set: setInfo, budget: { used, max: maxPoints }, unmeasuredFilters };
   }
 
   // the other filters stand in the table as the target's choice rates them (the standard night), not tonight's Moon
@@ -746,9 +771,20 @@ export function solveQuality(i: QualityInput): QualityAnswer {
       return f === choice.filter || !(top > 0) ? c : { ...c, merit: (c.merit / top) * own * Math.min(1, choice.relative[f] / choice.relative[choice.filter]) };
     });
   }
-  // until every filter is measured the model's filter stands, when it is a measured one: the first point shot does not decide
+  // until every filter is measured the model's filter stands, measured or not: the one filter that happens to be measured was compared with nothing
   const first = choice?.filter ?? filterName(rig, i.model.settings.filter);
   const own = scored.filter((c) => c.g.filter.name === first && c.merit > 0);
+  if (comparing && !own.length) {
+    // the Spaghetti Nebula was planned through Astro, its one measured filter, against the model's Duo-Band (Dwarf 3, 2026-12-25)
+    const measuredOnes = wantedFilters.filter((f) => everMeasured.has(f)).join(', ');
+    const why = [
+      `measurements needed: ${unmeasuredFilters.join(', ')} not measured on this target, so ${measuredOnes} has nothing to be compared with; ${first}, the plan's choice, stands until both are measured`,
+      ...(missingPoints.length ? [] : ["tonight's test cohorts are spent or spoiled: collect with the plan's settings"]),
+      ...(invalidList.length ? [`spoiled: ${invalidList.map((x) => `${x.filter} ${x.subS}s: ${x.why}`).join('; ')}`] : []),
+    ];
+    const again = initialPoints(i);
+    return { status: 'needed', settings: null, points: anyRecent ? missingPoints : again, refreshPoints: again, why, table: [], moon: null, set: setInfo, budget: { used, max: maxPoints }, unmeasuredFilters };
+  }
   const pickable = own.length ? own : scored;
 
   // the best: measured merit, near-ties to the shorter sub (more frames, less to lose to a gust or a cloud)
@@ -760,7 +796,7 @@ export function solveQuality(i: QualityInput): QualityAnswer {
     .map((c) => ({ filter: c.g.filter.name, gain: c.g.gain, subS: c.t, relative: r2(c.merit / best0), tested: c.tested, note: c.note.join('; ') || undefined }));
 
   // what would settle it
-  const more: ProbePoint[] = [];
+  const more: ProbePoint[] = [...missingPoints];
   const addMore = (p: ProbePoint) => {
     if (more.length >= budgetLeft) return;
     if (more.some((x) => same(x, p, rig))) return;
@@ -784,10 +820,6 @@ export function solveQuality(i: QualityInput): QualityAnswer {
     const near = filterName(rig, s.filter) === best.g.filter.name && (!rig.gainSettable || s.gain === best.g.gain) && Math.abs(Math.log(s.subS / best.t)) <= Math.log(2.01);
     const otherFilterMissing = !groups.some((g) => g.filter.name === filterName(rig, s.filter));
     if (near || otherFilterMissing) addMore({ filter: filterName(rig, s.filter), gain: s.gain, subS: s.subS, retry: true, why: `again: ${s.gapWhy}` });
-  }
-  // a filter of the program never measured in this set (auto)
-  for (const fName of wantedFilters) {
-    if (!everMeasured.has(fName)) addMore({ filter: fName, gain: best.g.gain, subS: best.t, why: `${fName} not measured on this target yet` });
   }
 
   // the Moon: measured scattering, and what it does to the block through the chosen filter
@@ -828,6 +860,8 @@ export function solveQuality(i: QualityInput): QualityAnswer {
     status = 'more';
     points = more;
   }
+  // the settings are the model's filter as measured; the filter itself is not settled without the other's measurements
+  if (comparing) status = 'needed';
   // the points a re-measurement shoots: the current answer and its neighbour toward the new sky, and the other filter on auto
   const n = neighbours(offered(rig, best.g.gain), best.t);
   const refreshPoints: ProbePoint[] = [
@@ -845,7 +879,6 @@ export function solveQuality(i: QualityInput): QualityAnswer {
   } else if (budgetLeft <= 0 && (beyondUp || beyondDown) && !best.tested) {
     why.push('the point budget is spent: the best is extrapolated');
   }
-  const unmeasuredFilters = wantedFilters.filter((fName) => !everMeasured.has(fName));
   return { status, settings: { filter: best.g.filter.name, gain: best.g.gain, subS: best.t }, points, refreshPoints, why, table: table.slice(0, 12), moon, set: setInfo, budget: { used, max: status === 'refresh' ? used + REFRESH_POINTS_MAX : maxPoints }, unmeasuredFilters };
 }
 

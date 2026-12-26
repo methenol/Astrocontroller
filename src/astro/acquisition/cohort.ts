@@ -18,19 +18,22 @@ import { median } from '../../util/stats.js';
 import { electronRate } from './advise.js';
 import { rigFilter, type Rig } from './devices.js';
 import { zenithSky, type DarkFrameRef } from './index.js';
-import { frameStats, onSensorScale, readRaw, shifted, type RawFrame } from './measure.js';
+import { clippedSd, frameStats, onSensorScale, readRaw, shifted, type RawFrame } from './measure.js';
 import { moonToward, skyBrightness, type MoonGeometry } from './skyglow.js';
-import { analyzeSubLength, referenceNoise, type Channel, type ReferenceNoise, type SubLengthResult } from './sublength.js';
+import { analyzeSubLength, channelSample, referenceNoise, type Channel, type ReferenceNoise, type SubLengthResult } from './sublength.js';
 import type { SubLengthSample } from './store.js';
-import { sensorProfile } from './store.js';
+import { recordSensor, sensorProfile } from './store.js';
 import { targetSignal } from './target-signal.js';
 
 /** reference frames fetched from the scope at most */
 export const MAX_REFERENCE = 2;
 
+/** Two darks are a pair when the sensor was this close in temperature for both, °C: the dark current doubles every ~6. */
+const PAIR_SPAN_C = 4;
+
 /**
  * The reference frames on the scope for a sub: darks of its exposure and gain — two single frames
- * when it has them (their pair difference is the read noise), else the master nearest in sensor
+ * when it has them, taken at one temperature (their pair difference is the read noise), else the master nearest in sensor
  * temperature — or, failing a dark of that length, a bias of its gain.
  */
 export function pickReference(all: DarkFrameRef[], want: { exposureS: number; gain?: number; tempC?: number }): DarkFrameRef[] {
@@ -38,13 +41,48 @@ export function pickReference(all: DarkFrameRef[], want: { exposureS: number; ga
   const byTemp = (a: DarkFrameRef, b: DarkFrameRef) => Math.abs((a.tempC ?? 0) - (want.tempC ?? a.tempC ?? 0)) - Math.abs((b.tempC ?? 0) - (want.tempC ?? b.tempC ?? 0));
   const sameExp = all.filter((d) => d.kind === 'dark' && gainOk(d) && d.exposureS !== undefined && Math.abs(d.exposureS - want.exposureS) <= 0.01 * want.exposureS);
   const singles = sameExp.filter((d) => d.stackCount === 1).sort(byTemp);
-  if (singles.length >= 2) return singles.slice(0, MAX_REFERENCE);
+  const pair = singles.filter((d) => Math.abs((d.tempC ?? 0) - (singles[0]!.tempC ?? d.tempC ?? 0)) <= PAIR_SPAN_C);
+  if (pair.length >= 2) return pair.slice(0, MAX_REFERENCE);
   const masters = sameExp.filter((d) => d.stackCount !== 1).sort(byTemp);
   if (masters.length) return [masters[0]];
-  if (singles.length) return singles;
+  if (singles.length) return [singles[0]!];
   const bias = all.filter((d) => d.kind === 'bias' && gainOk(d) && (d.gain !== undefined || want.gain === undefined)).sort(byTemp);
   return bias.slice(0, MAX_REFERENCE);
 }
+
+/** single darks read for a gain's read noise at most */
+const MAX_QUIET = 3;
+const DARK_DOUBLES_C = 6;
+
+/** A gain's single darks, the one with the least dark current in it first. */
+export function quietDarks(all: DarkFrameRef[], gain: number | undefined): DarkFrameRef[] {
+  if (gain === undefined) return [];
+  const load = (d: DarkFrameRef) => d.exposureS! * 2 ** (d.tempC! / DARK_DOUBLES_C);
+  return all
+    .filter((d) => d.gain === gain && d.stackCount === 1 && d.exposureS !== undefined && (d.kind === 'bias' || d.tempC !== undefined))
+    .sort((a, b) => (a.kind === 'bias' ? 0 : load(a)) - (b.kind === 'bias' ? 0 : load(b)))
+    .slice(0, MAX_QUIET);
+}
+
+/** The colours of a dark agree within half a percent (150 masters of three scopes); past this share of its level it saw light. */
+const LIT_SPREAD = 0.03;
+
+/**
+ * Whether a dark frame was exposed to light: with none, every colour of the mosaic reads the same.
+ * The Dwarf 3 has no dark filter, and two masters shot under the open sky (302 and 347 ADU, the
+ * sensor's black at 190) made every sub measured against them read darker than black (2026-12-17).
+ */
+export function sawLight(f: Pick<RawFrame, 'width' | 'height' | 'data'>): boolean {
+  const levels = [0, 1, 2, 3].map((k) => {
+    const v: number[] = [];
+    for (let y = k >> 1; y < f.height; y += 16) for (let x = k & 1; x < f.width; x += 16) v.push(f.data[y * f.width + x]!);
+    return median(v);
+  });
+  const top = Math.max(...levels);
+  return top > 0 && (top - Math.min(...levels)) / top > LIT_SPREAD;
+}
+
+const litNote = (name: string) => `the scope's ${name} saw light (its colours differ, a dark's do not): not used; delete it and take it again with the lens covered`;
 
 export interface CohortSource {
   site: sky.Site;
@@ -144,6 +182,8 @@ export async function analyzeCohort(src: CohortSource, subs: RawFrame[], bytes: 
   // the reference: the owner's frames, else the scope's matching dark, else the sub's own offset card
   let refFrames: RawFrame[] = o.reference ?? [];
   let refFrom = o.reference?.length ? (o.referenceFrom ?? 'the reference files given') : '';
+  /** the read noise at this gain, from its quietest dark: one value for every sub length compared */
+  let quiet: { adu: number; how: string } | null = null;
   /** the offset at this sub's length from the scope's darks of other lengths (no dark of its own length) */
   let pedestal: { levelAdu: number; how: string } | null = null;
   if (!refFrames.length && src.darkFrames) {
@@ -160,16 +200,38 @@ export async function analyzeCohort(src: CohortSource, subs: RawFrame[], bytes: 
       src.refCache?.set(d.path, fr);
       return fr;
     };
+    // read noise does not know how long the sub was, and warmth and fixed pattern only add to a dark's
+    // scatter: the lowest is nearest the truth. 2026-12-26, Dwarf mini at 14 °C: 60 s had it from darks of
+    // 21 and 31 °C (4.19 ADU), 90 s from 18 and 33 °C (6.29), and 45 s won over a 90 s sub that was better;
+    // its quietest darks say 2.90 at gain 50 and 3.41 at gain 60
+    for (const d of quietDarks(listed, light.gain)) {
+      const fr = await fetchRef(d).catch(() => null);
+      if (!fr || fr.width !== light.width || fr.height !== light.height || sawLight(fr)) continue;
+      const adu = clippedSd(channelSample(fr, channel));
+      if (adu > 0 && (!quiet || adu < quiet.adu)) quiet = { adu, how: `scatter of the quietest dark at gain ${light.gain} (${path.basename(d.path)})` };
+    }
+    // kept in ADU: a read noise in electrons passes through e⁻/ADU, and a wrong one of those then made the
+    // read noise too high for any sub to correct it (the mini's 0.136 e⁻/ADU stood for weeks; its subs say 1.25)
+    if (quiet && gain === light.gain) recordSensor(rig.spec.id, rig.serial, { gain, readNoiseAdu: Math.round(quiet.adu * 100) / 100, at: Date.now(), frames: 1, how: quiet.how });
     let candidates = listed;
     const otherSize: string[] = [];
+    const lit: string[] = [];
     for (;;) {
       const picked = pickReference(candidates, { exposureS: subS, gain: light.gain, tempC: light.tempC });
       if (!picked.length) {
-        if (otherSize.length) notes.push(`the scope's ${otherSize.join(', ')} ${otherSize.length > 1 ? 'are' : 'is'} not ${light.width}×${light.height} (another bin): no reference of this sub's size`);
+        if (lit.length) notes.push('no dark of this length that saw no light is left on the scope');
+        else if (otherSize.length) notes.push(`the scope's ${otherSize.join(', ')} ${otherSize.length > 1 ? 'are' : 'is'} not ${light.width}×${light.height} (another bin): no reference of this sub's size`);
         else if (listed.length) notes.push(`the scope holds ${listed.length} dark/bias frames but none of ${subS}s${light.gain !== undefined ? ` at gain ${light.gain}` : ''}`);
         break;
       }
       const frames = await Promise.all(picked.map(fetchRef));
+      const seen = picked.filter((_d, i) => sawLight(frames[i]!));
+      if (seen.length) {
+        for (const d of seen) notes.push(litNote(path.basename(d.path)));
+        lit.push(...seen.map((d) => d.path));
+        candidates = candidates.filter((d) => !seen.includes(d));
+        continue;
+      }
       const wrong = picked.filter((_d, i) => frames[i]!.width !== light.width || frames[i]!.height !== light.height);
       if (!wrong.length) {
         refFrames = frames;
@@ -179,7 +241,7 @@ export async function analyzeCohort(src: CohortSource, subs: RawFrame[], bytes: 
       otherSize.push(...wrong.map((d) => path.basename(d.path)));
       candidates = candidates.filter((d) => !wrong.includes(d));
     }
-    if (!refFrames.length) pedestal = await pedestalFromDarks(listed.filter((d) => !otherSize.includes(path.basename(d.path))), light, subS, channel, fetchRef).catch((err) => {
+    if (!refFrames.length) pedestal = await pedestalFromDarks(listed.filter((d) => !otherSize.includes(path.basename(d.path)) && !lit.includes(d.path)), light, subS, channel, fetchRef).catch((err) => {
       notes.push(`the scope's darks of other lengths could not be read: ${errMsg(err)}`);
       return null;
     });
@@ -223,7 +285,10 @@ export async function analyzeCohort(src: CohortSource, subs: RawFrame[], bytes: 
   // the read noise: the reference's when it can vouch for one, else the rig's measured, else the spec's
   let readNoiseAdu: number;
   let readNoiseSource: string;
-  if (ref?.readNoiseAdu !== null && ref?.readNoiseAdu !== undefined) {
+  if (quiet && !(ref?.readNoiseAdu && ref.readNoiseAdu < quiet.adu)) {
+    readNoiseAdu = quiet.adu;
+    readNoiseSource = quiet.how;
+  } else if (ref?.readNoiseAdu !== null && ref?.readNoiseAdu !== undefined) {
     readNoiseAdu = ref.readNoiseAdu;
     readNoiseSource = ref.readNoiseHow!;
   } else {
@@ -367,6 +432,7 @@ async function pedestalFromDarks(
     if (points.length >= 2) break;
     const d = darks.filter((x) => x.exposureS === t).sort(byTemp)[0]!;
     const fr = await fetchRef(d);
+    if (sawLight(fr)) continue;
     if (fr.width !== light.width || fr.height !== light.height) continue;
     points.push({ t, level: referenceNoise([fr], channel).levelAdu, name: path.basename(d.path) });
   }

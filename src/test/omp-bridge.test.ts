@@ -58,6 +58,7 @@ describe('AgentBridge against a fake omp process', () => {
     config.agent.command = install('omp', { FAKE_OMP_HISTORY: '1' });
     await bridge.start('http://127.0.0.1:1/mcp');
     await until('ready', () => bridge.ready);
+    await until('the history', () => bridge.history.length >= 3);
     const [user, answer, tool] = bridge.history;
     assert.deepEqual(user && user.kind === 'user' && [user.text, user.images], ['look at this', 1]);
     assert.equal(answer?.kind === 'assistant' && answer.text, 'checking');

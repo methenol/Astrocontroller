@@ -79,6 +79,17 @@ describe('device and library paths', () => {
     assert.deepEqual(listLibrary(), [{ target: 'NGC 281', sessions: [{ name: FOLDER, camera: 'tele', lights: 2, rejected: 1, startedAt: '2026-10-01T22:20:58' }] }]);
   });
 
+  test('sessions under two names of one object are one target', () => {
+    const c49 = 'DWARF_RAW_TELE_C 49_EXP_60_GAIN_50_2026-12-17-02-42-49-238';
+    const ngc = 'DWARF_RAW_TELE_NGC 2237_EXP_45_GAIN_50_2026-12-26-02-13-45-632';
+    for (const f of [c49, ngc]) fs.mkdirSync(path.join(config.paths.library, f), { recursive: true });
+    assert.deepEqual(librarySessionsFor('NGC 2237'), [c49, ngc]);
+    assert.deepEqual(librarySessionsFor('C 49'), [c49, ngc]);
+    const row = listLibrary().filter((t) => t.sessions.some((x) => x.name === ngc));
+    assert.deepEqual(row.map((t) => [t.target, t.sessions.length]), [['C 49', 2]]);
+    for (const f of [c49, ngc]) fs.rmSync(path.join(config.paths.library, f), { recursive: true });
+  });
+
   test('a session counts as transferred only once its transfer finished with every file', () => {
     const s = parseSessionFolder(FOLDER.replace('22-20-58', '23-00-00'))!;
     const dir = sessionLocalDir(s);

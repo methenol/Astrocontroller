@@ -54,6 +54,13 @@ describe('Dwarf stack start with settings (agent and web UI path)', () => {
     assert.equal(fake.requestsFor(Cmd.PARAM_SET_AUTO_PARAMS).length, 0, 'auto parameters already off (or not reported): nothing sent');
   });
 
+  test('no frame count named: the most the scope takes, never the 2 a test cohort left on it (2026-12-25)', async () => {
+    const r = await dwarf.startStackingWith('tele', { exposure: 60, gain: 60, startedBy: 'agent' });
+    assert.match(r, /stackCount → 999/);
+    const probe = await dwarf.startStackingWith('wide', { exposure: 15, startedBy: 'ui' });
+    assert.doesNotMatch(probe, /stackCount/, 'the wide camera is never probed: its count is the owner\'s');
+  });
+
   test('the scope switching the exposure at the start (the Dwarf Mini) is read back: the stall timing and the agent get the real one', async () => {
     // the set is acknowledged and notified (30 s = 170); the start switches it to 15 s (156), as fw 1.1.4.19 did on 2026-11-26
     fake.on(Cmd.PARAM_SET_EXPOSURE, async (req, f) => {

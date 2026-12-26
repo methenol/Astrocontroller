@@ -46,7 +46,7 @@ export function dwarfFocusModel(dwarf: Dwarf, hub: StreamHub, night?: NightServi
     night: () => night?.nightOf() ?? new Date().toISOString().slice(0, 10),
     position: () => dwarf.settledFocusPosition(),
     moveTo: (p) => dwarf.focusTo(p),
-    measure: async () => (await measureTele({ dwarf, hub })).sharp,
+    measure: async (o) => (await measureTele({ dwarf, hub }, { wideAperturePx: o?.wideAperturePx })).sharp,
     blocked() {
       const st = dwarf.state;
       if (!st.connected || st.released) return 'the Dwarf is not connected';

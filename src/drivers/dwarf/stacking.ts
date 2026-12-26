@@ -71,6 +71,8 @@ export const MIN_FRAMES = 10;
 export const WINDOW_FRAMES = 20;
 /** stacked fraction below which the stack is "rejecting" */
 export const REJECTING_BELOW = 0.2;
+/** reports needed to judge a stack picked up under way: its first stacked count may or may not hold its latest frame */
+const FIRST_SIGHT_MARKS = 4;
 /** stacked fraction from which a stack is "ok" again */
 export const OK_FROM = 0.5;
 /** the frame interval is taken as known from this many measured intervals */
@@ -287,6 +289,8 @@ export class StackTracker extends SafeEmitter {
       f.marks.push({ taken, stacked: f.lastStacked, t: ts });
       if (f.marks.length > MARKS_KEPT) f.marks.splice(0, f.marks.length - MARKS_KEPT);
     }
+    // the first stacked count of a stack picked up under way is where it stood, not frames kept since
+    else if (newStacked && !f.lastStacked && f.marks.length === 1 && f.marks[0].taken > 1) f.marks[0].stacked = stacked;
     f.lastTaken = Math.max(f.lastTaken, taken);
     f.lastStacked = Math.max(f.lastStacked, stacked);
     this.info[cam] = {
@@ -351,7 +355,10 @@ export class StackTracker extends SafeEmitter {
     let verdict: StackVerdict;
     let windowTaken = 0;
     let windowStacked = 0;
-    if (judged >= MIN_FRAMES) {
+    // a stack first seen well under way (after a reconnect): its frame count comes before its stacked
+    // count, and one report says nothing of rejects (2026-12-26: "0 stacked of 29 taken" with 28 kept)
+    const firstSight = marks.length > 0 && marks.length < FIRST_SIGHT_MARKS && marks[0].taken > 1;
+    if (judged >= MIN_FRAMES && !firstSight) {
       // the mark at or just before (latest - WINDOW) frames
       const from = Math.max(0, f.lastTaken - WINDOW_FRAMES - 1);
       const base = [...marks].reverse().find((m) => m.taken <= from + 1) ?? marks[0];

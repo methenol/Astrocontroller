@@ -90,7 +90,7 @@ const norm = (s: string | undefined) => (s ?? '').trim().toLowerCase();
 
 export class JournalRecorder {
   private prev: ScopeSnapshot | null = null;
-  private current: { night: string; s: JournalSession; idleSince?: number; lastSampleAt?: number; lastRejectAt?: number; gotoAt?: number; focusAt?: number; fineAt?: number; stackAt?: number; baseRejected?: number; resumed?: boolean } | null = null;
+  private current: { night: string; s: JournalSession; idleSince?: number; busyAt?: number; lastSampleAt?: number; lastRejectAt?: number; gotoAt?: number; focusAt?: number; fineAt?: number; stackAt?: number; baseRejected?: number; resumed?: boolean } | null = null;
   private timer: NodeJS.Timeout | null = null;
   private settle: NodeJS.Timeout | null = null;
   private readonly now: () => number;
@@ -469,6 +469,7 @@ export class JournalRecorder {
 
   private mark(m: Parameters<Journal['mark']>[2]): void {
     if (!this.current) return;
+    this.current.busyAt = m.at ?? this.now();
     this.d.journal.mark(this.current.night, this.current.s, m);
   }
 
@@ -484,7 +485,10 @@ export class JournalRecorder {
     const t = this.now();
     const c = this.current;
     if (!c || c.s.status !== 'active') return;
-    if (c.idleSince && t - c.idleSince >= IDLE_CLOSE_MS) {
+    // a measurement on the target is work on it, though its stacks are not the session's: closed under one, the plan
+    // lost its lock and left Sh2-232 the moment it was measured (Dwarf mini, 2026-12-26)
+    if (probing()) c.busyAt = t;
+    if (c.idleSince && t - Math.max(c.idleSince, c.busyAt ?? 0) >= IDLE_CLOSE_MS) {
       this.close('done', 'idle after its stack ended', c.idleSince);
       return;
     }

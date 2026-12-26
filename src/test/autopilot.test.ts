@@ -178,7 +178,7 @@ function night(o: NightOptions = {}) {
       const free = names.find((n) => !(holds.get(n.toLowerCase().replace(/\s/g, '')) && holds.get(n.toLowerCase().replace(/\s/g, ''))!.until > t));
       return free ? { kind: 'target', target: target(free), until: end, leaving: null } : { kind: 'wait', why: 'no-target', until: t + 10 * MIN };
     });
-  const st = { duty: true, pastDawn: false, transfers: 0, checks: null as SessionChecks | null, sent: 0 };
+  const st = { duty: true, pastDawn: false, transfers: 0, checks: null as SessionChecks | null, sent: 0, onMeasure: null as (() => void) | null };
   const deps: EngineDeps = {
     device: scope,
     night: () => '2026-12-21',
@@ -188,7 +188,7 @@ function night(o: NightOptions = {}) {
     leadMs: () => 15 * MIN,
     checks: () => st.checks,
     weather: (until) => weatherView(o.weather, scope.now, until),
-    quality: { view: (k) => o.quality?.[k] ?? null, begin: async () => (log.push('measure'), true) },
+    quality: { view: (k) => o.quality?.[k] ?? null, begin: async () => (log.push('measure'), st.onMeasure?.(), true) },
     calibration: { begin: async () => void log.push('calibrate'), skip: async (w) => void log.push(`skip calibration: ${w}`) },
     roof: () => scope.roof,
     hold: async (t, h) => void (holds.set(t.toLowerCase().replace(/\s/g, ''), { until: h.skip ? Infinity : scope.now + h.minutes * MIN, cause: h.cause, skip: h.skip }), log.push(`hold ${t} ${h.cause}`)),
@@ -328,6 +328,56 @@ describe('autopilot: a night', () => {
     assert.deepEqual(n.log, ['measure']);
     assert.deepEqual(starts(n.scope), ['start 60']);
   });
+
+  test("the measurement's own stacks are not stopped (Dwarf test cohorts, 2026-12-25)", async () => {
+    const q: Record<string, QualityView> = {};
+    const n = night({ quality: q, plan: () => ({ kind: 'target', target: target('M 1', { filter: 'Astro', subS: 30, measure: 'needed' }), until: T0 + 600 * MIN, leaving: null }) });
+    n.st.onMeasure = () => {
+      q.m1 = { status: 'running', settings: null };
+      n.scope.snap.stacking = true;
+      n.scope.snap.target = 'M 1';
+    };
+    await n.run(30);
+    assert.deepEqual(n.log, ['measure']);
+    assert.ok(!n.scope.calls.some((c) => /stop/.test(c)), n.scope.calls.join(', '));
+    assert.deepEqual(starts(n.scope), []);
+    n.scope.snap.stacking = false;
+    q.m1 = { status: 'done', settings: { filter: 'Duo-Band', gain: 60, subS: 60 } };
+    await n.run(5);
+    assert.deepEqual(starts(n.scope), ['start 60']);
+  });
+});
+
+describe('autopilot: a scope that stopped tracking', () => {
+  test('refused subs and no tracking: the stack is stopped and the target gone to again (Dwarf mini, 2026-12-25)', async () => {
+    const n = night();
+    await n.run(35);
+    assert.ok(n.scope.snap.stacking);
+    const before = n.scope.calls.length;
+    Object.assign(n.scope.snap, { tracking: false, rejected: 1 });
+    const goto = n.scope.goto.bind(n.scope);
+    n.scope.goto = async (g, s, sig) => (Object.assign(n.scope.snap, { tracking: true, rejected: 0 }), goto(g, s, sig));
+    await n.run(20);
+    const after = n.scope.calls.slice(before).filter((c) => c !== 'check' && c !== 'wide' && c !== 'tele');
+    assert.deepEqual(after, ['stop', 'goto M 1', 'focus', 'start 30']);
+    assert.deepEqual(n.scope.violations, []);
+  });
+
+  test('a report of no tracking alone does not stop a stack that keeps its subs', async () => {
+    const n = night();
+    await n.run(35);
+    n.scope.snap.tracking = false;
+    await n.run(20);
+    assert.equal(starts(n.scope).length, 1);
+  });
+
+  test('a report that never changes is believed three times, then collected through', async () => {
+    const n = night();
+    n.scope.snap.tracking = false;
+    await n.run(120);
+    assert.equal(n.scope.calls.filter((c) => c === 'goto M 1').length, 4);
+    assert.ok(n.scope.snap.stacking);
+  });
 });
 
 describe('autopilot: the weather behind the frames', () => {
@@ -452,6 +502,14 @@ describe('autopilot: the weather behind the frames', () => {
     n.scope.hfr = 2;
     await n.run(20);
     assert.ok(holds() > 0);
+  });
+
+  test('subs that could not be read neither clear nor add to the suspicion that the light is gone', () => {
+    const run = { ...newRun(target('M 1')), at: 'collect' as const, focused: true, firstChecked: true, gone: 1 };
+    const after = (out: Partial<Outcome>) => reduce({ ...freshMemory(), target: run }, { do: 'sample', why: '' }, { ok: true, calls: [], ...out } as Outcome, { now: T0, policy: defaultPolicy(), weather: null }).target!;
+    assert.equal(after({ unread: true, rejecting: { rejected: 4, frames: 6 } }).gone, 1);
+    assert.equal(after({ transparencyPct: 95 }).gone, 0);
+    assert.equal(after({ transparencyPct: 15 }).at, 'look');
   });
 
   test('a longer sub is not started into wind', () => {

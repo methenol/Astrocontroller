@@ -20,7 +20,7 @@ import path from 'node:path';
 import { typeName } from '../astro/designations.js';
 import { Downloader, writeAtomic } from './catalog/fetch.js';
 import { Catalog, resolveType } from './catalog/merge.js';
-import { sources } from './catalog/sources.js';
+import { SAME_OBJECT, sources } from './catalog/sources.js';
 import { objectsTsv, sourcesJson, type SourceStats } from './catalog/write.js';
 
 async function main(): Promise<void> {
@@ -48,6 +48,7 @@ async function main(): Promise<void> {
     console.log(`  ${records.length} records: ${added} new, ${merged} merged into existing objects${dropped ? `, ${dropped} matched nothing and were not added` : ''}`);
   }
 
+  for (const [into, part] of SAME_OBJECT) if (!catalog.join(into, part)) console.warn(`${part} was not joined to ${into}: not both in the database`);
   const { objects } = catalog;
   const surveys = new Set(all.filter((s) => s.classifies).map((s) => s.key));
   let retyped = 0;

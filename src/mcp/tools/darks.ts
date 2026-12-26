@@ -66,14 +66,15 @@ export function registerDarkTools(tool: ToolFn, { dwarf }: ToolContext): void {
 
   tool(
     'dark_frames',
-    'Dark-frame library (tele camera). Actions: list (masters on the scope, firmware codes, sensor temperature), capture (runs in the background, ~frames x exposure + 1 min; you get an event when the master is saved), status, stop. Dwarf mini (telescope_status.device.name DWARF_mini_…): it closes its own built-in dark filter for each capture, so capture whenever the scope is idle; the scope may stay where it is. Dwarf 3: it has no dark filter and the owner makes its darks in the DWARFLAB app: capture only when the owner asks and says the lens is covered.',
+    'Dark-frame library (tele camera). Actions: list (masters on the scope, firmware codes, sensor temperature), capture (runs in the background, ~frames x exposure + 1 min; you get an event when the master is saved), status, stop. Dwarf mini (telescope_status.device.name DWARF_mini_…): it closes its own built-in dark filter for each capture, so capture whenever the scope is idle; the scope may stay where it is. Dwarf 3: it has no dark filter and the owner makes its darks in the DWARFLAB app: capture only when the owner asks and says the lens is covered (lens_covered=true); without it the capture is refused. A stack refused for want of a matching dark is started with force=true instead.',
     {
       action: z.enum(['list', 'capture', 'status', 'stop']),
       exposure_s: z.number().positive().optional(),
       gain: z.number().min(0).optional(),
       frames: z.number().int().min(5).max(20).optional().describe('frames stacked into the master (default 20, the firmware maximum)'),
+      lens_covered: z.boolean().optional().describe('Dwarf 3: the owner said, for this capture, that the lens is covered'),
     },
-    async ({ action, exposure_s, gain, frames }) => {
+    async ({ action, exposure_s, gain, frames, lens_covered }) => {
       switch (action) {
         case 'status':
           return text({ capture: capture(), sensorNowC: dwarf.state.cmosTempC.tele });
@@ -99,6 +100,8 @@ export function registerDarkTools(tool: ToolFn, { dwarf }: ToolContext): void {
           return text({ sensorNowC: dwarf.state.cmosTempC.tele, capture: capture(), firmwareList, masterFiles });
         }
         case 'capture':
+          // masters shot under the open sky are worse than none (2026-12-17: the scope and the measurements used them for nights)
+          if (dwarfModel(dwarf.state.device) !== 'mini' && !lens_covered) throw new Error('refused: this telescope has no dark filter, and with the lens open the master would be a picture of the sky. Ask the owner to cover the lens, then capture with lens_covered=true; to stack without a matching dark use force=true. Nothing was captured.');
           break;
       }
       const { ownFilter, binName, frames: n } = await captureDarkMaster(dwarf, { exposureS: exposure_s, gain, frames });

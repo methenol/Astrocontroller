@@ -715,7 +715,7 @@ export class PlanService extends SafeEmitter {
             : a.status === 'more'
               ? `measured but not settled: ${pts} more cohort(s) after focusing (~${aboutMin} min)`
               : a.status === 'needed'
-                ? `not measured on this target: ${pts} test cohorts after focusing (~${aboutMin} min) settle the filter, gain and sub — the model's settings meanwhile`
+                ? `measurements needed: ${a.set && a.unmeasuredFilters?.length ? `${a.unmeasuredFilters.join(', ')} not measured on this target, so the filters cannot be compared` : 'not measured on this target'}: ${pts ? `${pts} test cohorts after focusing (~${aboutMin} min) settle the filter, gain and sub — the plan's settings meanwhile` : "tonight's test cohorts are spent or spoiled, the plan's settings stand"}`
                 : 'cannot be measured (no sub on offer): the model\'s settings';
       return {
         device: rec.device.name,
@@ -1183,7 +1183,7 @@ export class PlanService extends SafeEmitter {
       const t = b.target!;
       const acq = t.advice?.acquisition;
       const q = acq?.quality;
-      const measure = q && (q.status === 'needed' || q.status === 'more' || q.status === 'refresh') ? q.status : undefined;
+      const measure = q && q.points > 0 && (q.status === 'needed' || q.status === 'more' || q.status === 'refresh') ? q.status : undefined;
       return {
         key: t.key,
         name: t.name,

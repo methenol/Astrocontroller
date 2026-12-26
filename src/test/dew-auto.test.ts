@@ -118,6 +118,16 @@ describe('battery guard', () => {
     assert.match(none.reason ?? '', new RegExp(`under ${DEW_BATTERY_FLOOR_PCT}%`));
   });
 
+  test('an on/off heater asked for a moderate power runs, unless the battery really is short', () => {
+    // both Dwarfs, 2026-12-25: 100%, a moderate risk, held off as if the battery would run out
+    const full = batteryBudget({ battery: 100, drain: null, levels: [90], want: 50, hoursLeft: 6.3, heaterHours: 5 });
+    assert.equal(full.power, 90);
+    assert.equal(full.reason, null);
+    const short = batteryBudget({ battery: 30, drain: null, levels: [90], want: 50, hoursLeft: 6.3, heaterHours: 5 });
+    assert.equal(short.power, 0);
+    assert.match(short.reason ?? '', /under 10%/);
+  });
+
   test("a heater with no power level is on or off; the measured drain counts the heater's share already running", () => {
     const bin = batteryBudget({ battery: 40, drain: { pctPerH: 1, power: 0 }, levels: [90], want: 50, hoursLeft: 8, heaterHours: 6 });
     assert.equal(bin.power, 0);
@@ -240,6 +250,16 @@ describe('dew heater Auto', () => {
     assert.deepEqual(scope.powers, [DEW_POWER_MODERATE, DEW_POWER_HIGH]);
     assert.match(events[1] ?? '', /to 90%/);
     assert.deepEqual(scope.sets, []);
+  });
+
+  test('a heater with no power level is on for a moderate need, on a full battery', async () => {
+    const { scope, dew } = make({ h: hours({ 1: { dewSpreadC: 3.5 } }), nightEnd: NOW + 6 * HOUR });
+    scope.state.battery = 100;
+    const s = await dew.check();
+    dew.close();
+    assert.deepEqual(scope.sets, [true]);
+    assert.equal(s.hold, true);
+    assert.equal(s.source, 'forecast');
   });
 
   test('no risk with the heater off: it stays off', async () => {

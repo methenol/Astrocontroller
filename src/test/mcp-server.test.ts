@@ -81,7 +81,7 @@ describe('MCP endpoint', () => {
     const before = dwarf.state.darkCapture;
     dwarf.state.darkCapture = { state: 'running', exposureS: 30, gain: 80, frames: 20, startedAt: Date.now(), expectedEndAt: Date.now() + 660_000, progress: 0 };
     try {
-      const r = (await client.callTool({ name: 'dark_frames', arguments: { action: 'capture', exposure_s: 30, gain: 80 } })) as { isError?: boolean; content: Array<{ text?: string }> };
+      const r = (await client.callTool({ name: 'dark_frames', arguments: { action: 'capture', exposure_s: 30, gain: 80, lens_covered: true } })) as { isError?: boolean; content: Array<{ text?: string }> };
       assert.equal(r.isError, true);
       // listing the firmware's masters first would fail on the unreachable telescope with a different error
       assert.match(r.content[0]?.text ?? '', /a dark capture is already running/);

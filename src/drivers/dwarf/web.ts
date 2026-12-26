@@ -5,7 +5,7 @@
 import { BURST_MAX, type CameraName, type Dwarf } from './device.js';
 import type { StreamHub } from '../../media/streams.js';
 import { measureTele, starFocusSweep, sharpnessLine } from '../../media/focus.js';
-import { measurePolarReport, withAstroBusyRecovery } from '../../mcp/tools/astro.js';
+import { measurePolarReport, startStackRecovering, withAstroBusyRecovery } from '../../mcp/tools/astro.js';
 import { assertSurveyAllowed, stopSurvey, surveyObstructions } from '../../media/horizon/survey.js';
 import { wireLines } from './wirelog.js';
 import type { Capabilities, DeviceSwitches, GotoTarget, SwitchView, WebTelescope } from '../../web/telescope.js';
@@ -132,7 +132,7 @@ export function dwarfWeb(dwarf: Dwarf, hub: StreamHub): WebTelescope {
         return { result: await dwarf.timelapse(cam, b.on ? 'start' : 'stop', b.intervalS, b.totalS) };
       case 'stack_start':
         // the same recovery as the agent's start: -11501 while nothing runs is the stuck astro service
-        return { result: await withAstroBusyRecovery(dwarf, 'starting live stacking', () => dwarf.startStackingWith(cam, { startedBy: 'ui' })) };
+        return { result: await startStackRecovering(dwarf, () => dwarf.startStackingWith(cam, { startedBy: 'ui' })) };
       case 'stack_stop':
         await dwarf.stopStacking(cam, !!b.fast);
         return { ok: true };

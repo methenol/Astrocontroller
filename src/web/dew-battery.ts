@@ -82,7 +82,7 @@ export interface BudgetInput {
   drain: Drain | null;
   /** the heater powers the telescope can run, highest first ([90] for a heater that is only on or off) */
   levels: number[];
-  /** the power the dew need asks for (0: off) */
+  /** the power the dew need asks for (0: off); one the heater cannot run counts as its next level up */
   want: number;
   /** hours to the end of the night */
   hoursLeft: number;
@@ -91,7 +91,7 @@ export interface BudgetInput {
 }
 
 export interface Budget {
-  /** the power allowed (≤ want; 0: off) */
+  /** the power allowed (one of the levels, no higher than the one wanted; 0: off) */
   power: number;
   /** why it is less than wanted, null when it is not */
   reason: string | null;
@@ -106,14 +106,17 @@ const r1 = (x: number) => Math.round(x * 10) / 10;
 export function batteryBudget(b: BudgetInput): Budget {
   if (b.battery == null || b.want <= 0) return { power: Math.max(0, b.want), reason: null, projected: null };
   if (b.battery <= DEW_BATTERY_CUTOFF_PCT) return { power: 0, reason: `battery ${b.battery}%: at ${DEW_BATTERY_CUTOFF_PCT}% or under the heater stays off so the scope lasts the night`, projected: null };
+  // the lowest level that gives the power wanted: an on/off heater asked for 50% runs at its only one. Taking the
+  // levels at or under the 50% instead left it none, and it was held off with a full battery (both Dwarfs, 2026-12-25)
+  const want = b.levels.filter((l) => l >= b.want).at(-1) ?? b.levels[0] ?? b.want;
   // the telescope's own drain without the heater: the measured one less the heater's estimated share
   const base = b.drain ? b.drain.pctPerH - heaterCost(b.drain.power) : 0;
   const project = (p: number) => b.battery! - base * b.hoursLeft - heaterCost(p) * Math.min(b.heaterHours, b.hoursLeft);
   const rate = b.drain ? `, ${b.drain.pctPerH >= 0 ? 'losing' : 'gaining'} ${r1(Math.abs(b.drain.pctPerH))}%/h` : '';
   const ctx = `battery ${b.battery}%${rate}, ${r1(b.hoursLeft)} h of night left`;
-  for (const p of b.levels.filter((l) => l <= b.want)) {
+  for (const p of b.levels.filter((l) => l <= want)) {
     const end = project(p);
-    if (end >= DEW_BATTERY_FLOOR_PCT) return { power: p, reason: p === b.want ? null : `${ctx}: held to ${p}% to end the night above ${DEW_BATTERY_FLOOR_PCT}% (about ${r0(end)}%)`, projected: end };
+    if (end >= DEW_BATTERY_FLOOR_PCT) return { power: p, reason: p === want ? null : `${ctx}: held to ${p}% to end the night above ${DEW_BATTERY_FLOOR_PCT}% (about ${r0(end)}%)`, projected: end };
   }
-  return { power: 0, reason: `${ctx}: off, the heater would take it under ${DEW_BATTERY_FLOOR_PCT}% by the end of the night (about ${r0(project(b.levels.at(-1) ?? b.want))}% at its lowest power)`, projected: project(0) };
+  return { power: 0, reason: `${ctx}: off, the heater would take it under ${DEW_BATTERY_FLOOR_PCT}% by the end of the night (about ${r0(project(b.levels.at(-1) ?? want))}% at its lowest power)`, projected: project(0) };
 }

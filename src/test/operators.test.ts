@@ -68,6 +68,20 @@ describe('the Dwarf operator', () => {
     assert.equal(fake.requestsFor(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO).length, 1);
   });
 
+  test('a mount that already tracks is made ready without setting its clock, which it refuses then (2026-12-26)', async () => {
+    const did: string[] = [];
+    let tracking = true;
+    dwarf.isTracking = () => tracking;
+    dwarf.syncTimeLocation = async () => (did.push('clock'), []);
+    dwarf.readMotorPositions = async () => ({ homed: true }) as never;
+    dwarf.ensureMode = (async () => void did.push('mode')) as never;
+    await op().prepare(never());
+    assert.deepEqual(did, ['mode']);
+    tracking = false;
+    await op().prepare(never());
+    assert.deepEqual(did, ['mode', 'clock', 'mode']);
+  });
+
   test('an abort ends the step at once, and the operator stops the mount', async () => {
     fake.on(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, () => undefined);
     const a = new AbortController();

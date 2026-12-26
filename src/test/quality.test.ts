@@ -1,3 +1,4 @@
+import { journalNight } from '../night/clock.js';
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +14,6 @@ import type { SkySlice, TargetInfo } from '../astro/acquisition/advise.js';
 import { Journal } from '../night/journal.js';
 import { JournalRecorder, type ScopeSnapshot } from '../night/recorder.js';
 import * as sky from '../astro/sky.js';
-import { config } from '../config.js';
 
 const SITE = { lat: 31.5, lon: -99.4, elev: 450 };
 const NOW = Date.UTC(2026, 10, 14, 5, 0, 0);
@@ -265,6 +265,50 @@ describe('collection quality: the filter is the target\'s, not the night\'s', ()
     forgetQuality(dev);
   });
 
+  test('one filter measured is no comparison: the other is measured first, the plan\'s filter meanwhile (Spaghetti Nebula, 2026-12-25)', () => {
+    const duo = { ...model, settings: { ...model.settings, filter: 'Duo-Band', subS: 60 }, alternatives: [{ filter: 'Astro', gain: 60, subS: 30, relative: 0.6, note: '' }] };
+    const astro = (at: number) => [15, 30].map((subS) => sample({ subS, at }));
+    // recent Astro alone: Duo-Band's points, no settings of its own
+    const a = solve(astro(NOW - DAY), { model: duo });
+    assert.equal(a.status, 'needed');
+    assert.equal(a.settings, null);
+    assert.deepEqual(a.unmeasuredFilters, ['Duo-Band']);
+    assert.ok(a.points.length >= 2 && a.points.every((p) => p.filter === 'Duo-Band'), JSON.stringify(a.points));
+    assert.match(a.why[0], /measurements needed: Duo-Band/);
+    // the old Astro cohorts alone: the whole set, both filters
+    const old = solve(astro(NOW - (VALID_DAYS + 5) * DAY), { model: duo });
+    assert.equal(old.status, 'needed');
+    assert.equal(old.settings, null);
+    assert.deepEqual([...new Set(old.points.map((p) => p.filter))].sort(), ['Astro', 'Duo-Band']);
+    // the model's own filter measured: its settings, still needed until the other is
+    const own = solve([30, 60].map((subS) => sample({ filter: 'Duo-Band', subS, at: NOW - DAY })), { model: duo });
+    assert.equal(own.status, 'needed');
+    assert.equal(own.settings?.filter, 'Duo-Band');
+    assert.equal(own.points[0].filter, 'Astro');
+    // both: compared
+    const both = solve([...astro(NOW - DAY), ...[30, 60].map((subS) => sample({ filter: 'Duo-Band', subS, at: NOW - DAY + 600e3 }))], { model: duo });
+    assert.notEqual(both.status, 'needed');
+    assert.ok(both.settings);
+  });
+
+  test('the missing filter clouded out: shot again, then the plan\'s filter stands', () => {
+    const duo = { ...model, settings: { ...model.settings, filter: 'Duo-Band', subS: 60 } };
+    const spoiled = (k: number) => ({ ...sample({ filter: 'Duo-Band', subS: 60, at: NOW - 3600e3 + k * 60e3 }), valid: false, invalidWhy: 'cloud' });
+    let set: QualitySample[] = [sample({ subS: 30, at: NOW - 3700e3 }), spoiled(0)];
+    const a = solve(set, { model: duo });
+    assert.ok(a.points.some((p) => p.filter === 'Duo-Band' && p.retry), JSON.stringify(a.points));
+    for (let k = 1; k < 20; k++) {
+      const p = solve(set, { model: duo }).points[0];
+      if (!p) break;
+      set = [...set, { ...spoiled(k), gain: p.gain, subS: p.subS }];
+    }
+    const end = solve(set, { model: duo });
+    assert.equal(end.points.length, 0, JSON.stringify(end.points));
+    assert.equal(end.settings, null);
+    assert.equal(end.status, 'needed');
+    assert.match(end.why.join(' | '), /collect with the plan's settings/);
+  });
+
   test('a cohort without a star is cloud, whatever sitting showed the stars', () => {
     const s = [{ ...sample({ filter: 'Duo-Band', subS: 60, stars: 0, at: NOW - 5 * DAY }), fwhmArcsec: undefined, roundness: undefined }, sample({ subS: 60, at: NOW - 2 * DAY })];
     assert.deepEqual(solve(s).unmeasuredFilters, ['Duo-Band']);
@@ -363,8 +407,7 @@ describe('collection quality: per target, out of the journal', () => {
       t += 60e3;
       rec.observe();
     });
-    const night = sky.localDate(w.sunset!, config.observer.timezone);
-    assert.equal(journal.night(night).sessions.length, 0);
+    assert.equal(journal.night(journalNight(t)).sessions.length, 0);
   });
 });
 

@@ -12,13 +12,19 @@ import { Cmd, SOLAR_SYSTEM_INDEX, errorText } from '../protocol.js';
 import type { CameraName } from '../stacking.js';
 import type { CameraControl } from './camera.js';
 import { isTracking, request, sendConfirmed, sendStop, trackingSince, type Core } from './core.js';
-import { AstroServiceHungError, MiniFirstSolveFailedError, RefusedError, STOPPED_BY_REQUEST, type Routines } from './follow.js';
+import { AstroServiceHungError, MiniFirstSolveFailedError, RefusedError, STOPPED_BY_REQUEST, type RoutineCtx, type Routines } from './follow.js';
 import type { Motors } from './motors.js';
 import type { SystemControl } from './system.js';
 import { dwarfModel } from './model.js';
 import { astroState, camId, opState, sleep } from './util.js';
 
 const log = logger('dwarf');
+
+/** how long a GoTo waits for a stack being stopped to end, and for its "stopped" to become idle */
+const STACK_END_MS = 45_000;
+const STACK_STOPPED_MS = 12_000;
+/** after idle the firmware still leaves the stacking mode (2.1 s on the D3, 2026-12-26 04:51) */
+const STACK_SETTLE_MS = 2500;
 
 /**
  * Plate solving needs stars: with the Sun up a calibration, a one-click GoTo or a polar alignment
@@ -184,6 +190,32 @@ export class AstroControl {
     await request(this.core, Cmd.ASTRO_START_TELE_MOSAIC, { horizontalScale: o.horizontalScale, verticalScale: o.verticalScale, rotation: o.rotation ?? 0, irIndex: o.irIndex ?? 0, forceStart: true });
   }
 
+  /**
+   * Wait for a stack that is being stopped to have ended. The firmware finishes the frame under way
+   * (14 s on the D3, 2026-12-26 02:30) and refuses a GoTo with ASTRO_FUNCTION_BUSY until then, which
+   * cost an astro service recovery at every move. Bounded: the GoTo is tried anyway afterwards.
+   * stop_goto, a power-off or a dropped link ends the wait with its error.
+   */
+  private async stackEnded(): Promise<void> {
+    // "stopped" comes 4.2 s before idle on the D3; one that is old is a scope that never says idle
+    const ending = () =>
+      [this.state.stacking.tele, this.state.stacking.wide].some((c) => c.state === 'stopping' || (c.state === 'stopped' && Date.now() - (c.stoppedAt ?? 0) < STACK_STOPPED_MS));
+    if (!ending()) return;
+    log.info(`GoTo: waiting for the stack to end (tele ${this.state.stacking.tele.state}, wide ${this.state.stacking.wide.state})`);
+    let failed: Error | null = null;
+    const off = this.routines.abortable((e) => (failed ??= e));
+    try {
+      const t0 = Date.now();
+      while (!failed && ending() && Date.now() - t0 < STACK_END_MS) await sleep(100);
+      const idleAt = Date.now();
+      while (!failed && Date.now() - idleAt < STACK_SETTLE_MS) await sleep(100);
+    } finally {
+      off();
+    }
+    if (failed) throw failed;
+    this.assertMayMove('GoTo');
+  }
+
   /** GoTo a deep-sky position (RA hours, Dec degrees). Requires a prior calibration unless oneClick. */
   async gotoRaDec(raHours: number, decDeg: number, name: string, oneClick: boolean): Promise<string> {
     this.assertMayMove('GoTo');
@@ -191,6 +223,7 @@ export class AstroControl {
     // a missing location refuses before the mode switch
     const loc = oneClick ? this.core.requireLocation() : null;
     if (loc) this.assertDark(`the one-click GoTo to ${name}`, loc);
+    await this.stackEnded();
     await this.camera.ensureMode('DSO');
     const reached = async (r: string) => {
       await this.motors.miniPointedAt(raHours, decDeg, name).catch((e) => log.warn(`rotation after the GoTo: ${errMsg(e)}`));
@@ -219,6 +252,7 @@ export class AstroControl {
     };
     if (oneClick) {
       this.assertDark(`the one-click GoTo to ${pretty}`, loc, pretty === 'Moon' ? ' For the Moon in daylight use track_sun_moon.' : '');
+      await this.stackEnded();
       const mode = await http.resolveShootingMode(pretty === 'Moon' ? 'Moon' : pretty === 'Sun' ? 'Sun' : 'Planet');
       await this.camera.ensureMode(mode.name);
       const mini = (await this.motors.model()) === 'mini';
@@ -269,7 +303,22 @@ export class AstroControl {
     // the mini: a calibration back to "running" after a plate solve is a solve that failed (one that
     // works stays in plate solving through its three solves); stop it before the fallback search moves the scope
     let solving = false;
-    const gotoMs = this.timing.gotoMs;
+    const { gotoMs, gotoEndGraceMs } = this.timing;
+    // Entering the shooting mode, the firmware reports the previous target's tracking as running once
+    // more, a second after the start and before it stops it (both Dwarfs, 2026-12-17 to 26: "complete
+    // in 1 s" while the mini was still plate-solving, and the look at the target was taken mid-solve).
+    // Tracking is this GoTo's when it names this target and follows one of the GoTo's own stages.
+    const target = typeof params.targetName === 'string' ? params.targetName : name;
+    let staged = false;
+    const ours = (named: unknown) => !named || named === target;
+    const tracking = (named: unknown, c: RoutineCtx) => {
+      if (!ours(named)) return;
+      if (staged) return c.finish(null);
+      // no stage reported: an arrival only if it still tracks once the old tracking would have been stopped
+      setTimeout(() => {
+        if (!staged && ours(this.state.tracking.target) && trackingSince(this.state, c.t0)) c.finish(null);
+      }, gotoEndGraceMs).unref();
+    };
     return this.routines.follow({
       what: `one-click GoTo ${name}`,
       cmd,
@@ -282,8 +331,10 @@ export class AstroControl {
         if (r.allEnd) c.finish(null);
       },
       onNotify: (n, c) => {
-        if (mini && n.name === 'calibrationState') {
+        if (n.name === 'calibrationState') {
           const st = astroState(n.data.state);
+          if (st === 'running' || st === 'plate_solving') staged = true;
+          if (!mini) return;
           if (st === 'plate_solving') solving = true;
           else if (st === 'running' && solving) {
             void sendStop(this.core, Cmd.ASTRO_STOP_ONE_CLICK_GOTO, STOP_MS);
@@ -307,13 +358,14 @@ export class AstroControl {
             steps.push(stage);
             log.info(`one-click GoTo ${name}: ${stage} (${Math.round((Date.now() - c.t0) / 1000)} s)`);
           }
-          if (key === 'astroTrackingState' && astroState(d[key].state) === 'running') c.finish(null);
+          if (key !== 'astroTrackingState') staged = true;
+          else if (astroState(d[key].state) === 'running') tracking(d[key].targetName, c);
         } else if (n.name === 'trackingState' && astroState(n.data.state) === 'running') {
-          c.finish(null);
+          tracking(n.data.targetName, c);
         }
       },
       atDeadline: (c) =>
-        trackingSince(this.state, c.t0) ? null : new Error(`one-click GoTo ${name} timed out after ${Math.round(gotoMs / 60000)} min without reaching tracking (last stage: ${lastStage || 'none reported'})`),
+        ours(this.state.tracking.target) && trackingSince(this.state, c.t0) ? null : new Error(`one-click GoTo ${name} timed out after ${Math.round(gotoMs / 60000)} min without reaching tracking (last stage: ${lastStage || 'none reported'})`),
       done: (s) => `one-click GoTo ${name} complete in ${s} s (${steps.join(' → ')}); now tracking ${name}`,
     });
   }

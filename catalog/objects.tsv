@@ -7493,8 +7493,7 @@ NGC 2233	G	6.361128	-65.03336	Dor	0.98	0.37	43	14.87	23.68			PGC 18882|ESO 087-0
 NGC 2234	OCl	6.489356	16.72286	Gem	4.2								openngc,dias
 NGC 2235	G	6.372753	-64.93442	Dor	1.41	1.15	57	14.01	23.61			PGC 18906|ESO 087-013	openngc,rc3,pgc,leda
 NGC 2236	OCl	6.494361	6.83069	Mon	5.4			8.5					openngc,dias
-NGC 2237	HII	6.515169	5.04917	Mon	80	50				1	Rosette A	Sh2-275	openngc,sh2,simbad-names
-NGC 2238	HII	6.511214	5.01306	Mon	80	60		6		1	Rosette Nebula	C 49|LBN 948|Ced 76a	openngc,ced,lbn
+NGC 2238	HII	6.511214	5.01306	Mon	80	60		6		1	Rosette Nebula|Rosette A	C 49|NGC 2237|Sh2-275|LBN 948|Ced 76a	openngc,ced,lbn,sh2,simbad-names
 NGC 2239	Cl+N	6.5321	4.94294	Mon	9.3			4.8				C 50|NGC 2244	openngc,dias
 NGC 2240	OCl	6.552931	35.25019	Aur	3.6								openngc,dias
 NGC 2241	OCl	6.380933	-68.92539	Dor	1.6	1.6		13.25				ESO 057-079	openngc

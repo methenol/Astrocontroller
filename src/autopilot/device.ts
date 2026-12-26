@@ -18,6 +18,8 @@ export interface ScopeSnapshot {
   busy: string | null;
   parked: boolean | null;
   stacking: boolean;
+  /** false: known to have stopped following the sky, so any sub trails; absent where the driver cannot say */
+  tracking?: boolean;
   /** what the stack or the last GoTo is on, as the scope names it */
   target: string | null;
   stacked: number;

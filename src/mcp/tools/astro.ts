@@ -18,6 +18,8 @@ const MIN_GOTO_ALTITUDE_DEG = 5;
 const POLAR_EXCELLENT_DEG = 0.1;
 const POLAR_GOOD_DEG = 0.25;
 const POLAR_ACCEPTABLE_DEG = 0.5;
+/** a stack refused as busy just after another ended is the old one closing: asked again after these waits, before any recovery */
+const CLOSING_WAITS_MS = [10_000, 20_000];
 
 /** Refuse a GoTo to a position below the horizon: the scope would slew for minutes and then fail. */
 function assertAboveHorizon(what: string, altitude: number): void {
@@ -29,7 +31,8 @@ function assertAboveHorizon(what: string, altitude: number): void {
  * Recover and retry once; a second refusal recovers again with a motor re-home and retries a last
  * time. Then the power cycle is the user's call. The outcome is recorded in state.astroRecovery.
  */
-export async function withAstroBusyRecovery<T>(dwarf: Dwarf, what: string, fn: () => Promise<T>): Promise<T> {
+export async function withAstroBusyRecovery<T>(dwarf: Dwarf, what: string, fn: () => Promise<T>, o: { waitsMs?: number[] } = {}): Promise<T> {
+  const waits = [...(o.waitsMs ?? [])];
   const record = (ok: boolean) => {
     const r = dwarf.state.astroRecovery;
     if (r) dwarf.publishState({ astroRecovery: { ...r, ok } });
@@ -46,6 +49,13 @@ export async function withAstroBusyRecovery<T>(dwarf: Dwarf, what: string, fn: (
         // a different failure (after a recovery, or none was needed): the telescope's own error, as it is
         if (attempt > 0) record(false);
         throw err;
+      }
+      const wait = waits.shift();
+      if (wait !== undefined) {
+        log.info(`${what} refused with ASTRO_FUNCTION_BUSY: the ended stack may still be closing; asking again in ${wait / 1000} s`);
+        await sleep(wait);
+        attempt--;
+        continue;
       }
       if (attempt >= 2) {
         record(false);
@@ -64,6 +74,24 @@ export async function withAstroBusyRecovery<T>(dwarf: Dwarf, what: string, fn: (
 export interface PolarReport extends Record<string, unknown> {
   /** the result in one line for the web UI: the error and the correction */
   summary: string;
+}
+
+/**
+ * A stack start with the busy recovery, for a scope that has to follow the sky: the recovery stops every
+ * astro routine, the tracking with them, and a stack begun after it trails every star (Dwarf mini,
+ * 2026-12-25 23:36, Sh2-232: 90 s subs with stars 140 px long). So a start is refused then, and a GoTo asked for.
+ */
+export async function startStackRecovering(dwarf: Dwarf, start: () => Promise<string>, waitsMs = CLOSING_WAITS_MS): Promise<string> {
+  const tracked = dwarf.isTracking();
+  return withAstroBusyRecovery(
+    dwarf,
+    'starting live stacking',
+    async () => {
+      if (tracked && !dwarf.isTracking()) throw new Error('the tracking ended while the stack was being started (the astro service recovery stops it): GoTo the target again before stacking, or every sub trails');
+      return start();
+    },
+    { waitsMs },
+  );
 }
 
 /**
@@ -201,7 +229,7 @@ export function registerAstroTools(tool: ToolFn, { dwarf, hub }: ToolContext): v
       }
       // a measurement's point is a tele stack: its end stops the tele stack, this one too, if it is still running
       const probed = cam === 'tele' ? await stopQualityJob('live_stacking start') : null;
-      const r = await withAstroBusyRecovery(dwarf, 'starting live stacking', () =>
+      const r = await startStackRecovering(dwarf, () =>
         dwarf.startStackingWith(cam, { exposure: a.exposure, gain: a.gain, filter: a.filter, frames: a.frames, force: a.force, startedBy: 'agent' }),
       );
       return text(probed ? { ...(typeof r === 'object' && r ? r : { result: r }), qualityMeasurement: probed } : r);

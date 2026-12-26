@@ -4,7 +4,7 @@ import type { ToolContext } from '../../mcp/tools/common.js';
 import { applyFocus, recordSweep, type FocusModelDriver } from '../../astro/focus-model/index.js';
 import { measureSubs, subReader, type AcquisitionContext } from '../../astro/acquisition/check.js';
 import { stopQualityJob } from '../../astro/acquisition/probe.js';
-import { gotoTarget, withAstroBusyRecovery } from '../../mcp/tools/astro.js';
+import { gotoTarget, startStackRecovering } from '../../mcp/tools/astro.js';
 import { teleVisibility } from '../../mcp/tools/motion.js';
 import { skyCheck } from '../../mcp/tools/planning.js';
 import { captureDarkMaster } from '../../mcp/tools/darks.js';
@@ -18,10 +18,14 @@ const CONNECT_MS = 5 * 60_000;
 /** pitch under which the Dwarf is parked, looking down (move_motors: 2.5 is parked) */
 const PARKED_PITCH_DEG = 10;
 const REBOOT_MS = 6 * 60_000;
+/** the tracking reported ended this long ago is ended, not between two routines */
+const TRACKING_LOST_MS = 20_000;
 
 export function dwarfOperator({ dwarf, hub }: Pick<ToolContext, 'dwarf' | 'hub'>, o: { focusModel: FocusModelDriver; acquisition: AcquisitionContext }): OperatorDevice {
   const ready = async () => {
-    await dwarf.syncTimeLocation();
+    // a mount that tracks was pointed with the clock and site already set, and the scope refuses them now
+    // (after a restart between two stacks this failed the autopilot's first step, 2026-12-26)
+    if (!dwarf.isTracking()) await dwarf.syncTimeLocation();
     const p = await dwarf.readMotorPositions().catch(() => null);
     if (!p?.homed && !dwarf.isTracking()) await dwarf.homeMotors();
     await dwarf.ensureMode('DSO');
@@ -40,6 +44,8 @@ export function dwarfOperator({ dwarf, hub }: Pick<ToolContext, 'dwarf' | 'hub'>
         busy: dwarf.isBusy(),
         parked: pitch === undefined ? null : pitch < PARKED_PITCH_DEG,
         stacking: s.state === 'running',
+        // only from a report: after a connect the state is not known until the scope sends one
+        tracking: dwarf.isTracking() ? true : st.tracking.at !== undefined && /^(idle|stopped)$/.test(st.tracking.state) && Date.now() - st.tracking.at > TRACKING_LOST_MS ? false : undefined,
         target: s.state === 'running' ? (s.target ?? st.goto.target ?? null) : (st.goto.target ?? null),
         stacked: s.stackedCount ?? 0,
         rejected: s.currentCount !== undefined && s.stackedCount !== undefined ? Math.max(0, s.currentCount - s.stackedCount) : 0,
@@ -90,7 +96,7 @@ export function dwarfOperator({ dwarf, hub }: Pick<ToolContext, 'dwarf' | 'hub'>
     },
     async startStack(s, signal) {
       await stopQualityJob('the autopilot starts a stack');
-      await unlessAborted(withAstroBusyRecovery(dwarf, 'starting live stacking', () => dwarf.startStackingWith('tele', { exposure: s.subS, gain: s.gain, filter: s.filter, startedBy: 'agent' })), signal);
+      await unlessAborted(startStackRecovering(dwarf, () => dwarf.startStackingWith('tele', { exposure: s.subS, gain: s.gain, filter: s.filter, startedBy: 'agent' })), signal);
     },
     async stopStack() {
       await stopQualityJob('the autopilot stops');

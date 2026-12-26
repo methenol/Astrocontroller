@@ -97,6 +97,18 @@ export class Catalog {
     return true;
   }
 
+  /** One object listed as two: `part` becomes further designations of `into`, which keeps its own fields. */
+  join(into: string, part: string): boolean {
+    const o = this.get(into);
+    const p = this.get(part);
+    if (!o || !p || o === p) return false;
+    this.objects.splice(this.objects.indexOf(p), 1);
+    for (const cell of this.grid.values()) if (cell.includes(p)) cell.splice(cell.indexOf(p), 1);
+    for (const [k, owner] of this.byKey) if (owner === p) this.byKey.set(k, o);
+    for (const source of p.sources) this.mergeInto(o, p, source);
+    return true;
+  }
+
   private byDesignation(rec: Rec): Obj | null {
     for (const d of [rec.id, ...rec.ids]) {
       const hit = this.get(d);

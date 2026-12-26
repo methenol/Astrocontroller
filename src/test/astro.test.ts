@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseLocal, hoursToHms, degToDms, bodyInfo, nightWindow, visibility } from '../astro/sky.js';
 import { zonedWallTimeToInstant } from '../util/time.js';
-import { parseRow, findObject, searchObjects, catalog, isMessier, isCaldwell } from '../astro/catalog.js';
+import { parseRow, findObject, searchObjects, catalog, gotoLabel, isMessier, isCaldwell } from '../astro/catalog.js';
 import { planNight } from '../astro/planner.js';
 import { queryCatalog } from '../astro/catalog-search.js';
 import { classifyFilter, detectFor, moonlitKeep, sqmFor } from '../astro/detect.js';
@@ -134,6 +134,13 @@ describe('ephemeris', () => {
 });
 
 describe('catalog', () => {
+  test('the Rosette is one target under every one of its numbers', () => {
+    for (const n of ['C 49', 'NGC 2237', 'NGC 2238', 'Sh2-275', 'Rosette A', 'Rosette Nebula']) {
+      assert.equal(targetKey(n), 'ngc 2238', n);
+      assert.equal(gotoLabel(findObject(n)!), 'C 49', n);
+    }
+  });
+
   test('parseRow reads a row and rejects rows without a usable position', () => {
     const o = parseRow('NGC 224\tG\t0.712314\t41.26875\tAnd\t177.83\t69.66\t35\t3.44\t23.63\t\tAndromeda Galaxy\tM 31|UGC 454\topenngc');
     assert.ok(o);

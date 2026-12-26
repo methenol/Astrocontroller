@@ -74,6 +74,13 @@ export const NAMED_REGIONS: readonly { simbad: string; id: string; type: string;
 ];
 
 /**
+ * One object the catalogs number as two: [kept, the other]. The NGC gives the Rosette Nebula two entries of the
+ * same size 4′ apart, so it was planned, measured and filed twice, as C 49 and as "Rosette A" (NGC 2237). Listed by
+ * hand: by position and size alone, the Squid (Ou 4) would be taken for Sh2-129 too.
+ */
+export const SAME_OBJECT: readonly (readonly [string, string])[] = [['NGC 2238', 'NGC 2237']];
+
+/**
  * One SIMBAD object as a record named by the first of `keys` (its identifiers the query matched),
  * with its other identifiers in this database's spelling and its common names. A star that SIMBAD
  * files a nebula designation on (the exciting star of a Gum region) gives its position only.

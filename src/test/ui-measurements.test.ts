@@ -49,7 +49,8 @@ test('gauges and charts show what there is, and name what there is not', () => {
 test('a target name is text in the table, never markup', async () => {
   const box = ui.$('#ms-table-box') as HTMLDetailsElement;
   box.open = true;
-  await tick(20);
+  // drawn on the toggle event: later than a fixed wait on a loaded machine
+  for (let i = 0; i < 100 && !text('#ms-table'); i++) await tick(20);
   assert.match(text('#ms-table'), /<i>M 42<\/i>/);
   assert.equal(ui.document.querySelector('#ms-table td i'), null);
 });

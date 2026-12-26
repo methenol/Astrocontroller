@@ -461,6 +461,8 @@ function applyMotionState(st: TelescopeState, motion: Record<string, any> | unde
     st.tracking = { state, target: tr.targetName ?? st.tracking.target, at };
   } else if (!motion.currentState) {
     if (st.tracking.state === 'running') st.tracking = { state: 'idle', target: st.tracking.target, at: now };
+    // read after a (re)connect: a mount doing nothing is known not to track, not merely unreported (a restart kept an untracked stack, 2026-12-25)
+    else if (st.tracking.at === undefined) st.tracking = { ...st.tracking, at: now };
     if (st.oneClickGoto) st.oneClickGoto = undefined;
   }
 }

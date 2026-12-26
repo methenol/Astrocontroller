@@ -8,6 +8,8 @@ import { Dwarf } from '../drivers/dwarf/device.js';
 import { Cmd } from '../drivers/dwarf/protocol.js';
 import { invalidateParamSchema } from '../drivers/dwarf/http.js';
 import { starFocusSweep, measureTele } from '../media/focus.js';
+import { commonReading, type FocusSample, type SweepFrames } from '../media/focus/sweep.js';
+import type { StarSharpness } from '../media/focus/sharpness.js';
 import type { StreamHub } from '../media/streams.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -17,6 +19,43 @@ function stubHub(dwarf: Dwarf) {
   const cam = { pauses: 0, retries: 0, expectPause() { this.pauses++; }, retryRtsp() { this.retries++; } };
   return { hub: { dwarf, get: () => cam, camera: () => cam, lastMotionAt: () => 0 } as unknown as StreamHub, cam };
 }
+
+describe("a sweep's frames read through one aperture", () => {
+  // 2026-12-25, Dwarf 3: position, the usual reading and its aperture, the reading through 10 px
+  const NIGHT: Array<[number, number, number, number]> = [[574, 1.86, 5, 2.48], [575, 1.92, 5, 2.55], [576, 1.81, 5, 2.63], [577, 1.74, 5, 2.81], [578, 1.73, 5, 2.9], [579, 1.79, 5, 3.19], [580, 1.78, 5, 3.34], [582, 2.04, 5, 3.72], [588, 6.1, 15, 0]];
+  const frames = (ok = true, stars = (_r: number) => 60): SweepFrames[] =>
+    NIGHT.map(([position, hfrPx, aperturePx, wide]) => ({
+      sample: { position, hfrPx, score: 0, hfrUncertaintyPx: 0.03, stars: 60, saturated: 0, seconds: 20, arcsecPerPx: 2 } as FocusSample,
+      aperturePx,
+      read: async (r) => {
+        return [{ ok, hfrPx: r === 10 ? wide : wide - 0.4, hfrUncertaintyPx: 0.05, starsUsed: stars(r) } as StarSharpness];
+      },
+    }));
+
+  test('the sharpest position is the one the wide aperture finds, not the noise of the narrow one', async () => {
+    const f = frames();
+    assert.equal(await commonReading(f), 10);
+    const best = f.map((x) => x.sample).reduce((a, b) => (b.hfrPx < a.hfrPx ? b : a));
+    assert.equal(best.position, 574);
+    assert.equal(best.readingHfrPx, 1.86);
+    assert.equal(best.hfrArcsec, 4.96);
+    // so soft that it needed a wider aperture already: left as it was read
+    assert.equal(f.at(-1)!.sample.hfrPx, 6.1);
+  });
+
+  test('an aperture that loses most of the stars gives way to a narrower one', async () => {
+    const f = frames(true, (r) => (r > 8 ? 24 : 57));
+    assert.equal(await commonReading(f), 8);
+    assert.equal(f[0].sample.hfrPx, 2.08);
+    assert.equal(await commonReading(frames(true, () => 20)), null);
+  });
+
+  test('frames the wide aperture cannot read leave every sample as it was', async () => {
+    const f = frames(false);
+    assert.equal(await commonReading(f), null);
+    assert.deepEqual(f.map((x) => x.sample.hfrPx), NIGHT.map((n) => n[1]));
+  });
+});
 
 describe('star-focus sweep and tele measurement: the camera is handed back as it was', () => {
   let fake: FakeDwarf;

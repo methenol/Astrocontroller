@@ -28,6 +28,8 @@ const CHECK_SOFT = 1.2;
 /** a check this soft says the focus may be far off: autofocus before the sweep */
 const CHECK_FAR = 2;
 const CHECK_MIN_STARS = 8;
+/** the sweep's own sample at the model's position this much softer than its sharpest one: the sweep says the model is wrong */
+const MODEL_CONTRADICTED = 1.15;
 /** the check after the telescope's own autofocus waits no longer: it stands without one */
 const OWN_CHECK_MS = 60_000;
 
@@ -44,7 +46,7 @@ export interface FocusModelDriver {
   position(): Promise<number | null>;
   moveTo(position: number): Promise<number | null>;
   /** one measured frame at the focuser's position */
-  measure(o?: { timeoutMs?: number }): Promise<StarSharpness>;
+  measure(o?: { timeoutMs?: number; wideAperturePx?: number }): Promise<StarSharpness>;
   /** why the focuser must not move now (a stack collecting, an operation), else null */
   blocked(): string | null;
   min: number;
@@ -143,6 +145,7 @@ export async function recordSweep(d: FocusModelDriver, r: FocusSweepResult, o: {
       altDeg: pt.altDeg,
       azDeg: pt.azDeg,
       hfrPx: j.hfrPx,
+      wide: r.aperturePx !== undefined && r.best.readingHfrPx !== undefined ? { hfrPx: r.best.hfrPx, aperturePx: r.aperturePx } : undefined,
       stars: j.stars,
       curvature: j.curvature,
       target: pt.target,
@@ -157,6 +160,12 @@ export async function recordSweep(d: FocusModelDriver, r: FocusSweepResult, o: {
       return { recorded: true, confident: pr.position !== null && pr.confident, line: `focus model: sweep recorded (best ${j.position} through ${filter}${fin(p.scopeC) ? `, scope ${p.scopeC} °C` : ''}). ${pr.position !== null ? `Model now: ${pr.line}` : pr.line}` };
     }
     const pr = predictFocus(dev.key, filter, { night: p.night, scopeC: p.scopeC, airC: p.airC }, d.defaults);
+    // a curve still falling at its edge has measured the model's own position, and found it soft
+    const there = r.bestAtEdge && pr.position !== null ? r.samples.filter((s) => !s.error && s.hfrPx > 0).sort((a, b) => Math.abs(a.position - pr.position!) - Math.abs(b.position - pr.position!))[0] : undefined;
+    if (there && Math.abs(there.position - pr.position!) <= 1 && there.hfrPx - 2 * there.hfrUncertaintyPx > MODEL_CONTRADICTED * r.best.hfrPx) {
+      const why = `${j.why}, and the model's ${pr.position} measured softer (HFR ${there.hfrPx} px against ${r.best.hfrPx} at ${r.best.position})`;
+      return { recorded: false, confident: false, why, line: `focus model: this sweep was NOT recorded — ${why}. Sweep again: ${d.sweepCall(r.best.position)}.` };
+    }
     const instead = pr.position !== null && pr.confident ? ` The model is confident (${pr.position} ±${pr.sigma}): focus_model action=apply puts the focuser there and checks it — use that instead of sweeping again into the same sky.` : pr.position !== null ? ` The model alone is not confident (${pr.position} ±${pr.sigma}, limit ±${pr.limit}).` : '';
     return { recorded: false, confident: pr.position !== null && pr.confident, why: j.why, line: `focus model: this sweep was NOT recorded — ${j.why}.${instead}` };
   } catch (e) {
@@ -183,8 +192,18 @@ function baselineOf(device: string, filter: string, night: string, pr: FocusPred
   return tonight.length ? Math.round(median(tonight) * 100) / 100 : (pr.fit?.baselineHfrPx ?? null);
 }
 
-function judgeCheck(x: StarSharpness | null, baseline: number | null, err?: string): { result: FocusCheck['result']; why: string } {
+/** The same through a sweep's common aperture: tonight's sharpest through this filter, else the latest night's that has one. */
+function wideBaselineOf(device: string, filter: string, night: string): { hfrPx: number; aperturePx: number } | null {
+  const pts = (focusRecord(device)?.points ?? []).filter((p) => p.accepted && p.filter === filter && p.wide).sort((a, b) => b.at - a.at);
+  return (pts.find((p) => p.night === night) ?? pts[0])?.wide ?? null;
+}
+
+function judgeCheck(x: StarSharpness | null, baseline: number | null, err?: string, wide?: { hfrPx: number; aperturePx: number } | null): { result: FocusCheck['result']; why: string } {
   if (!x || !x.ok || x.starsUsed < CHECK_MIN_STARS) return { result: 'unclear', why: `too few stars to judge (${err ?? x?.blocking ?? `${x?.starsUsed ?? 0} stars`})` };
+  if (wide && x.wide && x.wide.aperturePx === wide.aperturePx) {
+    const lim = wide.hfrPx * CHECK_SOFT + 2 * x.wide.uncertaintyPx;
+    return { result: x.wide.hfrPx <= lim ? 'pass' : 'fail', why: `HFR ${x.wide.hfrPx.toFixed(2)} px through ${wide.aperturePx} px against the last sweep's ${wide.hfrPx.toFixed(2)} (limit ${lim.toFixed(2)})` };
+  }
   if (!baseline) return { result: 'pass', why: 'no usual HFR through this filter yet: not compared' };
   const lim = baseline * CHECK_SOFT + 2 * (x.hfrUncertaintyPx ?? 0);
   return { result: x.hfrPx <= lim ? 'pass' : 'fail', why: `HFR ${x.hfrPx.toFixed(2)} px against the usual ${baseline.toFixed(2)} (limit ${lim.toFixed(2)})` };
@@ -267,9 +286,10 @@ export async function applyFocus(d: FocusModelDriver, o: { force?: boolean; sign
   const at = (await d.moveTo(target)) ?? target;
   let sharp: StarSharpness | null = null;
   let err: string | undefined;
+  const wide = wideBaselineOf(dev.key, filter, night);
   const measure = async () => {
     try {
-      sharp = await d.measure();
+      sharp = await d.measure({ wideAperturePx: wide?.aperturePx });
       err = undefined;
     } catch (e) {
       sharp = null;
@@ -278,7 +298,7 @@ export async function applyFocus(d: FocusModelDriver, o: { force?: boolean; sign
   };
   await measure();
   const baseline = baselineOf(dev.key, filter, night, pr);
-  const judge = (x: StarSharpness | null) => judgeCheck(x, baseline, err);
+  const judge = (x: StarSharpness | null) => judgeCheck(x, baseline, err, wide);
   let verdict = judge(sharp);
   // one soft frame is not a soft focus: just after a stack or a move it may have been exposed while
   // something still settled (2026-12-23, S30: 3.14 px, then 1.61 px ten steps away; a sweep for nothing)

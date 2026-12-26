@@ -45,7 +45,8 @@ export interface SweepJudgement {
 export function judgeSweep(r: FocusSweepResult, o: { baselineHfrPx?: number } = {}): SweepJudgement {
   const good = r.samples.filter((s) => !s.error && Number.isFinite(s.hfrPx) && s.hfrPx > 0);
   const position = Math.round(r.fittedPosition ?? r.best.position);
-  const hfrPx = r.best.hfrPx;
+  // in the terms of a single frame's reading, which is what the earlier sweeps and the checks recorded
+  const hfrPx = r.best.readingHfrPx ?? r.best.hfrPx;
   const stars = good.length ? median(good.map((s) => s.stars)) : 0;
   const out = (why?: string, curvature?: number): SweepJudgement => ({ accepted: !why, why, position, hfrPx, stars, curvature });
   if (good.length < MIN_GOOD || good.length < MIN_GOOD_SHARE * r.samples.length) return out(`only ${good.length} of ${r.samples.length} positions measured stars`);
@@ -65,7 +66,7 @@ export function judgeSweep(r: FocusSweepResult, o: { baselineHfrPx?: number } = 
   curve = curve.filter((c) => !spikes.includes(c));
   const bi = curve.reduce((b, c, i) => (c.h < curve[b].h ? i : b), 0);
   const hMin = curve[bi].h;
-  if (o.baselineHfrPx && hMin > SOFT_VS_BASELINE * o.baselineHfrPx) return out(`the sharpest stars (HFR ${hMin.toFixed(2)} px) are ${(hMin / o.baselineHfrPx).toFixed(1)}× this scope's usual best (${o.baselineHfrPx.toFixed(2)} px): cloud, haze or dew, not a focus reading`);
+  if (o.baselineHfrPx && hfrPx > SOFT_VS_BASELINE * o.baselineHfrPx) return out(`the sharpest stars (HFR ${hfrPx.toFixed(2)} px) are ${(hfrPx / o.baselineHfrPx).toFixed(1)}× this scope's usual best (${o.baselineHfrPx.toFixed(2)} px): cloud, haze or dew, not a focus reading`);
   const flat = Math.max(...curve.map((c) => c.h)) / hMin < FLAT;
   if (!o.baselineHfrPx && flat && hMin > ABSURD_HFR_PX) return out(`a flat sweep of soft stars (HFR ~${hMin.toFixed(1)} px everywhere): cloud, not a focus reading`);
 

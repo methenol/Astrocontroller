@@ -123,6 +123,67 @@ describe('Dwarf GoTo and calibration against the fake telescope', () => {
     await assert.rejects(dwarf.gotoRaDec(5.58, -5.39, 'M 42', true), /timed out .* without reaching tracking/);
   });
 
+  /** The Dwarf mini, 2026-12-26 02:26: entering the shooting mode reports the old target's tracking as running once more. */
+  function staleTrackingFirst(old: string, then: (f: FakeDwarf) => Promise<void>) {
+    fake.on(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, (_req, f) => {
+      setTimeout(async () => {
+        await f.notify('oneClickGotoState', { astroTrackingState: { state: 1, targetName: old } });
+        await f.notify('oneClickGotoState', { astroTrackingState: { state: 2, targetName: old } });
+        await f.notify('oneClickGotoState', { astroTrackingState: {} });
+        await then(f);
+      }, 30);
+      return undefined;
+    });
+  }
+
+  for (const old of ['NGC 2237', 'M 42'])
+    test(`the old tracking (${old}) reported once more after the start is not the arrival at M 42`, async () => {
+      let arrived = 0;
+      staleTrackingFirst(old, async (f) => {
+        await f.notify('calibrationState', { state: 1 });
+        await sleep(150);
+        await f.notify('oneClickGotoState', { astroGotoState: { state: 1, targetName: 'M 42' } });
+        await sleep(150);
+        arrived = Date.now();
+        await f.notify('oneClickGotoState', { astroTrackingState: { state: 1, targetName: 'M 42' } });
+      });
+      assert.match(await dwarf.gotoRaDec(5.58, -5.39, 'M 42', true), /Goto running/);
+      assert.ok(arrived > 0, 'ended before the scope arrived');
+    });
+
+  test('tracking the target without any stage reported is an arrival once it has held', async () => {
+    dwarf.astroTiming.gotoEndGraceMs = 100;
+    fake.on(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, (_req, f) => {
+      setTimeout(() => void f.notify('oneClickGotoState', { astroTrackingState: { state: 1, targetName: 'M 42' } }), 30);
+      return undefined;
+    });
+    assert.match(await dwarf.gotoRaDec(5.58, -5.39, 'M 42', true), /complete/);
+  });
+
+  test('a GoTo right after a stack stop waits for the stack to end instead of being refused as busy', async () => {
+    await fake.notify('teleStackingState', { state: 2 });
+    await sleep(50);
+    let ended = 0;
+    let sent = 0;
+    setTimeout(async () => {
+      await fake.notify('teleStackingState', { state: 3 });
+      // the D3 stayed "stopped" 4.2 s before idle
+      await sleep(4200);
+      ended = Date.now();
+      await fake.notify('teleStackingState', {});
+    }, 300);
+    fake.on(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, (_req, f) => {
+      sent = Date.now();
+      setTimeout(async () => {
+        await f.notify('oneClickGotoState', { astroGotoState: { state: 1, targetName: 'M 42' } });
+        await f.notify('oneClickGotoState', { astroTrackingState: { state: 1, targetName: 'M 42' } });
+      }, 20);
+      return undefined;
+    });
+    assert.match(await dwarf.gotoRaDec(5.58, -5.39, 'M 42', true), /complete/);
+    assert.ok(ended > 0 && sent >= ended, `sent ${sent - ended} ms after the stack ended`);
+  });
+
   test('GoTo on a calibration: hung service fails at the silence limit and sends the GoTo stop', async () => {
     fake.silent(Cmd.ASTRO_START_GOTO_DSO);
     await assert.rejects(dwarf.gotoRaDec(5.58, -5.39, 'M 42', false), AstroServiceHungError);

@@ -13,6 +13,7 @@
  *
  * Nothing here knows which scope it is on: a number appears when the frames show it.
  */
+import { headerTime } from '../../util/frame-time.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../../config.js';
@@ -82,7 +83,7 @@ export function readSub(img: FloatImage, name: string, rig: Pick<Rig, 'plateScal
   // a sub the scope calibrated has its green multiplied: undone, or its stars would seem to fade when it starts
   const green = calibrationGains(img.raw, sensor.readNoiseE / sensor.ePerAdu)?.G ?? 1;
   const e = (img.aduScale * sensor.ePerAdu) / green;
-  const date = typeof img.header?.['DATE-OBS'] === 'string' ? Date.parse(`${String(img.header['DATE-OBS']).replace(/[zZ]$/, '')}Z`) : NaN;
+  const date = headerTime(img.header) ?? NaN;
   return {
     name,
     stamp: stampOfName(name) ?? (Number.isFinite(date) ? date : undefined),

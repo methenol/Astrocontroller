@@ -205,7 +205,8 @@ async function run(j: QualityJob & { abort: AbortController }, r: QualityRun, fi
         const res = r.solve();
         j.answer = res.answer;
         j.apply = res.measured?.apply ?? undefined;
-        if (res.answer.status !== 'more') break;
+        // needed: a filter still has no measurement (its cohorts were spoiled): its points are shot again before the filters are compared
+        if (res.answer.status !== 'more' && res.answer.status !== 'needed') break;
         batch = res.answer.points;
         j.planned += batch.length;
         say(`not settled: ${batch.map((p) => p.why).join('; ')}`);

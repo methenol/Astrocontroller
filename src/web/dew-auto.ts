@@ -268,7 +268,7 @@ export class DewAuto extends EventEmitter {
     }
     if (!want) return { hold: false, power: 0, source: 'forecast', reason: roofWord + reason };
     const levels = this.levels();
-    const b = batteryBudget({ battery: this.battery(), drain: this.trend.drain(now), levels, want: Math.min(want, levels[0]!), hoursLeft, heaterHours: f.heaterHours });
+    const b = batteryBudget({ battery: this.battery(), drain: this.trend.drain(now), levels, want, hoursLeft, heaterHours: f.heaterHours });
     this.projected = b.projected;
     if (b.reason) return { hold: b.power > 0, power: b.power, source: 'battery', reason: `${roofWord}${reason}; ${b.reason}` };
     return { hold: true, power: b.power, source: 'forecast', reason: roofWord + reason };

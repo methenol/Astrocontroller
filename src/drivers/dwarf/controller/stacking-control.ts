@@ -46,6 +46,9 @@ const STOP_CMD: Record<CameraName, { normal: number; fast: number }> = {
   wide: { normal: Cmd.ASTRO_STOP_WIDE_CAPTURE_LIVE_STACKING, fast: Cmd.ASTRO_FAST_STOP_WIDE_CAPTURE_LIVE_STACKING },
 };
 
+/** the most frames a stack can be given (stackCount's range on the Dwarf 3 and the mini) */
+const MAX_STACK_FRAMES = 999;
+
 export class StackingControl {
   /** How long a start may go unacknowledged, how long the stacking notifications then get to confirm it, and how long they get after an error reply. */
   readonly stackTiming = { replyMs: 20000, confirmMs: 45000, errorConfirmMs: 8000 };
@@ -110,6 +113,16 @@ export class StackingControl {
       }
     }
     if (o.frames !== undefined) applied.push(await set(camera === 'wide' ? 'stackCount_wide' : 'stackCount', o.frames));
+    else if (camera === 'tele') {
+      // the scope keeps the last frame count, and a test cohort leaves its own 2 there: every stack that named
+      // none ended after two subs (both Dwarfs, 2026-12-25). None named means until it is stopped.
+      try {
+        applied.push(await set('stackCount', MAX_STACK_FRAMES));
+      } catch (e) {
+        if (e instanceof DwarfCommandError) throw e;
+        log.warn(`${camera}: the frame count could not be set (${e instanceof Error ? e.message : String(e)}); the stack may end at the scope's last one`);
+      }
+    }
     this.stackControl[camera] = { startedBy: o.startedBy };
     const r = await this.start(camera, { filterIndex, force: o.force });
     return [...applied, r].join('\n');

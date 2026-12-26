@@ -3,6 +3,7 @@ import { observeSweep, type FocusModelDriver } from '../../astro/focus-model/ind
 import { z } from 'zod';
 import { FOCUS_MAX } from '../../drivers/dwarf/device.js';
 import { Cmd } from '../../drivers/dwarf/protocol.js';
+import type { StarSharpness } from '../../media/focus/sharpness.js';
 import { filterOf, isNarrowband, measureTele, starFocusSweep } from '../../media/focus.js';
 import { config } from '../../config.js';
 import type { Site } from '../../astro/sky.js';
@@ -24,6 +25,19 @@ const VISIBLE_MAX_HFR_PX = 6;
 const VISIBLE_EXPOSURE_S = 10;
 const VISIBLE_EXPOSURE_NARROWBAND_S = 30;
 const VISIBLE_GAIN = 80;
+/** within this many focuser units of the stored infinity the stars are sharp enough to see a target by */
+const NEAR_INFINITY = 12;
+/**
+ * Stars this elongated are trails, drawn while the tracking settles after a GoTo: wide, and still proof
+ * of a clear view. What hides a target blurs its stars round (2026-12-25, Dwarf 3: trailed looks 0.32-0.50,
+ * frames far out of focus 0.9).
+ */
+const TRAIL_ROUNDNESS = 0.6;
+
+/** Whether a look's still shows the sky: stars enough, and either small or trailed. */
+export const showsSky = (s: Pick<StarSharpness, 'ok' | 'starsUsed' | 'hfrPx' | 'roundness'>): boolean =>
+  s.ok && s.starsUsed >= VISIBLE_MIN_STARS && (s.hfrPx <= VISIBLE_MAX_HFR_PX || s.roundness < TRAIL_ROUNDNESS);
+
 /** What a BLOCKED tele_visibility tells the agent to do: the frame alone cannot say cloud from a wall, and only a wall belongs in the horizon. */
 export const NOT_VISIBLE_NEXT =
   'look at the image first: if it shows stars, the target is in view (continue: autofocus, then star focus). If it shows none: do not focus or stack here; find the cause (the image, a wide still, the forecast), then night_plan action=obscured with the cause: cause=cloud (held, tried again later; the horizon is not touched) or cause=obstruction (a tree, a roof, a building: held until its path takes it clear)';
@@ -52,16 +66,19 @@ export function blockedAt(site: Site, target: string | undefined): { blockedAt: 
 export async function teleVisibility({ dwarf, hub }: Pick<ToolContext, 'dwarf' | 'hub'>, a: { target?: string; exposureS?: number } = {}) {
   const exposureS = a.exposureS ?? (isNarrowband(await filterOf(dwarf)) ? VISIBLE_EXPOSURE_NARROWBAND_S : VISIBLE_EXPOSURE_S);
   const inf = await dwarf.infinityFocusPosition();
-  const at = await dwarf.focusTo(inf);
+  // a focuser already near infinity shows the stars where it is, and stays there: moved, a focus found before
+  // the look was gone and the stack that followed was taken 5 units off it (2026-12-25)
+  const cur = await dwarf.settledFocusPosition().catch(() => null);
+  const at = cur !== null && Math.abs(cur - inf) <= NEAR_INFINITY ? cur : await dwarf.focusTo(inf);
   const { img, sharp } = await measureTele({ dwarf, hub }, { exposureS, gain: VISIBLE_GAIN });
   const jpeg = await displayJpeg(img, 1024);
   const saved = saveCapture(jpeg, 'tele_visibility');
-  const visible = sharp.ok && sharp.starsUsed >= VISIBLE_MIN_STARS && sharp.hfrPx <= VISIBLE_MAX_HFR_PX;
+  const visible = showsSky(sharp);
   const why = !sharp.ok
     ? sharp.blocking
     : sharp.starsUsed < VISIBLE_MIN_STARS
       ? `only ${sharp.starsUsed} measurable stars`
-      : `median HFR ${sharp.hfrPx.toFixed(1)} px at infinity focus (over ${VISIBLE_MAX_HFR_PX}): blur from near structure, cloud or dew — or soft stars, if the image shows stars`;
+      : `median HFR ${sharp.hfrPx.toFixed(1)} px at the focuser's ${at} (over ${VISIBLE_MAX_HFR_PX}): blur from near structure, cloud or dew — or soft stars, if the image shows stars`;
   // cloud, dew and a wall all read BLOCKED here: only what blocks it says whether the site's horizon learns anything
   const report = {
     verdict: visible ? 'VISIBLE' : 'BLOCKED',
@@ -169,7 +186,7 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext, f
 
   tool(
     'tele_visibility',
-    `Is the target in view of the tele after a GoTo? Drives the focuser to the stored infinity position, takes one tele still at a deep-sky exposure (${VISIBLE_EXPOSURE_S} s, ${VISIBLE_EXPOSURE_NARROWBAND_S} s through a narrowband filter, gain ${VISIBLE_GAIN}; the gain is restored after) and measures its stars. At infinity focus anything near the scope (a roof, a dock, a pole, branches) is a large blur while stars are points, so: VISIBLE = at least ${VISIBLE_MIN_STARS} measurable stars with a median HFR at most ${VISIBLE_MAX_HFR_PX} px; anything else is BLOCKED (obstruction, cloud or dew). The verdict is a measurement and can be wrong: the still comes back with it, LOOK AT IT. Stars across the frame (even soft ones: that is focus, fixed by autofocus) = the target is in view, whatever the verdict; no stars, or a blur, haze or shape over the frame = blocked. A blocked frame is not filed as a blocked view: find the cause (the frame, a wide still, the forecast) and report it with night_plan action=obscured — cause=cloud holds the target and tries it again later, cause=obstruction (a tree, a roof, a building) holds it until its path takes it clear. Refuses while the tele camera is stacking. Leaves the focuser at infinity (the starting point for autofocus).`,
+    `Is the target in view of the tele after a GoTo? Drives the focuser to the stored infinity position (one already within ${NEAR_INFINITY} units of it stays where it is: a found focus is kept), takes one tele still at a deep-sky exposure (${VISIBLE_EXPOSURE_S} s, ${VISIBLE_EXPOSURE_NARROWBAND_S} s through a narrowband filter, gain ${VISIBLE_GAIN}; the gain is restored after) and measures its stars. At infinity focus anything near the scope (a roof, a dock, a pole, branches) is a large blur while stars are points, so: VISIBLE = at least ${VISIBLE_MIN_STARS} measurable stars with a median HFR at most ${VISIBLE_MAX_HFR_PX} px; anything else is BLOCKED (obstruction, cloud or dew). The verdict is a measurement and can be wrong: the still comes back with it, LOOK AT IT. Stars across the frame (even soft ones: that is focus, fixed by autofocus) = the target is in view, whatever the verdict; no stars, or a blur, haze or shape over the frame = blocked. A blocked frame is not filed as a blocked view: find the cause (the frame, a wide still, the forecast) and report it with night_plan action=obscured — cause=cloud holds the target and tries it again later, cause=obstruction (a tree, a roof, a building) holds it until its path takes it clear. Refuses while the tele camera is stacking. Leaves the focuser at infinity (the starting point for autofocus).`,
     {
       target: z.string().optional().describe('the target the scope is pointing at; default the last GoTo target'),
       exposure_s: z.number().min(1).max(60).optional().describe(`override the still's exposure (default ${VISIBLE_EXPOSURE_S} s, ${VISIBLE_EXPOSURE_NARROWBAND_S} s through a narrowband filter)`),

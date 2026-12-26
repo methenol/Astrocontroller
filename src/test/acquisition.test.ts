@@ -6,10 +6,10 @@ import { config } from '../config.js';
 import { advise, rotationRate, subCycle, BG_MAX_FRAC, type SkySlice, type TargetInfo } from '../astro/acquisition/advise.js';
 import { loadDevices, pickDevice, resolveRig, userDevicesDir, deviceById } from '../astro/acquisition/devices.js';
 import { skyBrightness, zenithFromMeasured, airmass } from '../astro/acquisition/skyglow.js';
-import { cadence, clipLevel, frameStats, measureLights, measureSensor, readRaw, greenPhase, stampOfName } from '../astro/acquisition/measure.js';
+import { cadence, clippedSd, clipLevel, frameStats, measureLights, measureSensor, readRaw, greenPhase, stampOfName } from '../astro/acquisition/measure.js';
 import { forget, latestSubLength, recordSensor, recordSky, recordSubLength, resetStoreCache, sensorProfile, siteSky, storeView } from '../astro/acquisition/store.js';
 import { measuredCall } from '../mcp/tools/acquisition.js';
-import { analyzeCohort } from '../astro/acquisition/cohort.js';
+import { analyzeCohort, pickReference, quietDarks, sawLight } from '../astro/acquisition/cohort.js';
 import { analyzeSubLength, bayerOffset, calibrationNameInfo, efficiencyOf, erfc, exGaussianMoments, fitExGaussian, minSubFor, nelderMead, normalCdf, referenceNoise, swampAt } from '../astro/acquisition/sublength.js';
 import { backgroundGap } from '../astro/acquisition/probe.js';
 
@@ -489,6 +489,75 @@ describe('the reference level of a cohort', () => {
     assert.match(c.levelSource, /darks of other lengths/);
     // against the spec's 2272 (+ its dark current) this sub sat below the offset; now it shows its sky
     assert.ok(c.res.background.aboveReferenceAdu > 150, `above ${c.res.background.aboveReferenceAdu}`);
+  });
+});
+
+test('a dark that saw the sky is no reference: the next one is taken (Dwarf 3, 2026-12-17)', async () => {
+  const W = 128, H = 128;
+  const g = gauss(5);
+  const master = (exposureS: number, level: (x: number, y: number) => number, name: string) => readRaw(fits(W, H, (x, y) => level(x, y) + 2 * g(), { EXPTIME: exposureS, GAIN: 40, BAYERPAT: 'RGGB' }), name);
+  // RGGB, as measured on the scope: 249/302/302/260 with the lens open, 190 all over with it covered
+  const open = (x: number, y: number) => [249, 302, 302, 260][(y & 1) * 2 + (x & 1)]!;
+  const names = { lit: 'dark_exp_60.000000_gain_40_bin_1_21C_stack_4.fits', good: 'dark_exp_60.000000_gain_40_bin_1_39C_stack_17.fits' };
+  assert.ok(sawLight(master(60, open, names.lit)));
+  assert.ok(!sawLight(master(60, () => 190, names.good)));
+  const file: Record<string, Buffer> = {
+    [names.lit]: fits(W, H, (x, y) => open(x, y) + 2 * g(), { EXPTIME: 60, GAIN: 40, BAYERPAT: 'RGGB' }),
+    [names.good]: fits(W, H, () => 190 + 2 * g(), { EXPTIME: 60, GAIN: 40, BAYERPAT: 'RGGB' }),
+  };
+  const light = readRaw(fits(W, H, () => 229 + 5 * g(), { EXPTIME: 60, GAIN: 40, FILTER: 'Duo-Band', BAYERPAT: 'RGGB', 'DET-TEMP': 17 }), 'x_60s40_Duo-Band_20261226-003022779_17C.fits');
+  const c = await analyzeCohort(
+    {
+      site: SITE,
+      rig: resolveRig({ driver: 'dwarf', model: 'Dwarf 3', eqMode: true, gain: 40 }),
+      devKey: 'test-d3',
+      darkFrames: async () => [
+        { path: names.lit, kind: 'dark', exposureS: 60, gain: 40, stackCount: 4, tempC: 21 },
+        { path: names.good, kind: 'dark', exposureS: 60, gain: 40, stackCount: 17, tempC: 39 },
+      ],
+      fetchDevice: async (p) => file[p]!,
+    },
+    [light],
+    [undefined],
+    { swamp: 10 },
+  );
+  assert.ok(Math.abs(c.levelAdu - 190) < 2, `level ${c.levelAdu}`);
+  assert.ok(c.res.background.aboveReferenceAdu > 30);
+  assert.ok(c.notes.some((n) => /21C_stack_4\.fits saw light/.test(n)), c.notes.join('; '));
+});
+
+describe('read noise from warm darks (Dwarf mini, 2026-12-26)', () => {
+  const W = 200, H = 200;
+  const dark = (exposureS: number, tempC: number, gain = 50) => ({ path: `dark_exp_${exposureS}.000000_gain_${gain}_bin_1_${tempC}C_stack_1.fits`, kind: 'dark' as const, exposureS, gain, tempC, stackCount: 1 });
+  const listed = [dark(45, 19), dark(45, 30), dark(60, 21), dark(60, 31), dark(90, 18), dark(90, 33)];
+
+  test('darks of two temperatures are no pair, and the quietest come first', () => {
+    assert.deepEqual(pickReference(listed, { exposureS: 90, gain: 50, tempC: 14 }), [dark(90, 18)]);
+    assert.equal(pickReference([dark(60, 21), dark(60, 19)], { exposureS: 60, gain: 50, tempC: 14 }).length, 2);
+    assert.deepEqual(quietDarks(listed, 50).map((d) => `${d.exposureS}/${d.tempC}`), ['45/19', '60/21', '90/18']);
+  });
+
+  test('every sub length is judged by one read noise, so the longer sub is not marked down for its warmer dark', async () => {
+    const g = gauss(77);
+    const noise: Record<string, number> = { '45/19': 2.9, '45/30': 5.2, '60/21': 3.3, '60/31': 6.2, '90/18': 3.4, '90/33': 9.4 };
+    const file = new Map(listed.map((d) => [d.path, fits(W, H, () => 199 + noise[`${d.exposureS}/${d.tempC}`]! * g(), { EXPTIME: d.exposureS, GAIN: 50, BAYERPAT: 'RGGB' })]));
+    const run = (s: number) =>
+      analyzeCohort(
+        { site: SITE, rig: resolveRig({ driver: 'dwarf', model: 'Dwarf mini', eqMode: true, gain: 50 }), devKey: 'test-mini', darkFrames: async () => listed, fetchDevice: async (p) => file.get(p)! },
+        [readRaw(fits(W, H, () => 199 + 0.7 * s + Math.sqrt(8.4 + 0.35 * s) * g(), { EXPTIME: s, GAIN: 50, FILTER: 'Astro', BAYERPAT: 'RGGB', 'DET-TEMP': 14 }), `x_${s}s50_Astro_20261226-020000000_14C.fits`)],
+        [undefined],
+        { swamp: 10 },
+      );
+    const [a, b, c] = [await run(45), await run(60), await run(90)];
+    for (const r of [a, b, c]) assert.ok(Math.abs(r.readNoiseAdu - 2.9) < 0.15, `${r.subS}s: ${r.readNoiseAdu} (${r.readNoiseSource})`);
+    // kept for the rig, so photon transfer is judged against it and not against the spec's electrons
+    assert.ok(Math.abs(sensorProfile('dwarf-mini', undefined)!.gains['50']!.readNoiseAdu! - 2.9) < 0.15);
+    assert.ok(a.res.swamp < b.res.swamp && b.res.swamp < c.res.swamp, `${a.res.swamp} ${b.res.swamp} ${c.res.swamp}`);
+  });
+
+  test('a noise between two whole ADU is told from its neighbours, hot pixels left out', () => {
+    const g = gauss(5);
+    for (const s of [2.9, 3.4]) assert.ok(Math.abs(clippedSd(Array.from({ length: 40_000 }, (_, i) => (i % 500 ? Math.round(s * g()) : 900))) - s) < 0.1);
   });
 });
 

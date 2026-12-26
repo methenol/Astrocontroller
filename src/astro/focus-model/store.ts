@@ -34,6 +34,8 @@ export interface FocusPoint {
   azDeg?: number;
   /** the sharpest sample's HFR, px */
   hfrPx?: number;
+  /** the same sample through the sweep's common aperture, which tells a slightly soft star from a sharp one */
+  wide?: { hfrPx: number; aperturePx: number };
   /** median stars per sample */
   stars?: number;
   /** HFR rise per focus unit² near the best (the curve's sharpness), when the sweep shows one */

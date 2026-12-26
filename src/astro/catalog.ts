@@ -222,6 +222,11 @@ export function findObject(name: string): DsoObject | null {
   return best;
 }
 
+/** One key for every name of an object (C 49, NGC 2237): its catalog id, or the name itself. Exact names only, never a guess. */
+export function objectKey(name: string): string {
+  return db().index.get(normalizeName(name))?.id ?? name;
+}
+
 /** How well a query matches an object: 0 exact designation/name, 1 prefix, 2 substring; null = no match. */
 export function matchRank(o: DsoObject, q: string): number | null {
   let best: number | null = null;

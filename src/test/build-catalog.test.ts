@@ -139,6 +139,22 @@ describe('catalog build: merging', () => {
     assert.equal(c.alias('NGC 1', 'M 110'), false);
     assert.equal(c.alias('X', 'nothing'), false);
   });
+
+  test('one object the catalogs number twice is joined, under the entry kept', () => {
+    const c = new Catalog();
+    c.add({ id: 'NGC 2237', type: 'Neb', ra: 6.515169, dec: 5.04917, maj: 80, min: 50, ids: [], names: ['Rosette A'] }, 'openngc');
+    c.add({ id: 'NGC 2238', type: 'HII', ra: 6.511214, dec: 5.01306, maj: 80, min: 60, ids: ['C 49'], names: ['Rosette Nebula'] }, 'openngc');
+    c.add({ id: 'Sh2-275', type: 'HII', ra: 6.515, dec: 5.05, maj: 100, ids: ['NGC 2237'], names: [] }, 'sh2');
+    assert.equal(c.join('NGC 2238', 'NGC 2237'), true);
+    assert.equal(c.objects.length, 1);
+    const [o] = c.objects;
+    assert.equal(o.id, 'NGC 2238');
+    assert.equal(o.min, 60);
+    assert.deepEqual(o.ids, ['C 49', 'NGC 2237', 'Sh2-275']);
+    assert.deepEqual(o.sources, ['openngc', 'sh2']);
+    assert.equal(c.get('Sh2-275'), o);
+    assert.equal(c.join('NGC 2238', 'NGC 2237'), false, 'already one');
+  });
 });
 
 describe('catalog build: output', () => {
