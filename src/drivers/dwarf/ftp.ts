@@ -107,7 +107,7 @@ export function withLister<T>(fn: (list: (devicePath: string) => Promise<FtpEntr
  * refuses Node's stat (EBADF) on some NAS files (the DWARF's factory masters dated 2037, verified
  * 2026-10-04) while the system stat reads them fine: fall back to it before calling the file unreadable.
  */
-function localSize(file: string): number {
+export function localSize(file: string): number {
   if (!fs.existsSync(file)) return -1;
   try {
     return fs.statSync(file).size;

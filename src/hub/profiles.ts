@@ -323,6 +323,8 @@ const OWNED = new Set([
   'SEESTAR_TUNNEL_CWD',
   'STARFRONT_REMOTE_ZWO',
   'STARFRONT_BUILDING',
+  // it deletes from the telescope: each profile turns it on for itself
+  'DELETE_AFTER_TRANSFER',
 ]);
 const OWNED_PREFIX = ['OBSERVER_', 'PLAN_', 'ASTRO_PROFILE_'];
 

@@ -18,6 +18,13 @@ const RETRYABLE = new Set(['failed', 'cancelled']);
 const percent = (done, total) => (Number(total) > 0 && Number.isFinite(Number(done)) ? Math.round(Math.min(100, Math.max(0, (100 * Number(done)) / Number(total)))) : 0);
 
 // ---- transfer jobs
+/** What deleting after the transfer did (the profile's DELETE_AFTER_TRANSFER). */
+function cleanupText(c) {
+  if (!c) return '';
+  const kept = c.kept ?? [];
+  const parts = [c.deleted ? 'deleted from the telescope' : '', kept.length ? `kept on the telescope: ${kept[0].why}${kept.length > 1 ? ` (and ${kept.length - 1} more)` : ''}` : ''].filter(Boolean);
+  return parts.length ? ` <span class="muted">${esc(parts.join('; '))}</span>` : '';
+}
 export function renderJobs() {
   const finished = [...state.jobs.values()].filter((j) => !ACTIVE_JOB.has(j.status)).sort((a, b) => (b.finishedAt ?? Infinity) - (a.finishedAt ?? Infinity));
   for (const j of finished.slice(FINISHED_JOBS_KEPT)) state.jobs.delete(j.id);
@@ -26,7 +33,7 @@ export function renderJobs() {
     ? jobs.map((j) => {
       const p = j.progress;
       const pct = p?.bytesTotal ? percent(p.bytesDone, p.bytesTotal) : percent(p?.filesDone, p?.filesTotal);
-      return `<div class="job"><b>${esc(j.description)}</b> — ${esc(j.status)}${j.status === 'running' ? ` ${pct}% (${esc(p?.filesDone ?? 0)}/${esc(p?.filesTotal ?? '?')} files)` : ''}${j.error ? ` <span class="muted">${esc(j.error)}</span>` : ''}
+      return `<div class="job"><b>${esc(j.description)}</b> — ${esc(j.status)}${j.status === 'running' ? ` ${pct}% (${esc(p?.filesDone ?? 0)}/${esc(p?.filesTotal ?? '?')} files)` : ''}${j.error ? ` <span class="muted">${esc(j.error)}</span>` : ''}${cleanupText(j.result?.cleanup)}
         ${ACTIVE_JOB.has(j.status) ? `<button class="ghost" data-cancel="${esc(j.id)}">cancel</button>` : ''}
         ${j.status === 'running' ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ''}</div>`;
     }).join('')

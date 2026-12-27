@@ -28,8 +28,14 @@ export interface DeviceLibrary {
   copySession(s: DeviceSession, o: SessionCopyOptions, onProgress: (p: DownloadProgress) => void, signal: AbortSignal): Promise<DownloadResult & { calibrationDir: string | null }>;
   /** Whether a remote path the copy reported is one of the session's light frames. */
   isSessionLight(s: DeviceSession, remote: string): boolean;
-  /** Delete a whole session from the telescope (frames, stack, album entry). */
-  deleteSession(s: DeviceSession): Promise<{ deleted: boolean; note?: string }>;
+  /**
+   * Delete a whole session from the telescope (frames, stack, album entry). With `copiedTo` (its
+   * library folder) the session is listed again first, and nothing is deleted unless every file on
+   * the telescope is there, whole.
+   */
+  deleteSession(s: DeviceSession, o?: { copiedTo?: string }): Promise<{ deleted: boolean; note?: string }>;
+  /** Delete one album file whose copy is `localFile`; refused for a file that is part of a session or a folder of others. */
+  deleteCopied(devicePath: string, localFile: string): Promise<{ deleted: boolean; note?: string }>;
   /** Copy one album file. */
   downloadOne(devicePath: string, localFile: string, signal?: AbortSignal): Promise<void>;
   /** Where an album file lands in the library (throws for a path that would leave it). */
@@ -45,6 +51,20 @@ export interface DeviceLibrary {
     delete(items: Array<{ filePath: string; mediaType?: number }>): Promise<DeleteOutcome[]>;
   };
 }
+
+/** Why a session may still be being written, or null when it is finished. */
+export type CaptureCheck = (s: DeviceSession) => Promise<string | null>;
+
+// until a driver says otherwise nothing is known to be finished
+const unknownCapture: CaptureCheck = async () => 'whether it is still being captured is not known';
+let captureCheck: CaptureCheck = unknownCapture;
+
+/** The running driver's answer to "is this session still being captured?" (set at driver start). */
+export function setCaptureCheck(check: CaptureCheck | null): void {
+  captureCheck = check ?? unknownCapture;
+}
+
+export const stillCapturing: CaptureCheck = (s) => captureCheck(s);
 
 let current: DeviceLibrary | null = null;
 let fallback: (() => DeviceLibrary) | null = null;

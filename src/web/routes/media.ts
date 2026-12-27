@@ -130,6 +130,12 @@ export function mediaRoutes({ scope }: WebContext, thumbs: ThumbCache): Router {
   const album = () => deviceLibrary().album;
   // album pages read recently or being read: page key → the answer (see ALBUM_LIST_TTL_MS)
   const albumPages = new Map<string, { at: number; answer: Promise<unknown>; pending: boolean }>();
+  // a transfer that deleted what it copied (DELETE_AFTER_TRANSFER) leaves the caches as a delete here does
+  library.jobBus.on('job', (j: library.Job) => {
+    if (!(j.result as { cleanup?: library.CardCleanup } | undefined)?.cleanup?.deleted) return;
+    thumbs.clear();
+    albumPages.clear();
+  });
 
   api.get(
     '/snapshot/:name',

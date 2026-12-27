@@ -16,6 +16,8 @@ import { clock } from '../../agent/duty/time.js';
 import { TravelGuard } from './travel-guard.js';
 import { StackSupervisor } from './stack-supervisor.js';
 import { cancelActiveJobs } from '../../library/transfer.js';
+import { setCaptureCheck } from '../../library/device-library.js';
+import { dwarfCaptureCheck } from './library.js';
 import { flushWire } from './wirelog.js';
 import { dwarfDuty } from './duty.js';
 import type { DriverDeps, DriverRuntime, TelescopeDriver } from '../types.js';
@@ -33,6 +35,7 @@ import { startDwarfMosaic } from '../../mcp/tools.js';
 
 function create({ agent }: DriverDeps): DriverRuntime {
   const dwarf = new Dwarf();
+  setCaptureCheck(dwarfCaptureCheck(() => dwarf.state));
   // every tele filter change keeps the focus equivalent by the measured offsets (focus_offsets)
   installDwarfFilterFocus(dwarf);
   const hub = new StreamHub(dwarf);

@@ -1,10 +1,12 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { config } from '../config.js';
 import { encodeHeader, frameImage, framePixels, IMG_TYPE, parseHeader } from '../drivers/seestar/frames.js';
-import { nightOf, parseFitsHeader, seestarSessionKey, parseLight, parseStack, seestarStorage, zonedEpochS, type SeestarEntry, type SeestarFiles } from '../drivers/seestar/storage.js';
+import { nightOf, parseFitsHeader, seestarSessionKey, parseLight, parseStack, seestarCaptureCheck, seestarStorage, zonedEpochS, type SeestarEntry, type SeestarFiles } from '../drivers/seestar/storage.js';
 import { bayerFits } from '../drivers/seestar/capture.js';
 import { superviseStack } from '../drivers/seestar/duty.js';
 import { initialState } from '../drivers/seestar/model.js';
@@ -173,6 +175,51 @@ describe('Seestar sessions', () => {
       'MyWorks/M 31_sub/Light_M 31_60.0s_IRCUT_20261027-215123.fit',
       'MyWorks/M 31_sub/Light_M 31_60.0s_IRCUT_20261028-003945.fit',
     ]);
+  });
+
+  test('after a transfer a session is deleted only when every file listed is whole in the library', async () => {
+    const { files, deleted } = fakeFiles(tree, headers);
+    const lib = seestarStorage(files);
+    const s = await lib.resolveSession('SEESTAR_RAW_TELE_M 31_EXP_60_GAIN_200_2026-10-27-21-51-23_IRCUT');
+    const copiedTo = fs.mkdtempSync(path.join(os.tmpdir(), 'seestar-copied-'));
+    const put = (name: string, size: number) => {
+      fs.writeFileSync(path.join(copiedTo, name), '');
+      fs.truncateSync(path.join(copiedTo, name), size);
+    };
+    try {
+      const whole = 16205 * 1024 + 600; // the listing says whole KiB
+      put('Light_M 31_60.0s_IRCUT_20261027-215123.fit', whole);
+      put('Stacked_2_M 31_60.0s_IRCUT_20261028-004000.fit', whole);
+      put('Stacked_2_M 31_60.0s_IRCUT_20261028-004000.jpg', whole);
+      // a sub that came after the copy
+      assert.match((await lib.deleteSession(s, { copiedTo })).note ?? '', /1 of 4 file.*003945/);
+      put('Light_M 31_60.0s_IRCUT_20261028-003945.fit', 5000);
+      assert.equal((await lib.deleteSession(s, { copiedTo })).deleted, false, 'a short copy');
+      assert.deepEqual(deleted, []);
+      put('Light_M 31_60.0s_IRCUT_20261028-003945.fit', whole);
+      assert.deepEqual(await lib.deleteSession(s, { copiedTo }), { deleted: true });
+      assert.equal(deleted.length, 4);
+    } finally {
+      fs.rmSync(copiedTo, { recursive: true, force: true });
+    }
+  });
+
+  test('the running stack\'s target is still being captured; another target is not', async () => {
+    const m31 = parseSessionFolder('SEESTAR_RAW_TELE_M 31_EXP_60_GAIN_200_2026-10-27-21-51-23_IRCUT')!;
+    const check = (connected: boolean, stacking: boolean, target: string | null) => seestarCaptureCheck(() => ({ connected, stacking, target }))(m31);
+    assert.equal(await check(true, false, 'M 31'), null);
+    assert.equal(await check(true, true, 'IC 434'), null);
+    assert.match((await check(true, true, 'M31')) ?? '', /still being captured/);
+    assert.match((await check(true, true, null)) ?? '', /still being captured/);
+    assert.match((await check(false, false, null)) ?? '', /not connected/);
+  });
+
+  test('a stack or a sub is never deleted as a single file', async () => {
+    const { files, deleted } = fakeFiles(tree, headers);
+    const lib = seestarStorage(files);
+    for (const p of ['MyWorks/M 31/Stacked_2_M 31_60.0s_IRCUT_20261028-004000.jpg', 'MyWorks/M 31_sub/Light_M 31_60.0s_IRCUT_20261027-215123.fit', 'darklibrary/60s/MasterDark_1.fit'])
+      assert.equal((await lib.deleteCopied(`/SEESTAR/${p}`, '/nowhere')).deleted, false, p);
+    assert.deepEqual(deleted, []);
   });
 
   test('an album file lands under the library mirror of the scope, never outside it', () => {

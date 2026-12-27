@@ -117,7 +117,9 @@ function watchJobs(d: SensedDevice, event: EventSink): () => void {
     if (j.status === 'cancelled' && d.state.released) return;
     const err = j.error ? `: ${j.error.slice(0, 300)}` : '';
     const queued = (j.result as { processing?: { id?: string } } | undefined)?.processing?.id ? '; processing queued' : '';
-    event(`transfer job ${j.id} (${j.description}) ${j.status}${err}${queued}`, j.origin !== 'agent');
+    const cleanup = (j.result as { cleanup?: library.CardCleanup } | undefined)?.cleanup;
+    const freed = cleanup ? `${cleanup.deleted ? '; deleted from the telescope' : ''}${cleanup.kept.length ? `; kept on the telescope: ${cleanup.kept[0].why.slice(0, 200)}` : ''}` : '';
+    event(`transfer job ${j.id} (${j.description}) ${j.status}${err}${queued}${freed}`, j.origin !== 'agent');
   };
   library.jobBus.on('job', onJob);
   return () => library.jobBus.off('job', onJob);

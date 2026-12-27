@@ -648,7 +648,7 @@ The tunnel runs as a second container (`COMPOSE_PROFILES=seestar`). It stays idl
 
 **Weather and Rain Guard.** The Tonight tab says whether the sky is good; the Weather tab says whether it is safe to leave the scope out, with an hour-by-hour report (precipitation, storms, gusts, cold, frost, fog, condensation) and radar and infrared satellite loops. Arm the Rain Guard before bed from the device that should sound the alarm. It watches the 15-minute forecast at the site and a ring around it every 3 minutes, alarms on rain, storms or gusts, and sounds a different alarm if it has stopped being able to check.
 
-**Freeing the card.** The Album and Library tabs delete sessions from the telescope through the device's own album delete, and refuse anything not already complete in the library unless you force it.
+**Freeing the card.** The Album and Library tabs delete sessions from the telescope through the device's own album delete, and refuse anything not already complete in the library unless you force it. To have it done for you, turn on **Delete from the telescope once transferred** in a profile's settings (**Profiles → Edit**, `DELETE_AFTER_TRANSFER`, off by default). Each transfer then ends by deleting what it copied, on Agent and Autopilot nights and from the Library tab. The telescope's files are listed again and compared with the library first. A session that is incomplete or still being captured stays on the telescope, and the job says why. Dark frames, bursts and panoramas are never deleted this way.
 
 ## MCP tools
 

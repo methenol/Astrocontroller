@@ -227,6 +227,10 @@ export const config = {
     fetchOutputs: env.bool('ASTROPHOTO_FETCH_OUTPUTS', true),
     pollS: env.num('ASTROPHOTO_POLL_S', 60, { min: 5 }),
   },
+  transfer: {
+    /** Delete a session (or photo, video) from the telescope once its transfer is verified in the library (library/transfer.ts). */
+    deleteAfter: env.bool('DELETE_AFTER_TRANSFER', S.DELETE_AFTER_TRANSFER.default),
+  },
   agent: {
     enabled: env.bool('AGENT_ENABLED', true),
     /** who runs the nights until the profile's own switch is used (autopilot/controller.ts) */

@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../../config.js';
 import { errMsg, logger } from '../../log.js';
-import type { DeviceLibrary, DownloadProgress, DownloadResult, MediaItem } from '../../library/device-library.js';
+import type { CaptureCheck, DeviceLibrary, DownloadProgress, DownloadResult, MediaItem } from '../../library/device-library.js';
 import type { DarkFrameRef } from '../../astro/acquisition/index.js';
 import { isTransferredFolder, type DeviceSessionEntry } from '../../library/sessions.js';
 import { calibrationCamera } from '../../processing/queue.js';
@@ -446,6 +446,20 @@ export function seestarSessionKey(folder: string): string | null {
   return m ? `${m[1]}|${sessionKey(m[2]!, m[3]!, m[5]!, nightOf(m[4]!))}` : null;
 }
 
+/** The scope adds to one session per target and night, so the running stack's target is the one being written. */
+export const seestarCaptureCheck =
+  (now: () => { connected: boolean; stacking: boolean; target: string | null }): CaptureCheck =>
+  async (s) => {
+    const st = now();
+    if (!st.connected) return 'the telescope is not connected, so whether it is still being captured is not known';
+    if (!st.stacking) return null;
+    const flat = (x: string) => x.replace(/\s+/g, '').toLowerCase();
+    return !st.target || flat(st.target) === flat(s.target) ? 'it is still being captured' : null;
+  };
+
+/** the listing gives sizes in whole KiB; the copy itself was checked against the exact size */
+const LISTED_SIZE_SLACK = 1024;
+
 export type SeestarStorage = DeviceLibrary & {
   /** a session's subs as storage paths, in time order */
   sessionSubs(folder: string): Promise<string[]>;
@@ -745,9 +759,17 @@ export function seestarStorage(files: SeestarFiles): SeestarStorage {
       return { ...res, calibrationDir };
     },
     isSessionLight: (_s, remote) => remote.includes('_sub/') && !!parseLight(path.posix.basename(remote)),
-    async deleteSession(s) {
+    async deleteSession(s, o = {}) {
       const info = await find(s.folder, true);
       const stacks = await stacksOf(info);
+      if (o.copiedTo) {
+        const all = [...info.subs, ...stacks];
+        const missing = all.filter((f) => {
+          const have = localSize(path.join(o.copiedTo!, f.name));
+          return have === undefined || Math.abs(have - f.size) > LISTED_SIZE_SLACK;
+        });
+        if (missing.length) return { deleted: false, note: `${missing.length} of ${all.length} file(s) on the telescope are not whole in the library (${missing[0]!.name})` };
+      }
       const doomed = [...info.subs.map((f) => `${info.subDir}/${f.name}`), ...stacks.map((f) => `${info.stackDir}/${f.name}`)];
       // only the stacks have thumbnails: ask for the ones that are there, not one per sub
       const listed = new Set((await files.list(info.stackDir).catch(() => [] as SeestarEntry[])).map((f) => f.name));
@@ -760,6 +782,14 @@ export function seestarStorage(files: SeestarFiles): SeestarStorage {
       } finally {
         forget();
       }
+    },
+    async deleteCopied(devicePath, localFile) {
+      const rel = storagePath(devicePath);
+      const parts = rel.split('/');
+      if (parts[0] !== ROOT || parts.length !== 3 || parts[1]!.endsWith('_sub') || parseStack(parts[2]!)) return { deleted: false, note: 'only single photos and videos are deleted by themselves' };
+      if (localSize(localFile) !== (await files.size(rel))) return { deleted: false, note: 'the library copy is not the same size' };
+      const [r] = await this.album.delete([{ filePath: devicePath }]);
+      return { deleted: r!.deleted, ...(r!.note ? { note: r!.note } : {}) };
     },
     async downloadOne(devicePath, localFile, signal) {
       await files.download(storagePath(devicePath), localFile, () => undefined, signal);

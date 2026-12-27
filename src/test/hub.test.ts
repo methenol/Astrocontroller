@@ -132,7 +132,7 @@ describe('profile process environment', () => {
   });
 
   test('owned variables', () => {
-    for (const k of ['TELESCOPE_DRIVER', 'OBSERVER_TIMEZONE', 'PLAN_DEVICE', 'SEESTAR_PASSWORD', 'STARFRONT_BUILDING']) assert.ok(ownedVar(k), k);
+    for (const k of ['TELESCOPE_DRIVER', 'OBSERVER_TIMEZONE', 'PLAN_DEVICE', 'SEESTAR_PASSWORD', 'STARFRONT_BUILDING', 'DELETE_AFTER_TRANSFER']) assert.ok(ownedVar(k), k);
     for (const k of ['LLM_BASE_URL', 'SEESTAR_TUNNEL_HOST', 'SEESTAR_KEY_PATH', 'UNITS']) assert.ok(!ownedVar(k), k);
   });
 });
@@ -152,6 +152,13 @@ describe('profile settings', () => {
       assert.match(r.error.issues[0].message, new RegExp(Object.keys(env)[0]));
     }
     assert.ok(input({ SOMETHING_ELSE: 'whatever', PLAN_FILTERS: 'Astro,Duo-Band' }).success, 'variables without a field pass as they are');
+  });
+
+  test('deleting after a transfer is off unless the profile itself turns it on', () => {
+    const s = editorSettings({ DELETE_AFTER_TRANSFER: 'true' }).find((x) => x.key === 'DELETE_AFTER_TRANSFER')!;
+    assert.equal(s.inherited, 'false', "the hub's .env does not turn it on for a profile");
+    assert.ok(input({ DELETE_AFTER_TRANSFER: 'true' }).success);
+    assert.ok(!input({ DELETE_AFTER_TRANSFER: 'perhaps' }).success);
   });
 
   test('the editor gets each field with what an empty one inherits', () => {

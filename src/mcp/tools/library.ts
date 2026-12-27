@@ -8,6 +8,11 @@ import * as processing from '../../processing/queue.js';
 import * as studio from '../../processing/studio.js';
 import { except, localTime, text, type ToolFn } from './common.js';
 
+/** The owner's DELETE_AFTER_TRANSFER, as the transfer tools tell it. */
+const DELETES = config.transfer.deleteAfter
+  ? ' The owner turned on deleting after a transfer: once everything is verified in the library it is deleted from the telescope by itself (the finished event says so, or why it was kept). A deleted session is no longer in list_device_sessions; that is not a loss. Never delete anything yourself to make up for one that was kept.'
+  : '';
+
 /** The tools that read the telescope's SD card (the Dwarf's album and sessions). */
 const DEVICE_TOOLS = ['list_device_sessions', 'transfer_session', 'transfer_files'];
 
@@ -36,7 +41,7 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
       config.studio.url
         ? `When it finishes, processing in AstroPhoto Studio is queued automatically${config.studio.autoProcess ? '' : ' only if process=true'} (profile ${config.studio.profile}); follow it with processing_status.`
         : 'Processing is off (ASTROPHOTO_URL not set).'
-    }`,
+    }${DELETES}`,
     {
       session: z.string(),
       include_subframes: z.boolean().optional(),
@@ -55,7 +60,7 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
 
   tool(
     'transfer_files',
-    'Copy specific album files (photos, videos, stacked images) from the telescope into the library. Runs in the background; you get an event when it ends.',
+    'Copy specific album files (photos, videos, stacked images) from the telescope into the library. Runs in the background; you get an event when it ends.' + DELETES,
     { paths: z.array(z.string()).min(1), owner_requested: ownerRequested },
     async ({ paths, owner_requested }) => {
       holdCheck(owner_requested);

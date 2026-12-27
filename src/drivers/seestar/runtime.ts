@@ -10,7 +10,7 @@ import type http from 'node:http';
 import type { Express } from 'express';
 import { config } from '../../config.js';
 import { DutyLoop } from '../../agent/duty.js';
-import { setDeviceLibrary } from '../../library/device-library.js';
+import { setCaptureCheck, setDeviceLibrary } from '../../library/device-library.js';
 import { cancelActiveJobs } from '../../library/transfer.js';
 import { StarfrontNights } from '../../agent/starfront.js';
 import { mountWeb } from '../../web/server.js';
@@ -20,6 +20,7 @@ import { seestarDuty } from './duty.js';
 import { seestarMcpSpec } from './mcp.js';
 import { seestarMedia, seestarWeb } from './web.js';
 import { seestarProbe } from './journal.js';
+import { seestarCaptureCheck } from './storage.js';
 import { createNight, withNightPlan, type NightServices } from '../../night/index.js';
 import { NOMINAL_FOV } from './focus.js';
 import { seestarFacts } from './acquisition.js';
@@ -43,6 +44,7 @@ function create({ agent }: DriverDeps): DriverRuntime {
   const duty: DutyLoop = new DutyLoop(withNightPlan(seestarDuty(scope, { autonomous: (): boolean => !!nights?.enabled, transferHold: (): string | null => nights?.transferHold() ?? null, roofLines: (): string[] => nights?.dutyLines() ?? [] }), () => night), agent);
   const media = seestarMedia(scope);
   setDeviceLibrary(media.storage);
+  setCaptureCheck(seestarCaptureCheck(() => ({ connected: scope.state.connected, stacking: scope.isStacking(), target: scope.state.view.target ?? null })));
   // Starfront's autonomous nights: only with STARFRONT_REMOTE_ZWO on a scope over ZWO Telescope Network
   const nights: StarfrontNights | null = config.starfront.available
     ? new StarfrontNights({

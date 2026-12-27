@@ -3,18 +3,20 @@ import { estop } from '../safety/estop.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
-import { errMsg } from '../log.js';
+import { errMsg, logger } from '../log.js';
 import { enqueueMosaic, enqueueProcessing } from '../processing/queue.js';
 import { roiForTarget } from '../processing/roi.js';
 import { mosaicProgress, panelOf } from '../night/mosaics.js';
 import { collected } from '../night/progress.js';
-import { deviceLibrary } from './device-library.js';
+import { deviceLibrary, stillCapturing } from './device-library.js';
 import { startJob, type FailedFile, type Job } from './jobs.js';
 import { isTransferred, sessionLocalDir, librarySessionsLike, filterFromNames, sessionDevice, SESSION_META, type DeviceSession } from './sessions.js';
 import { writeFileAtomic } from '../util/fs.js';
 
 export { jobBus, listJobs, getJob, cancelJob, cancelActiveJobs, type Job } from './jobs.js';
 export { parseSessionFolder, listDeviceSessions, sessionLocalDir, librarySessionsFor, listLibrary, isTransferred, type DeviceSession } from './sessions.js';
+
+const log = logger('library');
 
 /** A session named by folder (or a path ending in one), or the newest on the telescope for "latest". */
 const resolveSession = (folderOrLatest: string): Promise<DeviceSession> => deviceLibrary().resolveSession(folderOrLatest);
@@ -90,6 +92,47 @@ function libraryFolderOf(s: DeviceSession): DeviceSession {
   return have ? { ...s, folder: have, path: have } : s;
 }
 
+/** What DELETE_AFTER_TRANSFER did, in a job's result: how many items went, and why the others stayed. */
+export interface CardCleanup {
+  deleted: number;
+  kept: Array<{ item: string; why: string }>;
+}
+
+async function cleanUp(items: string[], signal: AbortSignal, remove: (item: string) => Promise<{ deleted: boolean; note?: string }>): Promise<CardCleanup | undefined> {
+  if (!config.transfer.deleteAfter) return undefined;
+  const out: CardCleanup = { deleted: 0, kept: [] };
+  for (const item of items) {
+    let why: string | undefined;
+    try {
+      // a transfer cancelled at its last file, or an emergency stop: nothing more is done to the telescope
+      if (signal.aborted) throw new Error('the transfer was cancelled');
+      estop.assertClear();
+      const r = await remove(item);
+      if (!r.deleted) why = r.note ?? 'the telescope did not delete it';
+    } catch (err) {
+      why = errMsg(err);
+    }
+    if (why === undefined) {
+      out.deleted++;
+      log.info(`${item}: deleted from the telescope, its copy is in the library`);
+    } else {
+      out.kept.push({ item, why });
+      log.warn(`${item}: kept on the telescope: ${why}`);
+    }
+  }
+  return out;
+}
+
+/** The session just copied, off the telescope: part of the transfer job, so what waits for transfers (power-off, disconnect) waits for this too. */
+const deleteCopiedSession = (s: DeviceSession, dest: string, failed: FailedFile[], opts: TransferOptions, signal: AbortSignal): Promise<CardCleanup | undefined> =>
+  cleanUp([s.folder], signal, async () => {
+    if (!opts.includeSubframes) return { deleted: false, note: 'its subs were left out of the transfer' };
+    if (failed.length) return { deleted: false, note: `${failed.length} file(s) could not be copied` };
+    const busy = await stillCapturing(s);
+    if (busy) return { deleted: false, note: busy };
+    return deviceLibrary().deleteSession(s, { copiedTo: dest });
+  });
+
 /** Copy one session (and optionally the camera's calibration masters) into the library. */
 export async function transferSession(folderOrLatest: string, opts: TransferOptions): Promise<Job> {
   estop.assertClear();
@@ -120,7 +163,8 @@ export async function transferSession(folderOrLatest: string, opts: TransferOpti
           2,
         ),
       );
-      return { destination: dest, ...res, processing: queueProcessing(s, res.failed, opts) };
+      const processing = queueProcessing(s, res.failed, opts);
+      return { destination: dest, ...res, processing, cleanup: await deleteCopiedSession(s, dest, res.failed, opts, job.signal) };
     },
     opts.origin,
     // the same session with the same options is one job, however often it is asked for
@@ -204,19 +248,21 @@ export function transferFiles(devicePaths: string[], origin?: Job['origin']): Jo
     `transfer ${plan.length} file(s)`,
     async (job) => {
       const files: string[] = [];
+      const copied = new Map<string, string>();
       const failed: FailedFile[] = [];
       for (const [i, f] of plan.entries()) {
         if (job.signal.aborted) break;
         try {
           await deviceLibrary().downloadOne(f.remote, f.local, job.signal);
           files.push(f.local);
+          copied.set(f.remote, f.local);
         } catch (err) {
           if (job.signal.aborted) break;
           failed.push({ remote: f.remote, error: errMsg(err) });
         }
         job.progress({ filesDone: i + 1, filesTotal: plan.length, bytesDone: 0, bytesTotal: 0, file: f.remote });
       }
-      return { files, failed };
+      return { files, failed, cleanup: await cleanUp([...copied.keys()], job.signal, (remote) => deviceLibrary().deleteCopied(remote, copied.get(remote)!)) };
     },
     origin,
   );

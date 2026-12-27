@@ -12,7 +12,7 @@ export const REASONING_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xh
 interface Base {
   key: string;
   label: string;
-  group: 'Sky and site' | 'Optics and mount' | 'Agent';
+  group: 'Sky and site' | 'Optics and mount' | 'Transfers' | 'Agent';
   hint: string;
   unit?: string;
 }
@@ -57,6 +57,7 @@ export const S = {
   PLAN_MOUNT: { kind: 'choice', key: 'PLAN_MOUNT', label: 'Mount', group: 'Optics and mount', default: 'alt-az', choices: ['alt-az', 'eq'], hint: 'A wedge or a pier-mounted rig is eq: it changes what trails and how soon.' } as ChoiceSetting,
   PLAN_GUIDED: { kind: 'bool', key: 'PLAN_GUIDED', label: 'Guided', group: 'Optics and mount', default: false, hint: 'Guiding removes the trailing ceiling: the sky alone sets the sub length.' } as BoolSetting,
   PLAN_SWAMP_FACTOR: n({ key: 'PLAN_SWAMP_FACTOR', label: 'Swamp factor', group: 'Optics and mount', default: 10, min: 1, max: 100, step: 0.5, hint: 'Sky noise² over read noise² a sub should reach. 10 is Deep Sky Detail’s recommendation; 3–5 is lenient.' }),
+  DELETE_AFTER_TRANSFER: { kind: 'bool', key: 'DELETE_AFTER_TRANSFER', label: 'Delete from the telescope once transferred', group: 'Transfers', default: false, hint: 'Frees the scope’s storage after each transfer, on Agent and Autopilot nights and from the Library tab. Only what is checked to be whole in the library is deleted. Dark frames are kept.' } as BoolSetting,
   NIGHT_CONTROLLER: { kind: 'choice', key: 'NIGHT_CONTROLLER', label: 'Nights run by', group: 'Agent', default: 'agent', choices: ['agent', 'autopilot'], hint: 'Agent: the LLM. Autopilot: the built-in procedure, no LLM. The same choice as the Agent / Autopilot switch in the profile itself: whichever was changed last wins.' } as ChoiceSetting,
   DUTY_INTERVAL_S: n({ key: 'DUTY_INTERVAL_S', label: 'Duty interval', group: 'Agent', default: 300, min: 30, max: 900, step: 10, unit: 's', hint: 'How often the agent is woken while on duty (events wake it at once).' }),
   STACK_AUTOSTOP_MIN: n({ key: 'STACK_AUTOSTOP_MIN', label: 'Stop a stack that keeps nothing after', group: 'Agent', default: 10, min: 0, step: 1, unit: 'min', hint: '0 = only notify.' }),
