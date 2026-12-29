@@ -12,10 +12,12 @@ import { Cmd, SOLAR_SYSTEM_INDEX, errorText } from '../protocol.js';
 import type { CameraName } from '../stacking.js';
 import type { CameraControl } from './camera.js';
 import { isTracking, request, sendConfirmed, sendStop, trackingSince, type Core } from './core.js';
-import { AstroServiceHungError, MiniFirstSolveFailedError, RefusedError, STOPPED_BY_REQUEST, type RoutineCtx, type Routines } from './follow.js';
-import type { Motors } from './motors.js';
+import { AstroServiceHungError, GotoNotSolvedError, MiniFirstSolveFailedError, RefusedError, STOPPED_BY_REQUEST, type RoutineCtx, type Routines } from './follow.js';
+import { TurnStoppedError, type Motors } from './motors.js';
 import type { SystemControl } from './system.js';
 import { dwarfModel } from './model.js';
+import { lastSolve, logReaches, parseBaseLog, takenUpAt } from './base-log.js';
+import { altitudeOfPose, pitchForDec, rotationForPointing } from './rotation-odometer.js';
 import { astroState, camId, opState, sleep } from './util.js';
 
 const log = logger('dwarf');
@@ -89,6 +91,13 @@ function miniHasNoTracking(what: string, firmware: string | undefined): RefusedE
 const HORIZON_PITCH_DEG = 90;
 /** pitch within this of where it was before a stopped GoTo: the firmware had not started to move the scope */
 const MINI_UNMOVED_PITCH_DEG = 0.2;
+/** and its base within this, by the telescope's log (tracking until the stop included) */
+const MINI_UNMOVED_ROTATION_DEG = 1;
+/** a one-click GoTo solves where the scope points first: below this altitude it sees the ground or haze */
+const MIN_SOLVE_ALT_DEG = 15;
+const FACE_SKY_SPEED_DEG_S = 15;
+/** the log is read back to this long before a GoTo was sent */
+const LOG_MARGIN_MS = 5000;
 
 /** A pose for the replies; the Dwarf mini's rotation is left out when it has no exact count. */
 const poseText = (p: { rotationDeg?: number; pitchDeg?: number }): string => `${p.rotationDeg !== undefined ? `rotation ${p.rotationDeg}°, ` : ''}pitch ${p.pitchDeg}°`;
@@ -106,6 +115,8 @@ export class AstroControl {
    * homes first.
    */
   private polarNeedsHome = false;
+  /** Where the mini was turned before the one-click GoTo running now: what a failure returns to. */
+  private facing: { rotationDeg: number; pitchDeg: number } | null = null;
 
   constructor(
     private readonly core: Core,
@@ -180,7 +191,7 @@ export class AstroControl {
         return `calibration complete in ${s} s${r ? ` (azimuth ${r.azimuth.toFixed(2)}°, altitude ${r.altitude.toFixed(2)}°)` : ''}; plate solves: ${solves()}`;
       },
     });
-    // the Dwarf mini: its result is the polar axis, not the pointing, so it says nothing about the rotation (the count stays lost until a GoTo reaches a target)
+    // the Dwarf mini: its result is the polar axis, not the pointing, so it says nothing about the rotation (the count is read back from the telescope's log when it is needed, Motors.miniRecount)
     return out;
   }
 
@@ -216,9 +227,85 @@ export class AstroControl {
     this.assertMayMove('GoTo');
   }
 
+  /**
+   * Before a one-click GoTo on the mini: its calibration plate-solves where the scope points, and
+   * fails facing the ground. When a failed routine lost the rotation count, or the scope points below
+   * the sky, the base is counted again from the telescope's log and turned to the target first (to the
+   * zenith for the Sun, Moon and planets, or a target still low). Not to the pole: it can be
+   * obstructed, and where the GoTo ends must be clear anyway. Returns what it did; when it cannot, the
+   * GoTo runs from where the scope is.
+   */
+  private async faceSky(site: sky.Site, target: { raHours: number; decDeg: number; name: string } | null): Promise<string> {
+    if ((await this.motors.model()) !== 'mini') return '';
+    let stopped: Error | null = null;
+    const off = this.routines.abortable((e) => {
+      stopped ??= e;
+      void this.motors.stopMotion().catch(() => undefined);
+    });
+    const checkStop = () => {
+      if (stopped) throw stopped;
+    };
+    try {
+      const { pitchDeg } = await this.motors.readPositions();
+      const lost = this.motors.rotation.get()?.tracked === false;
+      if (pitchDeg === undefined) return '';
+      const rotationDeg = await this.motors.miniReadRotation();
+      checkStop();
+      if (rotationDeg === undefined) return '';
+      const alt = altitudeOfPose(site, rotationDeg, pitchDeg);
+      if (!lost && alt >= MIN_SOLVE_ALT_DEG) return '';
+      const now = this.timing.now();
+      const up = target && sky.altAz(site, target.raHours, target.decDeg, now).altitude >= MIN_SOLVE_ALT_DEG;
+      const to = up ? { rotationDeg: rotationForPointing(site, target.raHours, target.decDeg, false, now), pitchDeg: pitchForDec(target.decDeg) } : { rotationDeg: 0, pitchDeg: pitchForDec(site.lat) };
+      const where = up ? target.name : 'the zenith';
+      log.info(`one-click GoTo: the scope is at ${poseText({ rotationDeg: Math.round(rotationDeg * 100) / 100, pitchDeg })} (altitude ${alt.toFixed(0)}°${lost ? ', count lost' : ''}); turning it to ${where} first`);
+      await this.motors.moveTo({ rotationDeg: to.rotationDeg }, FACE_SKY_SPEED_DEG_S);
+      checkStop();
+      await this.motors.moveTo({ pitchDeg: to.pitchDeg }, FACE_SKY_SPEED_DEG_S);
+      checkStop();
+      this.facing = to;
+      return ` Before it, the scope was turned to ${where} for the first plate solve (it was at altitude ${alt.toFixed(0)}°${lost ? "; its rotation was read back from the telescope's log" : ''}).`;
+    } catch (e) {
+      if (stopped) throw stopped;
+      // a motion stop ends the GoTo too: it must not set off after it
+      if (e instanceof TurnStoppedError) throw new Error(STOPPED_BY_REQUEST);
+      if (isLinkFailure(e)) throw e;
+      log.warn(`one-click GoTo: the scope was not turned to the sky first: ${errMsg(e)}`);
+      return '';
+    } finally {
+      off();
+    }
+  }
+
+  /**
+   * The mini reports a plain GoTo as arrived and tracking even when the plate solve at the target
+   * failed, with nothing on the link to tell it from a good one (2026-12-28 21:25: tracking the
+   * ground). Its log has the solver's verdict: a failure there stops the tracking and fails the GoTo.
+   * Without a verdict (the log not readable) the telescope's report stands.
+   */
+  private async assertSolved(cmd: number, sentAt: number, name: string): Promise<void> {
+    if ((await this.motors.model()) !== 'mini') return;
+    let solved: boolean | undefined;
+    try {
+      const tail = await http.readDeviceLogTail((text, ahead) => logReaches(text, sentAt + ahead - LOG_MARGIN_MS));
+      const base = parseBaseLog(tail.text);
+      const from = takenUpAt(base, sentAt + tail.clockAheadMs, cmd);
+      if (from !== null) solved = lastSolve(base, from);
+    } catch (e) {
+      log.warn(`GoTo ${name}: its plate solve was not checked in the telescope's log: ${errMsg(e)}`);
+    }
+    if (solved !== false) return;
+    log.warn(`GoTo ${name}: reported as tracking, but the plate solve at the target failed; stopping it`);
+    await sendStop(this.core, Cmd.ASTRO_STOP_GOTO, STOP_MS);
+    throw new GotoNotSolvedError(
+      `GoTo ${name} did not find its target: the telescope reported it as tracking, but its own log says the plate solve there failed (cloud, an obstruction, dew, or a pointing far off the calibration), so tracking was stopped. A one-click GoTo (one_click=true) calibrates afresh`,
+    );
+  }
+
   /** GoTo a deep-sky position (RA hours, Dec degrees). Requires a prior calibration unless oneClick. */
   async gotoRaDec(raHours: number, decDeg: number, name: string, oneClick: boolean): Promise<string> {
     this.assertMayMove('GoTo');
+    this.facing = null;
     this.core.store.publish({ pointing: { target: name, raHours, decDeg, at: Date.now() } });
     // a missing location refuses before the mode switch
     const loc = oneClick ? this.core.requireLocation() : null;
@@ -232,13 +319,17 @@ export class AstroControl {
     if (loc) {
       const dso = await http.resolveShootingMode('DSO');
       const mini = (await this.motors.model()) === 'mini';
-      return reached(await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, { ra: raHours, dec: decDeg, targetName: name, lon: loc.lon, lat: loc.lat, shootingMode: dso.id, gotoOnly: false }, name, mini));
+      const turned = await this.faceSky(loc, { raHours, decDeg, name });
+      return reached(`${await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_DSO, { ra: raHours, dec: decDeg, targetName: name, lon: loc.lon, lat: loc.lat, shootingMode: dso.id, gotoOnly: false }, name, mini)}${turned && `.${turned}`}`);
     }
-    return reached(await this.runGoto(Cmd.ASTRO_START_GOTO_DSO, { ra: raHours * 15, dec: decDeg, targetName: name, gotoOnly: false }, name));
+    // RA in hours, as in the one-click request (the app hands both the same number). Sent in degrees until
+    // 2026-12-28: the mini took M 37's 88.08 for 16.07 h and swung the base 153° round, to the ground
+    return reached(await this.runGoto(Cmd.ASTRO_START_GOTO_DSO, { ra: raHours, dec: decDeg, targetName: name, gotoOnly: false }, name));
   }
 
   async gotoSolarSystem(body: string, oneClick: boolean): Promise<string> {
     this.assertMayMove('GoTo');
+    this.facing = null;
     const key = body.trim().toLowerCase();
     if (!Object.hasOwn(SOLAR_SYSTEM_INDEX, key)) throw new Error(`unknown solar system body "${body}" (${Object.keys(SOLAR_SYSTEM_INDEX).join(', ')})`);
     const index = SOLAR_SYSTEM_INDEX[key];
@@ -256,7 +347,8 @@ export class AstroControl {
       const mode = await http.resolveShootingMode(pretty === 'Moon' ? 'Moon' : pretty === 'Sun' ? 'Sun' : 'Planet');
       await this.camera.ensureMode(mode.name);
       const mini = (await this.motors.model()) === 'mini';
-      return reached(await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_SOLAR_SYSTEM, { index, lon: loc.lon, lat: loc.lat, targetName: pretty, shootingMode: mode.id, forceStart: false }, pretty, mini));
+      const turned = await this.faceSky(loc, null);
+      return reached(`${await this.runOneClick(Cmd.ASTRO_START_ONE_CLICK_GOTO_SOLAR_SYSTEM, { index, lon: loc.lon, lat: loc.lat, targetName: pretty, shootingMode: mode.id, forceStart: false }, pretty, mini)}${turned && `.${turned}`}`);
     }
     return reached(await this.runGoto(Cmd.ASTRO_START_GOTO_SOLAR_SYSTEM, { index, lon: loc.lon, lat: loc.lat, targetName: pretty, forceStart: false }, pretty));
   }
@@ -265,10 +357,11 @@ export class AstroControl {
    * GoTo on an existing calibration. Complete = tracking reported after the start; failed = an
    * error reply, the GoTo state ending without tracking, or silence.
    */
-  private runGoto(cmd: number, params: Record<string, unknown>, name: string): Promise<string> {
+  private async runGoto(cmd: number, params: Record<string, unknown>, name: string): Promise<string> {
     const t = this.timing;
+    const sentAt = Date.now();
     let ran = false;
-    return this.routines.follow({
+    const out = await this.routines.follow({
       what: `GoTo ${name}`,
       cmd,
       params,
@@ -290,6 +383,8 @@ export class AstroControl {
       atDeadline: (c) => (trackingSince(this.state, c.t0) ? null : new Error(`GoTo ${name} did not reach tracking within ${Math.round(t.gotoMs / 60000)} min (GoTo state ${this.state.goto.state})`)),
       done: (s) => `GoTo ${name} complete in ${s} s; now tracking ${name}`,
     });
+    await this.assertSolved(cmd, sentAt, name);
+    return out;
   }
 
   /**
@@ -407,14 +502,20 @@ export class AstroControl {
   }
 
   private async withPointingRecoveryNow<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    this.facing = null;
     const before = await this.motors.readPositions().catch(() => null);
     try {
       return await fn();
     } catch (err) {
-      throw await this.recoverPointing(label, err, before);
+      throw await this.recoverPointing(label, err, this.startPose() ?? before);
     } finally {
       await this.camera.restoreWideLiveView();
     }
+  }
+
+  /** Where the running one-click GoTo had turned the mini before it started. */
+  private startPose(): { rotationDeg: number; pitchDeg: number; homed: boolean } | null {
+    return this.facing && { ...this.facing, homed: true };
   }
 
   private async recoverPointing(label: string, err: unknown, before: Awaited<ReturnType<Motors['readPositions']>> | null): Promise<unknown> {
@@ -432,7 +533,7 @@ export class AstroControl {
     }
     // A GoTo that ends up tracking reached its target: leave the scope exactly where it is
     // (tracking also makes the motors report "not homed", which is not a failure).
-    if (isTracking(this.state)) {
+    if (isTracking(this.state) && !(err instanceof GotoNotSolvedError)) {
       await this.camera.restoreWideLiveView();
       return new Error(`${msg}. The telescope is tracking now, so the pointing was left as is; check the frame (view_camera source=tele, exposure_s=2) before deciding it failed.`);
     }
@@ -443,17 +544,22 @@ export class AstroControl {
     await sleep(this.timing.recoveryReleaseMs);
     let after = await this.motors.readPositions().catch(() => null);
     const mini = (await this.motors.model()) === 'mini';
-    // the mini's GoTo stopped at its first failed plate solve: nothing moved, so the count from before is still where the base is
+    // how far the failed routine turned the mini's base is in the telescope's log (undefined: not readable)
+    const rotationNow = mini ? await this.motors.miniRecount() : undefined;
+    if (after && rotationNow !== undefined) after = { ...after, rotationDeg: Math.round(rotationNow * 100) / 100 };
+    const baseTurned = rotationNow !== undefined && before?.rotationDeg !== undefined && Math.abs(rotationNow - before.rotationDeg) > MINI_UNMOVED_ROTATION_DEG;
+    // the mini's GoTo stopped at its first failed plate solve: as a rule nothing moved, so the count from before is still where the base is
     if (mini && err instanceof MiniFirstSolveFailedError && before?.pitchDeg !== undefined && after?.pitchDeg !== undefined) {
-      if (Math.abs(after.pitchDeg - before.pitchDeg) <= MINI_UNMOVED_PITCH_DEG) {
-        if (before.rotationDeg !== undefined) this.motors.miniRestoreRotation(before.rotationDeg, `the GoTo stopped at its failed plate solve`);
+      if (Math.abs(after.pitchDeg - before.pitchDeg) <= MINI_UNMOVED_PITCH_DEG && !baseTurned) {
+        if (rotationNow === undefined && before.rotationDeg !== undefined) this.motors.miniRestoreRotation(before.rotationDeg, `the GoTo stopped at its failed plate solve`);
         after = await this.motors.readPositions().catch(() => after);
-        return new Error(`${msg}. The scope did not move: it is where it was (${poseText(after ?? before)}${before.rotationDeg === undefined ? '; its rotation was not counted before either' : ''}).`);
+        return new Error(`${msg}. The scope did not move: it is where it was (${poseText(after ?? before)}${(after ?? before).rotationDeg === undefined ? '; its rotation was not counted before either' : ''}).`);
       }
       // it had started to move after all: as any other failure below
     }
-    // the Dwarf mini: the failed routine turned its base by an amount the firmware does not report, so only pitch goes back
-    const back = before?.homed && before.pitchDeg !== undefined && (mini || before.rotationDeg !== undefined) ? (mini ? { pitchDeg: before.pitchDeg } : { rotationDeg: before.rotationDeg, pitchDeg: before.pitchDeg }) : null;
+    // the Dwarf mini: its base goes back only when both ends of the turn are known
+    const baseBack = !mini || rotationNow !== undefined;
+    const back = before?.homed && before.pitchDeg !== undefined && (mini || before.rotationDeg !== undefined) ? { pitchDeg: before.pitchDeg, ...(baseBack && before.rotationDeg !== undefined ? { rotationDeg: before.rotationDeg } : {}) } : null;
     let recovery = '';
     if (after && !after.homed) {
       try {
@@ -476,7 +582,7 @@ export class AstroControl {
         recovery = ` Scope is at ${poseText(after)} (altitude ≈ ${Math.round(after.pitchDeg - HORIZON_PITCH_DEG)}°); returning to the previous pointing failed (${errMsg(e)}).`;
       }
     }
-    if (mini) recovery += ` Its rotation is not known: the firmware turned the base during the failed ${label} without reporting how far, so the base was not turned.`;
+    if (mini && rotationNow === undefined) recovery += ` Its rotation is not known: the firmware turned the base during the failed ${label} without reporting how far, so the base was not turned.`;
     return new Error(`${msg}.${recovery}`);
   }
 

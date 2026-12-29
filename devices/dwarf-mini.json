@@ -43,6 +43,6 @@
     "black level: dark master 1 s / gain 60 / 37 °C of this unit, median 200 ADU (2026-11-21); tele exposures up to 180 s (camera schema, fw 1.1.4.19)"
   ],
   "notes": [
-    "Conversion gain and read noise are estimates: measure them. The rotation axis has no home sensor: the driver counts its pulse moves from the power-on position (0.009° per pulse, 40,000 per turn), and homing and park turn it back there. Darks are shot behind its built-in dark filter."
+    "Conversion gain and read noise are estimates: measure them. The rotation axis has no home sensor: the driver counts its pulse moves from the power-on position (0.009° per pulse, 40,000 per turn), and homing and park turn it back there; after a firmware routine turned the base, the moves are read back from the telescope's own log. Darks are shot behind its built-in dark filter."
   ]
 }

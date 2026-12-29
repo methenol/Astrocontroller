@@ -10,9 +10,11 @@ export interface HttpRequestSeen {
   method: string;
   path: string;
   body: unknown;
+  /** the Range header, as sent */
+  range?: string;
 }
 
-type HttpAnswer = { code?: number; data?: unknown; status?: number; raw?: string } | unknown;
+type HttpAnswer = { code?: number; data?: unknown; status?: number; raw?: string; file?: Buffer } | unknown;
 export type HttpHandler = (req: HttpRequestSeen) => HttpAnswer | Promise<HttpAnswer>;
 
 /** The shooting modes of fw 1.5.3 that the tests need (ids as the firmware lists them). */
@@ -29,12 +31,14 @@ export class FakeHttpApi {
   private routes = new Map<string, HttpHandler>();
   readonly requests: HttpRequestSeen[] = [];
   port = 0;
+  /** drop the connection of this many answers, as the Dwarf's server sometimes does */
+  drop = 0;
 
   constructor() {
     this.route('GET /shootingMode/getSupportedShootingModes', () => ({ data: { shootingModes: SHOOTING_MODES } }));
   }
 
-  /** Script `METHOD /path`; the handler returns (or resolves) {code, data} (code defaults to 0), {status} for an HTTP error, or {raw} for a literal body. */
+  /** Script `METHOD /path`; the handler returns (or resolves) {code, data} (code defaults to 0), {status} for an HTTP error, {raw} for a literal body, or {file} for bytes (with Range, as the firmware serves its files). */
   route(key: string, h: HttpHandler): this {
     this.routes.set(key, h);
     return this;
@@ -57,17 +61,28 @@ export class FakeHttpApi {
           /* keep the raw text */
         }
         const path = (req.url ?? '/').split('?')[0];
-        const seen = { method: req.method ?? 'GET', path, body };
+        const seen: HttpRequestSeen = { method: req.method ?? 'GET', path, body, range: req.headers.range };
         this.requests.push(seen);
         const h = this.routes.get(`${seen.method} ${path}`);
         if (!h) {
           res.writeHead(404).end();
           return;
         }
-        const out = ((await h(seen)) ?? {}) as { code?: number; data?: unknown; status?: number; raw?: string };
+        const out = ((await h(seen)) ?? {}) as { code?: number; data?: unknown; status?: number; raw?: string; file?: Buffer };
         if (res.destroyed) return;
+        if (this.drop > 0) {
+          this.drop--;
+          res.destroy();
+          return;
+        }
         if (out.status && out.status !== 200) {
           res.writeHead(out.status).end();
+          return;
+        }
+        if (out.file) {
+          const r = /^bytes=(\d+)-(\d+)$/.exec(seen.range ?? '');
+          if (r) res.writeHead(206).end(out.file.subarray(Number(r[1]), Number(r[2]) + 1));
+          else res.writeHead(200).end(out.file);
           return;
         }
         if (typeof out.raw === 'string') {

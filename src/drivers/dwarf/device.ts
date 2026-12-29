@@ -505,6 +505,14 @@ export class Dwarf extends SafeEmitter implements TelescopeDevice {
     return this.motors.readPositions();
   }
 
+  /** The motor positions, with the Dwarf mini's rotation read from its own log while its count is lost (takes some seconds then). */
+  async readMotorPositionsFull(): Promise<Awaited<ReturnType<Motors['readPositions']>>> {
+    const p = await this.motors.readPositions();
+    if (p.rotationDeg !== undefined) return p;
+    const deg = await this.motors.miniReadRotation();
+    return deg === undefined ? p : { ...p, rotationDeg: Math.round(deg * 100) / 100 };
+  }
+
   homeMotors(): Promise<string> {
     return this.motors.home();
   }

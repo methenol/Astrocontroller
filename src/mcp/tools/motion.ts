@@ -103,11 +103,11 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext, f
     async () => text(await dwarf.homeMotors()),
   );
 
-  tool('motor_position', 'Read the rotation (azimuth axis) and pitch (altitude axis) motor angles.', {}, async () => text(await dwarf.readMotorPositions()));
+  tool('motor_position', 'Read the rotation (azimuth axis) and pitch (altitude axis) motor angles. Dwarf mini: after a firmware routine turned its base, the rotation is read back from the telescope\'s own log (some seconds).', {}, async () => text(await dwarf.readMotorPositionsFull()));
 
   tool(
     'move_motors',
-    'Move the motors. Returns when the telescope reports the move finished. If the motors have no reference (after power-on, while tracking after a GoTo, or after a failed astro routine), it stops tracking and homes them first by itself. Absolute: pitch ~2.5 parked/down, ~90 level (Alt-Az: altitude ≈ pitch − 90, so 135 ≈ 45° up); rotation ~159 after homing is the centre of travel. relative=true moves BY the given degrees instead. Directions (verified): rotation DEcreasing pans the view RIGHT; pitch increasing tilts UP. To centre a subject at pixel offset (dx right, dy down) from frame centre: rotation_deg = −dx·scale, pitch_deg = −dy·scale, with scale ≈ 0.0235°/px (wide) or 0.0015°/px (tele) for a 1920-px-wide frame (scale by 1920/width for smaller frames). speed 0.1-30 °/s (default 10). Waits until the motion completes. Dwarf mini: rotation is degrees from its power-on position (−360…360, counted by the driver; motors_home returns it to 0), not available after a firmware routine turned the base (motor_position says why).',
+    'Move the motors. Returns when the telescope reports the move finished. If the motors have no reference (after power-on, while tracking after a GoTo, or after a failed astro routine), it stops tracking and homes them first by itself. Absolute: pitch ~2.5 parked/down, ~90 level (Alt-Az: altitude ≈ pitch − 90, so 135 ≈ 45° up); rotation ~159 after homing is the centre of travel. relative=true moves BY the given degrees instead. Directions (verified): rotation DEcreasing pans the view RIGHT; pitch increasing tilts UP. To centre a subject at pixel offset (dx right, dy down) from frame centre: rotation_deg = −dx·scale, pitch_deg = −dy·scale, with scale ≈ 0.0235°/px (wide) or 0.0015°/px (tele) for a 1920-px-wide frame (scale by 1920/width for smaller frames). speed 0.1-30 °/s (default 10). Waits until the motion completes. Dwarf mini: rotation is degrees from its power-on position (−360…360, counted by the driver; motors_home returns it to 0), read back from the telescope\'s own log after a firmware routine turned the base).',
     { rotation_deg: z.number().optional(), pitch_deg: z.number().optional(), relative: z.boolean().optional(), speed: z.number().min(0.1).max(30).optional() },
     async ({ rotation_deg, pitch_deg, relative, speed }) => {
       if (rotation_deg === undefined && pitch_deg === undefined) throw new Error('give rotation_deg and/or pitch_deg. Nothing was moved.');
@@ -117,8 +117,8 @@ export function registerMotionTools(tool: ToolFn, { dwarf, hub }: ToolContext, f
           throw new Error(`relative ${axis}=${d}° is too large for a relative nudge (max ±${MAX_RELATIVE_DEG}°). Did you mean an absolute move? Call again without relative. Nothing was moved.`);
         }
       }
-      const p = await dwarf.readMotorPositions();
-      // only the axes being moved need a position (the Dwarf mini's rotation has none once a routine turned it uncounted)
+      const p = rotation_deg !== undefined ? await dwarf.readMotorPositionsFull() : await dwarf.readMotorPositions();
+      // only the axes being moved need a position (the Dwarf mini's rotation has none when a routine turned it uncounted and its log cannot be read)
       if (p.homed && rotation_deg !== undefined && p.rotationDeg === undefined && dwarf.state.motors.rotationUnknown) {
         throw new Error(`a relative rotation cannot be computed: ${dwarf.state.motors.rotationUnknown}. Turn it with nudge instead. Nothing was moved.`);
       }

@@ -19,8 +19,10 @@
  * telescope stays on keeps it.
  *
  * The firmware's own routines (calibration, GoTo, tracking, polar alignment, panorama, sentry, the
- * DWARFLAB app's joystick) turn the base by amounts it never reports; the count is marked untracked
- * with what moved it. A GoTo gives it back: the rig is always on an EQ wedge (the rotation axis is
+ * DWARFLAB app's joystick) turn the base by amounts no command reports; the count is marked untracked
+ * with what moved it, and where it stood then (`lost`). The telescope's own log lists every move of
+ * the base, so the count goes on from there once it is needed (base-log.ts, Motors.miniRecount),
+ * wherever the scope points. A GoTo that reaches its target sets it afresh: the rig is always on an EQ wedge (the rotation axis is
  * the polar axis), and at rotation 0 (the power-on pose, base marks aligned) with pitch 90 the mini
  * points at the celestial equator on the meridian (verified 2026-11-21 on the user's wedge: "pointing
  * up at the sky, south of straight up", the equator at latitude 28.8°). So rotation = −(hour angle of
@@ -30,7 +32,7 @@
  *
  * A one-click GoTo whose calibration cannot plate-solve where the scope points gives nothing back:
  * the firmware's fallback search then takes it to pitch 94° and turns the base by an amount it never
- * reports, and fails 2 min later anyway; ten in a row left the mini facing the floor (2026-11-28).
+ * reports to a client, and fails 2 min later anyway; ten in a row left the mini facing the floor (2026-11-28).
  * So on the mini a GoTo is stopped as soon as its first plate solve fails, before that search moves
  * anything, and the count from before the GoTo stands (Astro.runOneClick, recoverPointing).
  * A calibration's own result is the polar axis, not the pointing, and says nothing about rotation.
@@ -52,6 +54,13 @@ export const PULSE_MIN_HZ = 50;
 /** After the reply, beyond the pulse time: the ramp and the last steps (measured 0.02–0.17 s). */
 export const PULSE_SETTLE_MS = 250;
 
+export interface LostCount {
+  deg: number;
+  at: number;
+  /** the command that turned the base uncounted */
+  cmd?: number;
+}
+
 export interface RotationCount {
   /** degrees from the power-on rotation; + = wide view pans left */
   deg: number;
@@ -59,6 +68,8 @@ export interface RotationCount {
   tracked: boolean;
   /** what turned it uncounted, when not tracked */
   lostTo?: string;
+  /** the last exact angle and when it stopped being exact: the telescope's log tells the moves since */
+  lost?: LostCount;
   /** when zero was set (the power-on the driver saw) */
   since: number;
   at: number;
@@ -80,6 +91,14 @@ export function rotationForPointing(site: Site, raHours: number, decDeg: number,
   return Math.round(wrap180(-hourAngle(site, raHours, decDeg, when) * 15 + (flipped ? 180 : 0)) * 1000) / 1000;
 }
 
+/** The altitude the EQ-mounted mini points at, from its rotation and pitch (the ground included: below 0°). */
+export function altitudeOfPose(site: Site, rotationDeg: number, pitchDeg: number): number {
+  const rad = Math.PI / 180;
+  const dec = (pitchDeg - 90) * rad;
+  const lat = site.lat * rad;
+  return Math.asin(Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(rotationDeg * rad)) / rad;
+}
+
 /** Pitch for a declination on the near side of the pole (pitch 90 = the equator, 180 = the pole). */
 export const pitchForDec = (decDeg: number): number => decDeg + 90;
 /** Its highest pitch (DWARFLAB: 225° of tilt): the far side of the pole reaches down to 270 − 225 = 45° declination. */
@@ -92,13 +111,15 @@ export function pulseMoveMs(pulses: number, hz: number): number {
 
 export class RotationOdometer {
   private s: RotationCount | null = null;
+  /** Bumped by everything that turns the base or sets the count (a log read across one is out of date). */
+  rev = 0;
 
   constructor(private readonly file: string | null) {
     if (!file) return;
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<RotationCount>;
       if (typeof j.deg === 'number' && typeof j.tracked === 'boolean' && typeof j.since === 'number') {
-        this.s = { deg: j.deg, tracked: j.tracked, lostTo: j.lostTo, since: j.since, at: j.at ?? j.since, follow: j.follow };
+        this.s = { deg: j.deg, tracked: j.tracked, lostTo: j.lostTo, lost: j.lost, since: j.since, at: j.at ?? j.since, follow: j.follow };
       }
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log.warn(`rotation count not read (${errMsg(e)}); it starts unknown`);
@@ -139,6 +160,7 @@ export class RotationOdometer {
     }
     const now = Date.now();
     const deg = rotationForPointing(site, raHours, decDeg, flipped, when);
+    this.rev++;
     this.s = { deg, tracked: true, since: this.s?.since ?? now, at: now, follow: { raHours, decDeg, flipped, target } };
     log.info(`rotation: pointing at ${target ?? `RA ${raHours.toFixed(3)} h, Dec ${decDeg.toFixed(2)}°`} → ${deg}° (${flipped ? 'far' : 'near'} side of the pole), following it while it tracks`);
     this.save();
@@ -151,6 +173,15 @@ export class RotationOdometer {
     const now = Date.now();
     this.s = { deg: Math.round(deg * 1000) / 1000, tracked: true, since: this.s.since, at: now };
     log.info(`rotation: ${why}; the base did not move, the count is ${this.s.deg}° as before`);
+    this.save();
+  }
+
+  /** The angle read back from the telescope's log: the count goes on from it. */
+  recount(deg: number, why: string): void {
+    const now = Date.now();
+    this.s = { deg: Math.round(deg * 1000) / 1000, tracked: true, since: this.s?.since ?? now, at: now };
+    this.rev++;
+    log.info(`rotation: ${why}; the count goes on at ${this.s.deg}°`);
     this.save();
   }
 
@@ -174,6 +205,7 @@ export class RotationOdometer {
   /** The telescope was powered on: where it stands now is zero. */
   powerOn(): void {
     const now = Date.now();
+    this.rev++;
     this.s = { deg: 0, tracked: true, since: now, at: now };
     log.info('rotation: power-on seen, the count starts at 0° here');
     this.save();
@@ -181,6 +213,7 @@ export class RotationOdometer {
 
   /** A counted pulse move (degrees, + = direction true). */
   add(deg: number): void {
+    this.rev++;
     if (!this.s) return;
     // while tracking, a turn moves the tracked position: rotation + is hour angle −, so RA +
     if (this.s.follow) this.s.follow.raHours = (((this.s.follow.raHours + deg / 15) % 24) + 24) % 24;
@@ -189,17 +222,19 @@ export class RotationOdometer {
     this.save();
   }
 
-  /** Something turned the base by an amount the driver cannot know. */
-  lose(what: string, site?: Site | null): void {
+  /** Something turns the base by an amount the driver is not told: `cmd`, sent now (or since `at`). */
+  lose(what: string, site?: Site | null, cmd?: number, at = Date.now()): void {
+    this.rev++;
     if (!this.s || !this.s.tracked) return;
     // the angle reached so far stays as the last known one (the next solve picks the turn nearest it)
     const a = this.s.follow ? (site ? this.angle(site) : undefined) : this.s.deg;
     if (a !== undefined) this.s.deg = a;
+    this.s.lost = a !== undefined ? { deg: a, at, cmd } : undefined;
     this.s.follow = undefined;
     this.s.tracked = false;
     this.s.lostTo = what;
     this.s.at = Date.now();
-    log.info(`rotation: ${what} turned the base by an unreported amount; the count is no longer exact`);
+    log.info(`rotation: ${what} turned the base by an unreported amount; the count stops at ${this.s.deg}°`);
     this.save();
   }
 

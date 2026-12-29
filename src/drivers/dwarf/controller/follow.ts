@@ -24,9 +24,15 @@ export class RefusedError extends Error {
 /**
  * The Dwarf mini's one-click GoTo was stopped when its calibration's first plate solve failed, before
  * the firmware's fallback search moved the scope (2026-11-28: that search takes it to pitch 94° and
- * turns the base by an amount it never reports, 2 min later failing anyway).
+ * turns the base without reporting how far, 2 min later failing anyway).
  */
 export class MiniFirstSolveFailedError extends Error {}
+
+/**
+ * A GoTo the telescope reported as arrived and tracking although its own log says the plate solve at
+ * the target failed (Dwarf mini, 2026-12-28 21:25: it tracked the ground). Tracking was stopped.
+ */
+export class GotoNotSolvedError extends Error {}
 
 /** Notifications that show the astro service is working on a routine. */
 const ASTRO_NOTIFICATIONS: ReadonlySet<string> = new Set(['calibrationState', 'calibrationResult', 'gotoState', 'trackingState', 'oneClickGotoState']);

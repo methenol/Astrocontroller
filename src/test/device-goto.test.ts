@@ -202,7 +202,7 @@ describe('Dwarf GoTo and calibration against the fake telescope', () => {
     await assert.rejects(dwarf.gotoRaDec(5.58, -5.39, 'M 42', false), /ended without tracking/);
   });
 
-  test('GoTo on a calibration: RA is sent in degrees, complete on tracking', async () => {
+  test('GoTo on a calibration: RA is sent in hours, as in a one-click GoTo, complete on tracking', async () => {
     fake.on(Cmd.ASTRO_START_GOTO_DSO, (_req, f) => {
       setTimeout(async () => {
         await f.notify('gotoState', { state: 1 });
@@ -211,7 +211,7 @@ describe('Dwarf GoTo and calibration against the fake telescope', () => {
       return undefined;
     });
     assert.match(await dwarf.gotoRaDec(5.5, -5.39, 'M 42', false), /now tracking M 42/);
-    assert.equal(fake.requestsFor(Cmd.ASTRO_START_GOTO_DSO)[0].data.ra, 82.5);
+    assert.equal(fake.requestsFor(Cmd.ASTRO_START_GOTO_DSO)[0].data.ra, 5.5);
   });
 
   test('stop_goto ends a running GoTo at once', async () => {

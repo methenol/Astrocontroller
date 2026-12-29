@@ -11,6 +11,7 @@ import { Cmd, errorText } from '../protocol.js';
 import { astroRoutineActive, isTracking, request, sendStop, type Core } from './core.js';
 import { MOTOR_NO_REFERENCE, MOTOR_OVERTIME, round, sleep } from './util.js';
 import { dwarfModel, type DwarfModel } from './model.js';
+import { countNow, logReaches, parseBaseLog, stillTurning, takenUpAt, turnedSince } from './base-log.js';
 import { PULSE_DEG, PULSE_MAX_HZ, PULSE_MIN_HZ, PULSE_RESOLUTION, pulseMoveMs, RotationOdometer } from './rotation-odometer.js';
 
 const log = logger('motors');
@@ -73,7 +74,7 @@ const MINI_ROTATING = new Map<number, string>(
 /** What the replies say about the mini's rotation when the count is not exact. */
 function miniRotationUnknown(lostTo: string | undefined): string {
   return lostTo
-    ? `the rotation count is not exact since ${lostTo} turned the base (the firmware does not report how far); it is exact again from the next power-on`
+    ? `the rotation count is not exact since ${lostTo} turned the base (the firmware does not report how far); it is read back from the telescope's own log when a move needs it, and exact again after a GoTo that reaches its target`
     : 'the rotation has no count yet: the driver has not seen this power-on (it sets zero where the mini stands when it connects to a just-powered-on mini)';
 }
 /**
@@ -85,6 +86,11 @@ const REPORT_RANGE: Record<Axis, readonly [number, number]> = { 1: ROTATION_RANG
 /** The park pose after homing: rotation at the centre of travel, pitch pointing down. */
 export const PARK = { rotationDeg: 159, pitchDeg: 2.5 } as const;
 const PITCH_HIT_STOP = /-14519/;
+/** reading the mini's rotation back from its log: again while the base still turns */
+const LOG_READS = 4;
+const LOG_REREAD_MS = 1500;
+/** the log is read back to this long before the count was lost */
+const LOG_MARGIN_MS = 5000;
 
 // Timings and limits (fw 1.5.3).
 const POSITION_READ_MS = 8000;
@@ -124,6 +130,9 @@ const NUDGE_MIN_MS = 100;
 const NUDGE_MAX_MS = 30_000;
 const NUDGE_MIN_SPEED = 0.01;
 
+/** A stop ended a counted turn of the mini's base between two pulse moves. */
+export class TurnStoppedError extends Error {}
+
 export class Motors {
   /**
    * Bumped by every nudge and every stop. A nudge loop runs only while it is the latest: a stop ends
@@ -159,11 +168,12 @@ export class Motors {
   noteSent(cmd: number, params: Record<string, unknown>): void {
     if (dwarfModel(this.core.store.state.device) !== 'mini') return;
     const what = MINI_ROTATING.get(cmd);
-    if (what) return this.rotation.lose(what, this.core.location());
+    const site = this.core.location();
+    if (what) return this.rotation.lose(what, site, cmd);
     const id = Number(params.id);
     if (id !== 1) return;
-    if (cmd === Cmd.STEP_MOTOR_RUN_IN_PULSE && this.ownRotationPulses === 0) this.rotation.lose('a rotation pulse move the driver did not send');
-    else if (cmd === Cmd.STEP_MOTOR_RUN || cmd === Cmd.STEP_MOTOR_RESET || cmd === Cmd.STEP_MOTOR_RUN_TO) this.rotation.lose('a rotation run/reset command');
+    if (cmd === Cmd.STEP_MOTOR_RUN_IN_PULSE && this.ownRotationPulses === 0) this.rotation.lose('a rotation pulse move the driver did not send', site, cmd);
+    else if (cmd === Cmd.STEP_MOTOR_RUN || cmd === Cmd.STEP_MOTOR_RESET || cmd === Cmd.STEP_MOTOR_RUN_TO) this.rotation.lose('a rotation run/reset command', site, cmd);
   }
 
   /**
@@ -182,6 +192,56 @@ export class Motors {
   /** The mini's base did not move after all (a routine stopped before it moved the scope): the count from before stands. */
   miniRestoreRotation(deg: number, why: string): void {
     this.rotation.restore(deg, why);
+  }
+
+  /**
+   * The mini's rotation, read from the telescope's own log when the count was lost: where the base
+   * stood then plus every move the firmware logged since, or, without such a start, the motor
+   * controller's own count from power-on (good to a few degrees). Undefined when the log cannot tell.
+   */
+  private async rotationFromLog(): Promise<{ deg: number; why: string } | undefined> {
+    try {
+      for (let read = 1; read <= LOG_READS; read++) {
+        const rev = this.rotation.rev;
+        const count = this.rotation.get();
+        const lost = count?.lost;
+        const tail = await http.readDeviceLogTail((text, ahead) => (lost ? logReaches(text, lost.at + ahead - LOG_MARGIN_MS) : countNow(parseBaseLog(text)) !== null));
+        const base = parseBaseLog(tail.text);
+        if (rev === this.rotation.rev && !stillTurning(base)) {
+          const from = lost ? takenUpAt(base, lost.at + tail.clockAheadMs, lost.cmd) : null;
+          const turned = from !== null ? turnedSince(base, from) : null;
+          if (lost && turned !== null) return { deg: lost.deg + turned, why: `the telescope's log says the base turned ${round(turned, 2)}° since ${count?.lostTo ?? 'the count was lost'}` };
+          const absolute = countNow(base);
+          if (absolute !== null) return { deg: absolute, why: "the motor controller's own count from power-on, in the telescope's log (good to a few degrees)" };
+          log.warn("rotation: the telescope's log does not say where the base is");
+          return undefined;
+        }
+        if (read < LOG_READS) await sleep(LOG_REREAD_MS);
+      }
+      log.warn("rotation: the base kept turning while the telescope's log was read");
+    } catch (e) {
+      log.warn(`rotation not read back from the telescope's log: ${errMsg(e)}`);
+    }
+    return undefined;
+  }
+
+  /** The mini's rotation now: the count, or what the telescope's log says while there is none. Changes nothing. */
+  async miniReadRotation(): Promise<number | undefined> {
+    if ((await this.model()) !== 'mini') return undefined;
+    return this.rotation.angle(this.core.location()) ?? (await this.rotationFromLog())?.deg;
+  }
+
+  /**
+   * The mini's rotation count, taken up again from the telescope's log if it was lost. Only for a base
+   * that nothing else turns any more (after `release`, or once a routine was stopped).
+   */
+  async miniRecount(): Promise<number | undefined> {
+    if ((await this.model()) !== 'mini') return undefined;
+    const known = this.rotation.angle(this.core.location());
+    if (known !== undefined) return known;
+    const r = await this.rotationFromLog();
+    if (r) this.rotation.recount(r.deg, r.why);
+    return r?.deg;
   }
 
   /** The mini's rotation for replies: its counted angle, or why there is none. */
@@ -322,7 +382,7 @@ export class Motors {
 
   /** The mini's base back to its power-on rotation, the way it came (unwinding), when the count is exact. */
   private async miniRotationHome(stillThere: () => void): Promise<string> {
-    const a = this.rotation.angle(this.core.location());
+    const a = await this.miniRecount();
     if (a === undefined) return `rotation left where it is: ${miniRotationUnknown(this.rotation.get()?.lostTo)}`;
     if (Math.abs(a) >= PULSE_DEG) await this.turnMiniRotation(-a, PARK_SPEED_DEG_S, stillThere);
     return `rotation back at its power-on position (it had turned ${round(a, 2)}°)`;
@@ -341,6 +401,7 @@ export class Motors {
       const direction = id === 1 ? deg > 0 : deg < 0;
       if (id === 1) this.ownRotationPulses++;
       let r: Record<string, unknown> | null;
+      const sentAt = Date.now();
       try {
         this.markMotion();
         r = await request(
@@ -354,7 +415,7 @@ export class Motors {
       }
       if (!r) {
         // sent, but whether the firmware ran it is unknown
-        if (id === 1) this.rotation.lose('a rotation pulse move without a reply');
+        if (id === 1) this.rotation.lose('a rotation pulse move without a reply', this.core.location(), Cmd.STEP_MOTOR_RUN_IN_PULSE, sentAt);
         throw new Error(`${AXIS_NAME[id]} pulse move got no reply within ${MINI_PULSE_REPLY_MS / 1000} s`);
       }
       const code = Number(r.code ?? 0);
@@ -375,7 +436,7 @@ export class Motors {
     const chunk = (rate * MINI_CHUNK_MS) / 1000;
     let left = deltaDeg;
     while (Math.abs(left) >= PULSE_DEG) {
-      if (gen !== this.nudgeGen) throw new Error(`stopped with the base ${round(deltaDeg - left, 2)}° of the ${round(deltaDeg, 2)}° turn along (the count is exact: ${this.miniRotationText()})`);
+      if (gen !== this.nudgeGen) throw new TurnStoppedError(`stopped with the base ${round(deltaDeg - left, 2)}° of the ${round(deltaDeg, 2)}° turn along (the count is exact: ${this.miniRotationText()})`);
       stillThere?.();
       const step = Math.sign(left) * Math.min(Math.abs(left), chunk);
       await this.pulseAxis(1, step, rate);
@@ -509,7 +570,6 @@ export class Motors {
     const model = await this.model();
     if (model === 'mini' && target.rotationDeg !== undefined) {
       const [mMin, mMax] = MINI_ROTATION_RANGE;
-      if (this.rotation.angle(this.core.location()) === undefined) throw new Error(`rotation ${target.rotationDeg}° cannot be driven to: ${miniRotationUnknown(this.rotation.get()?.lostTo)}. Turn it with nudge instead. Nothing was moved.`);
       if (!(target.rotationDeg >= mMin && target.rotationDeg <= mMax)) throw new Error(`rotation ${target.rotationDeg}° is out of range ${mMin}–${mMax}° (degrees from the power-on rotation; the base has no stop, the cable wraps beyond a turn). Nothing was moved.`);
     }
     const [pMin, pMax] = pitchRangeFor(model);
@@ -521,6 +581,9 @@ export class Motors {
       throw new Error(`rotation ${target.rotationDeg}° is out of range ${rMin}–${rMax}° (mechanical stops; centre ≈159°). Nothing was moved.`);
     }
     await this.release();
+    if (model === 'mini' && target.rotationDeg !== undefined && (await this.miniRecount()) === undefined) {
+      throw new Error(`rotation ${target.rotationDeg}° cannot be driven to: ${miniRotationUnknown(this.rotation.get()?.lostTo)}, but the log could not be read now. Turn it with nudge instead. Nothing was moved.`);
+    }
     let before = await this.readPositions();
     let homed = '';
     if (!before.homed) {
