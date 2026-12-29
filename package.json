@@ -29,7 +29,7 @@
     "marked": "^16.4.2",
     "protobufjs": "^7.4.0",
     "sharp": "^0.35.5",
-    "ws": "^8.22.0",
+    "ws": "^8.23.4",
     "zod": "^4.6.5"
   },
   "devDependencies": {
