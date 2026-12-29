@@ -23,7 +23,7 @@
     "@alikh/dwarflab-sdk": "^0.1.1",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "astronomy-engine": "^2.1.19",
-    "basic-ftp": "^6.2.1",
+    "basic-ftp": "^6.2.4",
     "express": "^5.2.1",
     "long": "^5.3.2",
     "marked": "^16.4.2",
