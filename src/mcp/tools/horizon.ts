@@ -61,7 +61,7 @@ export function registerHorizonTools(tool: ToolFn, { dwarf, hub }: ToolContext):
     stop: () => stopSurvey(dwarf),
     running: () => surveyRunning(dwarf),
     progress: () => dwarf.state.horizonSurvey,
-    how: "GoTos to two or three sky positions fix the pointing by the telescope's own plate solving (calibrating if a GoTo needs it), then the scope pans all round at ~10° and ~32° altitude (higher where something runs off the top) taking wide stills at night settings, and the map is built and saved for this site; night only, ~15–25 min, moves the scope (point it at clear sky first; it ends pointing at the first anchor, and the next GoTo should be one-click since the motor resets can clear the calibration)",
+    how: "GoTos to two or three sky positions fix the pointing by the telescope's own plate solving (calibrating if a GoTo needs it), then the scope pans all round at ~10° and ~32° altitude (higher where something runs off the top) taking wide stills at night settings, and the map is built and saved for this site; night only, ~15–25 min, moves the scope (point it at clear sky first; it ends pointing at the first anchor, and the next GoTo should be one-click since the motor resets can clear the calibration; the Dwarf mini needs one anchor, checks every still against the stars in it, and turns its base up to half a turn either way: leave the power cable slack)",
   });
 }
 

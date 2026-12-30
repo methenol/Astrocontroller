@@ -93,7 +93,8 @@ export async function loadHorizon() {
 $('#horizon').addEventListener('click', async (e) => {
   const t = e.target;
   if (t.id === 'hz-run') {
-    if (!confirm('Map the obstructions around the scope?\n\nThe telescope plate-solves on the sky to fix its pointing, then pans all round at low altitude taking wide-camera frames, about 15–25 minutes. Night only, with clear sky overhead; set it up where it will shoot. The frames are kept, so the map can be solved again later without the telescope.')) return;
+    const cable = /mini/i.test(state.config?.driverLabel ?? '') ? '\n\nThe base turns up to half a turn either way: leave the power cable slack.' : '';
+    if (!confirm('Map the obstructions around the scope?\n\nThe telescope plate-solves on the sky to fix its pointing, then pans all round at low altitude taking wide-camera frames, about 15–25 minutes. Night only, with clear sky overhead; set it up where it will shoot. The frames are kept, so the map can be solved again later without the telescope.' + cable)) return;
     t.disabled = true;
     if (await apiToast('horizon/survey', {})) toast('Obstruction survey started');
     loadHorizon();

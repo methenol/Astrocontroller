@@ -513,6 +513,11 @@ export class Dwarf extends SafeEmitter implements TelescopeDevice {
     return deg === undefined ? p : { ...p, rotationDeg: Math.round(deg * 100) / 100 };
   }
 
+  /** The Dwarf mini: its rotation as something better than the count measured it (the obstruction survey's stars). */
+  correctRotation(deg: number, why: string): void {
+    this.motors.rotation.recount(deg, why);
+  }
+
   homeMotors(): Promise<string> {
     return this.motors.home();
   }
