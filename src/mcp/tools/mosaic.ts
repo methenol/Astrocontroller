@@ -12,6 +12,7 @@ import { collected } from '../../night/progress.js';
 import type { NightServices } from '../../night/index.js';
 import { deleteProject, ensureProject, existingProject, findProject, loadProjects, mosaicProgress, nextPanel, panelFilters, parentKey, previewLayout, type MosaicProject } from '../../night/mosaics.js';
 import { findProgramTarget, loadSettings, updateTarget } from '../../night/program.js';
+import { isSho } from '../../night/sho.js';
 import { targetKey } from '../../astro/rest.js';
 import { enqueueMosaic } from '../../processing/queue.js';
 import { text, type ToolFn } from './common.js';
@@ -80,6 +81,7 @@ export function registerMosaicTools(tool: ToolFn, night: NightServices, d: Mosai
     async (a) => {
       const t = findProgramTarget(a.target);
       if (!t) throw new Error(`"${a.target}" is not in the program: add it with plan_program first`);
+      if (isSho(t.filter)) throw new Error(`${t.displayName} is collected for SHO, which is shot as one frame: change its filter for a mosaic`);
       const c = { ...(await context()), override: a.width_arcmin && a.height_arcmin ? { w: a.width_arcmin, h: a.height_arcmin } : undefined, overlapPct: a.overlap_pct, cameraAngleDeg: a.camera_angle_deg };
       const key = targetKey(t.name);
       const existing = existingProject(key, c.field);

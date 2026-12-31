@@ -1,4 +1,5 @@
 /** What every web route module is given. */
+import { shoPlan } from '../night/sho.js';
 import type { AgentBridge } from '../agent/omp.js';
 import type { DutyLoop } from '../agent/duty.js';
 import type { Autopilot, NightController } from '../autopilot/index.js';
@@ -43,6 +44,8 @@ export function publicConfig(scope: WebTelescope) {
     llm: { baseUrl: withoutCredentials(config.llm.baseUrl), model: config.llm.model, reasoningEffort: config.llm.reasoningEffort, vision: config.llm.vision },
     library: config.paths.library,
     minAltitude: config.observer.minAltitudeDeg,
+    // "SHO" is offered as a program target's filter only where this scope can collect it
+    sho: shoPlan(),
     units: config.units,
     // The Stellarium tab's observer is the site in .env (OBSERVER_*), not a location the telescope reported.
     stellarium: { site: observerLocation(), timezone: config.observer.timezone, stream: config.stellarium.stream, dataUrl: config.stellarium.dataUrl },

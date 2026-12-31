@@ -296,6 +296,9 @@ export function moonlitKeep(d: Detectability, moonStrength: number): number {
   return Math.max(0, 1 - moonSensitivity(d) * strength);
 }
 
+/** The same for SII taken out of broadband data (night/sho.ts): a small rest of all the light the filter passes, so the sky is its noise, whatever the target. */
+export const siiMoonlitKeep = (moonStrength: number): number => Math.max(0, 1 - MOON_SENS_FAINT * Math.min(1, Math.max(0, moonStrength)));
+
 /** How much a target's appearance depends on the atmosphere: gears and galaxies, not emission. */
 const SEEING_SENS: Record<string, number> = {
   PN: 1.0, G: 1.0, GPair: 1.0, GTrpl: 1.0, GGroup: 1.0,

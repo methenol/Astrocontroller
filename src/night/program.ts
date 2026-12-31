@@ -19,6 +19,7 @@ import { errMsg, logger } from '../log.js';
 import { writeFileAtomic } from '../util/fs.js';
 import { findObject, displayName, gotoLabel, catalogFilter } from '../astro/catalog.js';
 import { restSettings } from '../astro/rest.js';
+import { isSho, SHO_FILTER, shoProblem } from './sho.js';
 import { SNR_GOAL_MAX, SNR_GOAL_MIN, type GoalMode } from '../astro/acquisition/snr-goal.js';
 
 const log = logger('program');
@@ -49,7 +50,7 @@ export interface ProgramTarget {
   keepCollecting: boolean;
   /** this target's own minimum altitude, above the plan's */
   minAltitude?: number;
-  /** "auto" (the planner's best of the scope's filters) or a filter name */
+  /** "auto" (the planner's best of the scope's filters), a filter name, or "SHO" (night/sho.ts: two filters by a ratio) */
   filter: string;
   /** only schedule it from this date (YYYY-MM-DD), e.g. after a moon phase */
   notBefore?: string;
@@ -265,6 +266,19 @@ function modeOf(input: Partial<ProgramTargetInput>, current: GoalMode): GoalMode
   return input.goalMode ?? (input.snrGoal !== undefined ? 'snr' : input.goalMin !== undefined ? 'time' : current);
 }
 
+/** The filter as it is kept; "SHO" only where this scope can collect it (one already set stays, and the plan says why it waits). */
+function filterFor(asked: string | undefined, current?: string): string | undefined {
+  if (!isSho(asked)) return asked;
+  const problem = isSho(current) ? null : shoProblem();
+  if (problem) throw new Error(problem);
+  return SHO_FILTER;
+}
+
+function checkSho(t: ProgramTarget): ProgramTarget {
+  if (isSho(t.filter) && t.mosaic === 'on') throw new Error(`${t.displayName}: an SHO target is shot as one frame, not as a mosaic: set its mosaic to off, or choose another filter`);
+  return t;
+}
+
 /** Add a target (resolved through the catalog, or a custom position), or update it when it is already in the program. */
 export function addTarget(input: ProgramTargetInput, today: string): ProgramTarget {
   const targets = loadProgram();
@@ -275,7 +289,7 @@ export function addTarget(input: ProgramTargetInput, today: string): ProgramTarg
   // without a goal of its own: the general goal (Tonight / Plan), as hours or as an SNR
   const general = restSettings();
   const goalMode = modeOf(input, general.goalMode);
-  const t: ProgramTarget = {
+  const t: ProgramTarget = checkSho({
     id: newId(),
     name: o ? o.id : input.name.trim(),
     displayName: o ? displayName(o) : input.name.trim(),
@@ -290,13 +304,13 @@ export function addTarget(input: ProgramTargetInput, today: string): ProgramTarg
     enabled: input.enabled ?? true,
     keepCollecting: input.keepCollecting ?? false,
     minAltitude: input.minAltitude ?? undefined,
-    filter: input.filter ?? 'auto',
+    filter: filterFor(input.filter) ?? 'auto',
     notBefore: input.notBefore ?? undefined,
     notes: input.notes ?? '',
     addedAt: today,
     mosaic: input.mosaic,
     roiCrop: input.roiCrop,
-  };
+  });
   saveProgram([...targets, t]);
   log.info(`program: added ${t.displayName} (${t.goalMode === 'snr' ? `SNR ${t.snrGoal}` : `${t.goalMin} min`}, priority ${t.priority})`);
   return t;
@@ -307,7 +321,7 @@ export function updateTarget(ref: string, patch: Partial<ProgramTargetInput>): P
   const t = findProgramTarget(ref, targets);
   if (!t) throw new Error(`"${ref}" is not in the program`);
   const goalMode = modeOf(patch, t.goalMode ?? 'time');
-  const next: ProgramTarget = {
+  const next: ProgramTarget = checkSho({
     ...t,
     goalMin: patch.goalMin ?? t.goalMin,
     goalMode,
@@ -316,12 +330,12 @@ export function updateTarget(ref: string, patch: Partial<ProgramTargetInput>): P
     enabled: patch.enabled ?? t.enabled,
     keepCollecting: patch.keepCollecting ?? t.keepCollecting,
     minAltitude: patch.minAltitude === null ? undefined : (patch.minAltitude ?? t.minAltitude),
-    filter: patch.filter ?? t.filter,
+    filter: filterFor(patch.filter, t.filter) ?? t.filter,
     notBefore: patch.notBefore === null ? undefined : (patch.notBefore ?? t.notBefore),
     notes: patch.notes ?? t.notes,
     mosaic: patch.mosaic ?? t.mosaic,
     roiCrop: patch.roiCrop ?? t.roiCrop,
-  };
+  });
   saveProgram(targets.map((x) => (x.id === t.id ? next : x)));
   return next;
 }

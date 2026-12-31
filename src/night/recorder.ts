@@ -16,6 +16,7 @@ import type { HourConditions } from '../astro/weather.js';
 import type { Journal, JournalSession, StackQuality } from './journal.js';
 import { journalNight, nightKey } from './clock.js';
 import { probing } from '../astro/acquisition/probe.js';
+import { sameFilter } from '../astro/acquisition/devices.js';
 
 const log = logger('journal');
 
@@ -323,13 +324,25 @@ export class JournalRecorder {
     c.stackAt = t;
     c.idleSince = undefined;
     c.baseRejected = cur.stack.rejected ?? 0;
-    Object.assign(st, { subS: cur.stack.subS ?? st.subS, gain: cur.stack.gain ?? st.gain, filter: cur.stack.filter ?? st.filter, camera: cur.stack.camera ?? st.camera });
+    this.throughFilter(c.s, cur.stack.filter ?? st.filter);
+    Object.assign(st, { subS: cur.stack.subS ?? st.subS, gain: cur.stack.gain ?? st.gain, camera: cur.stack.camera ?? st.camera });
     if (st.altStart === undefined) this.position(c.s, t, 'start');
     const startText = (filter: string | undefined) => `stacking${cur.stack.subS ? ` ${cur.stack.subS} s subs` : ''}${filter ? `, ${filter}` : ''}${prev === null ? ' (already running when the recorder started)' : ''}`;
     this.mark({ at: t, kind: 'stack-start', text: startText(cur.stack.filter) });
     const mark = c.s.marks[c.s.marks.length - 1];
     void this.skyAt(c.s, t);
     void this.confirmFilter(c.night, c.s, mark, startText);
+  }
+
+  /** The running stack's filter: what the session's earlier stacks integrated stays with the filter they were shot through. */
+  private throughFilter(s: JournalSession, filter: string | undefined): void {
+    const st = s.stats;
+    if (st.filter && filter && !sameFilter(st.filter, filter)) {
+      const elsewhere = Object.values(st.otherFilters ?? {}).reduce((a, b) => a + b, 0);
+      const earlier = (st.priorStacks?.integrationS ?? 0) - elsewhere;
+      if (earlier > 0) st.otherFilters = { ...st.otherFilters, [st.filter]: (st.otherFilters?.[st.filter] ?? 0) + earlier };
+    }
+    st.filter = filter;
   }
 
   /** The filter read from the device at the stack's start replaces the snapshot's when they differ (the session's and its stack-start mark's). */
@@ -348,7 +361,7 @@ export class JournalRecorder {
       }
       if (!f || f === s.stats.filter) return;
       log.info(`${s.target}: the stack's filter is ${f} (the state said ${s.stats.filter ?? 'nothing'})`);
-      s.stats.filter = f;
+      this.throughFilter(s, f);
       if (mark?.kind === 'stack-start') mark.text = text(f);
       this.d.journal.changed(night);
     } catch (e) {

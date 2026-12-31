@@ -24,6 +24,7 @@ import type { Horizon } from '../astro/horizon.js';
 import { planWindow, nightKey } from './clock.js';
 import { loadProgram, type PlanSettings, type ProgramTarget } from './program.js';
 import { towardGoal, type Collected } from './progress.js';
+import { isSho } from './sho.js';
 import { CLEAR_NIGHTS, daysFromFull, MOON_HORIZON, moonFactor, moonRequiredSep, NIGHT_SHARE } from './solver.js';
 
 const DAY_MS = 86_400e3;
@@ -227,6 +228,8 @@ function cacheFor(site: sky.Site, settings: PlanSettings, tz: string, horizon: H
 }
 
 const narrowbandOf = (o: DsoObject | null, filter: string | undefined): boolean => {
+  // an SHO target has work under the Moon as long as its narrowband half does
+  if (isSho(filter)) return true;
   if (filter && filter !== 'auto') return classifyFilter(filter) !== 'broadband';
   if (!o) return false;
   const d = planDefaults();

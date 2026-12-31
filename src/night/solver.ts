@@ -37,6 +37,11 @@
  * the journal) before any integration counts. A target leaves when its goal is met, it sets, or a
  * hold takes it out.
  *
+ * A target collected for SHO (night/sho.ts) is one target here, usable while either of its two filters
+ * is: what the schedule gives it is then shared out between them (splitLegs), so that with what it has
+ * already the two stand in the wanted ratio at the end of the night, with as few filter changes as that
+ * takes and the broadband in the hours without moonlight (the narrowband has the others). Each part is a block of its own.
+ *
  * Each block carries alternates in other quadrants of the sky, for when its target is blocked or
  * clouded, and every program target an outlook: planned tonight, collected, still to go, or why
  * it is not on tonight's plan.
@@ -48,6 +53,7 @@ import type { HourConditions } from '../astro/weather.js';
 import type { Mount } from '../astro/exposure.js';
 import type { PlanSettings } from './program.js';
 import { hm } from './clock.js';
+import type { ShoLeg } from './sho.js';
 
 export const SLOT_MIN = 10;
 const SLOT_MS = SLOT_MIN * 60e3;
@@ -90,6 +96,13 @@ const FILLER_STARTED_FLOOR = 0.25;
 const FILLER_PEAK_SHARE = 0.9;
 /** an alternate in the block's own quadrant must be this far around the sky to clear a vertical obstruction */
 const OWN_QUADRANT_AZ_CLEAR = 15;
+/** SHO, in slots: what a 10-min departure from the wanted narrowband time is worth, and a filter change on top of the time it takes */
+const SHO_DEVIATION_COST = 2;
+const SHO_CHANGE_COST = 1;
+/** and a slot given to a filter that cannot be shot in it, or taken from the block being worked */
+const SHO_FORBIDDEN = 50;
+/** SHO's broadband half is not shot where moonlight leaves less than this of a minute: the narrowband has those hours */
+const SHO_BROADBAND_MOON_FLOOR = 0.5;
 /** alternates offered per block */
 const ALTERNATES = 4;
 /** an hour the forecast puts below the floor keeps this share of its merit (advisory: still planned, fillers and all) */
@@ -134,6 +147,17 @@ export interface Candidate {
   notes?: string;
   /** shot as a mosaic: the scheduler sees one target; which panel comes next is get_next_mosaic_panel's */
   mosaic?: { projectId: string; panels: number; execution: 'panels' | 'native' };
+  /** collected for SHO through two filters: goalMin and collectedMin are both halves', filter and narrowband are not used */
+  sho?: { ratio: number } & Record<ShoLeg, LegNeed>;
+}
+
+/** One half of an SHO target. */
+export interface LegNeed {
+  filter: string;
+  /** what is left of a moonlit minute through this filter, 0–1 */
+  moonKeep: number;
+  goalMin: number;
+  collectedMin: number;
 }
 
 /** What the coming weeks hold for a target: its season, and the nights it should still take. */
@@ -244,6 +268,8 @@ export interface BlockTarget {
   source: Candidate['source'];
   programId?: string;
   filter?: string;
+  /** which half of an SHO target the block collects, through `filter` */
+  leg?: ShoLeg;
   notes?: string;
   advice?: TargetAdvice;
   mosaic?: Candidate['mosaic'];
@@ -317,6 +343,8 @@ export interface TargetOutlook {
   bestFrom: number | null;
   bestUntil: number | null;
   season?: Season;
+  /** an SHO target's two halves, plannedMin tonight */
+  legs?: Array<{ leg: ShoLeg; filter: string; goalMin: number; collectedMin: number; plannedMin: number }>;
 }
 
 export interface SlotInfo {
@@ -347,14 +375,14 @@ export interface SolveInput {
   conditions?: (t: Date) => HourConditions | undefined;
   mount?: Mount;
   /** the target the scope is on now, and since when (it is continued without a switch cost) */
-  current?: { key: string; since: number } | null;
+  current?: { key: string; since: number; leg?: ShoLeg } | null;
   /** the target being worked stays until this time, whatever else the solve finds (it must be `current`) */
-  lock?: { key: string; until: number } | null;
+  lock?: { key: string; until: number; leg?: ShoLeg } | null;
   /**
    * The block the plan in force has now, when a routine re-solve comes: with no session running on it (cloud, a
    * closed roof, still centring) it keeps its minimum length all the same, to its planned end at the most.
    */
-  planned?: { key: string; start: number; end: number } | null;
+  planned?: { key: string; start: number; end: number; leg?: ShoLeg } | null;
   /** the next block of the plan in force: on a routine re-solve its target holds it by the hysteresis margin */
   incumbent?: { key: string; start: number; end: number } | null;
   /** program targets that are in the program but not candidates tonight, with why */
@@ -395,6 +423,8 @@ interface Curve {
   /** geom and the Moon allows it */
   geomMoon: Uint8Array;
   season: Season | null;
+  /** an SHO target's two halves, each through its own filter */
+  legs?: Record<ShoLeg, Curve>;
 }
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
@@ -483,11 +513,70 @@ function slotsOf(input: SolveInput): SlotInfo[] {
   return out;
 }
 
+const fromOf = (input: SolveInput) => Math.max(input.start.getTime(), input.from?.getTime() ?? input.start.getTime());
+/** The slot the schedule begins in. */
+const firstSlot = (input: SolveInput, slots: SlotInfo[]) => Math.max(0, slots.findIndex((s) => s.t + SLOT_MS > fromOf(input)));
+
+/**
+ * The curve of an SHO target from those of its halves. A slot is usable while a half that still needs
+ * time can be shot in it, and is worth what they make of it by what each still needs. The hours only
+ * one half can use (the Moon is up: the narrowband) count no longer than that half needs them, or a
+ * moonlit week would collect nothing but Hα and OIII.
+ */
+function joinLegs(input: SolveInput, slots: SlotInfo[], c: Candidate, legs: Record<ShoLeg, Curve>): Curve {
+  const { narrowband: nb, broadband: bb } = legs;
+  const sho = c.sho!;
+  const n = slots.length;
+  const first = firstSlot(input, slots);
+  const left = { narrowband: Math.max(0, sho.narrowband.goalMin - sho.narrowband.collectedMin), broadband: Math.max(0, sho.broadband.goalMin - sho.broadband.collectedMin) };
+  const met = !left.narrowband && !left.broadband;
+  const slotYield = SLOT_MIN * input.efficiency;
+  if (met && c.keepCollecting) {
+    // past the goal each half goes on as far as the other can follow
+    const tonight = (cv: Curve) => cv.merit.slice(first).filter((m) => m > 0).length * slotYield;
+    left.narrowband = Math.max(0, (sho.broadband.collectedMin + tonight(bb)) / sho.ratio - sho.narrowband.collectedMin);
+    left.broadband = Math.max(0, (sho.narrowband.collectedMin + tonight(nb)) * sho.ratio - sho.broadband.collectedMin);
+  }
+  const cv: Curve = { ...nb, c, merit: new Float64Array(n), place: new Float64Array(n), geomMoon: new Uint8Array(n), legs };
+  const only: Record<ShoLeg, number[]> = { narrowband: [], broadband: [] };
+  for (let i = 0; i < n; i++) {
+    const wn = nb.merit[i] > 0 ? left.narrowband : 0;
+    const wb = bb.merit[i] > 0 ? left.broadband : 0;
+    cv.geomMoon[i] = (left.narrowband > 0 || !left.broadband) && nb.geomMoon[i] ? 1 : (left.broadband > 0 || !left.narrowband) && bb.geomMoon[i] ? 1 : 0;
+    if (!(wn + wb > 0)) continue;
+    cv.merit[i] = (wn * nb.merit[i] + wb * bb.merit[i]) / (wn + wb);
+    cv.place[i] = (wn * nb.place[i] + wb * bb.place[i]) / (wn + wb);
+    if (i >= first && !(wn > 0 && wb > 0)) only[wn > 0 ? 'narrowband' : 'broadband'].push(i);
+  }
+  const minBlock = Math.max(1, Math.round(input.settings.minBlockMin / SLOT_MIN));
+  // the scope is on it: the hours it keeps are the next ones
+  const onIt = input.current?.key === c.key || input.planned?.key === c.key;
+  for (const leg of ['narrowband', 'broadband'] as const) {
+    const at = only[leg];
+    const keep = Math.max(minBlock, Math.ceil((left[leg] / input.efficiency + input.overheadMin) / SLOT_MIN));
+    if (at.length <= keep) continue;
+    let best = 0;
+    let bestSum = -1;
+    for (let s = 0; s + keep <= at.length && !(onIt && s > 0); s++) {
+      let sum = 0;
+      for (let k = s; k < s + keep; k++) sum += cv.place[at[k]];
+      if (sum > bestSum) {
+        bestSum = sum;
+        best = s;
+      }
+    }
+    at.forEach((i, k) => {
+      if (k < best || k >= best + keep) cv.merit[i] = cv.place[i] = 0;
+    });
+  }
+  return cv;
+}
+
 function curves(input: SolveInput, slots: SlotInfo[], illum: number): Curve[] {
   const { site, settings, horizon, mount = 'alt-az' } = input;
   const dFull = daysFromFull(illum);
   const moonPos = slots.map((s) => sky.bodyRaDec(site, 'Moon', new Date(s.t + SLOT_MS / 2)));
-  return input.candidates.map((c) => {
+  const curveOf = (c: Candidate, moonFloor = 0): Curve => {
     const n = slots.length;
     const cv: Curve = { c, merit: new Float64Array(n), place: new Float64Array(n), alt: new Float64Array(n), az: new Float64Array(n), moonSep: new Float64Array(n), geom: new Uint8Array(n), geomMoon: new Uint8Array(n), season: null };
     const rule = c.narrowband ? settings.moonNarrowband : settings.moonBroadband;
@@ -505,7 +594,8 @@ function curves(input: SolveInput, slots: SlotInfo[], illum: number): Curve[] {
       cv.geom[i] = 1;
       const altQ = clamp01((aa.altitude - lim) / LIMIT_RAMP_DEG + 0.25) * Math.sqrt(Math.max(0, Math.sin((aa.altitude * Math.PI) / 180)));
       const kh = keyholeWeight(aa.altitude, mount);
-      const moonQ = settings.moonAvoidance && s.moonAlt > MOON_HORIZON ? moonFactor(sep, req, c.moonKeep) : 1;
+      const lit = settings.moonAvoidance && s.moonAlt > MOON_HORIZON ? moonFactor(sep, req, c.moonKeep) : 1;
+      const moonQ = lit < moonFloor ? 0 : lit;
       if (moonQ > 0) cv.geomMoon[i] = 1;
       // below the floor is advisory: the hour stays plannable, worth a fraction of a clear one
       const wxQ = s.sky === null ? 1 : (0.4 + 0.6 * (s.sky / 100)) * (s.cloudy ? CLOUDY_MERIT : 1);
@@ -514,6 +604,11 @@ function curves(input: SolveInput, slots: SlotInfo[], illum: number): Curve[] {
       cv.merit[i] = altQ * kh * moonQ * wxQ * seeQ * trQ;
       cv.place[i] = altQ * kh * moonQ * (s.cloudy ? CLOUDY_MERIT : 1);
     }
+    return cv;
+  };
+  return input.candidates.map((c) => {
+    const through = (leg: ShoLeg) => curveOf({ ...c, filter: c.sho![leg].filter, narrowband: leg === 'narrowband', moonKeep: c.sho![leg].moonKeep }, leg === 'broadband' ? SHO_BROADBAND_MOON_FLOOR : 0);
+    const cv = c.sho ? joinLegs(input, slots, c, { narrowband: through('narrowband'), broadband: through('broadband') }) : curveOf(c);
     if (c.source === 'program') cv.season = seasonOf(input, c);
     return cv;
   });
@@ -561,8 +656,7 @@ export interface CandidateRank {
 export function rankCandidates(input: SolveInput): CandidateRank[] {
   const illum = sky.moonState(input.site, new Date((input.start.getTime() + input.end.getTime()) / 2)).illuminationPercent / 100;
   const slots = slotsOf(input);
-  const from = Math.max(input.start.getTime(), input.from?.getTime() ?? input.start.getTime());
-  const first = Math.max(0, slots.findIndex((x) => x.t + SLOT_MS > from));
+  const first = firstSlot(input, slots);
   const holds = input.holds ?? [];
   const nightMin = Math.max(SLOT_MIN, (slots.length - first) * SLOT_MIN);
   return curves(input, slots, illum).map((cv) => {
@@ -642,6 +736,8 @@ interface Run {
   gapFill?: boolean;
   /** the slot from which the gap fill carried it on past where the plan ended it */
   extendedFrom?: number;
+  /** an SHO target's run: the half it collects (after splitLegs) */
+  leg?: ShoLeg;
 }
 
 export function solveNight(input: SolveInput): Solved {
@@ -651,8 +747,8 @@ export function solveNight(input: SolveInput): Solved {
   const illum = sky.moonState(site, mid).illuminationPercent / 100;
   const allSlots = slotsOf(input);
   const hhmm = (t: number | null) => (t === null ? '–' : hm(t, input.timezone));
-  const from = Math.max(input.start.getTime(), input.from?.getTime() ?? input.start.getTime());
-  const firstIdx = Math.max(0, allSlots.findIndex((s) => s.t + SLOT_MS > from));
+  const from = fromOf(input);
+  const firstIdx = firstSlot(input, allSlots);
   const cvs = curves(input, allSlots, illum);
   const holds = input.holds ?? [];
   const n = allSlots.length;
@@ -950,6 +1046,7 @@ export function solveNight(input: SolveInput): Solved {
   }
   close();
   fillGaps();
+  for (const cv of cvs) if (cv.legs) splitLegs(cv);
 
   /**
    * The minimum block is there to keep the night from being cut into many short sessions, never to
@@ -1010,6 +1107,110 @@ export function solveNight(input: SolveInput): Solved {
     for (let k = 1; k < runs.length; k++) if (runs[k].cv === runs[k - 1].cv && runs[k].startIdx === runs[k - 1].endIdx && !runs[k].pinned) runs[k].overheadMin = 0;
     // expected minutes for what was extended or added
     for (const r of runs) r.expectedMin = yieldOf(r, r.endIdx - r.startIdx);
+  }
+
+  /**
+   * The slots an SHO target was given, shared between its two filters: over every number of narrowband
+   * slots, the cheapest order of them (a filter change costs its time, a slot costs what the filter
+   * makes less of it than the other), then the number that brings the target's totals nearest the
+   * ratio, counted with the minutes each part really yields. Its runs are cut where the filter changes.
+   */
+  function splitLegs(cv: Curve): void {
+    const mine = runs.filter((x) => x.cv === cv);
+    if (!mine.length) return;
+    const sho = cv.c.sho!;
+    const LEGS = ['narrowband', 'broadband'] as const;
+    const change = SHO_CHANGE_COST + input.overheadMin / SLOT_MIN;
+    /** joined: the scope is on the target already, so another filter than the last is a change */
+    const at: Array<{ j: number; run: Run; joined: boolean }> = [];
+    for (const run of mine) for (let j = run.startIdx; j < run.endIdx; j++) at.push({ j, run, joined: at.length > 0 && at[at.length - 1].j === j - 1 });
+    const slotCost = (leg: ShoLeg, j: number) => {
+      const own = cv.legs![leg].merit[j];
+      const other = cv.legs![leg === 'narrowband' ? 'broadband' : 'narrowband'].merit[j];
+      if (!(own > 0)) return other > 0 ? SHO_FORBIDDEN : 0;
+      if (cv === running && lockedAt(j) && lock?.leg && lock.leg !== leg) return SHO_FORBIDDEN;
+      return 1 - own / Math.max(own, other);
+    };
+    // the first slot: the filter in use goes on, or the one the plan had for now
+    const onNow = cv === running ? input.current!.leg : undefined;
+    const planNow = cv === kept ? planned!.leg : undefined;
+    const enter = (leg: ShoLeg) => (at[0].j !== firstIdx ? 0 : onNow ? (onNow === leg ? 0 : change) : planNow && planNow !== leg ? change : 0);
+    // cost[k][l]: the cheapest way to slot i with k narrowband slots so far, on leg l there
+    let cost = Array.from({ length: at.length + 1 }, () => [Infinity, Infinity]);
+    const back: Uint8Array[][] = [];
+    LEGS.forEach((leg, l) => (cost[l === 0 ? 1 : 0][l] = enter(leg) + slotCost(leg, at[0].j)));
+    for (let i = 1; i < at.length; i++) {
+      const next = Array.from({ length: at.length + 1 }, () => [Infinity, Infinity]);
+      const from2 = Array.from({ length: at.length + 1 }, () => new Uint8Array(2));
+      for (let k = 0; k <= i + 1; k++) {
+        for (const l of [0, 1]) {
+          const k0 = l === 0 ? k - 1 : k;
+          if (k0 < 0) continue;
+          const stay = cost[k0][l];
+          const turn = cost[k0][1 - l] + (at[i].joined ? change : 0);
+          from2[k][l] = turn < stay ? 1 - l : l;
+          next[k][l] = Math.min(stay, turn) + slotCost(LEGS[l], at[i].j);
+        }
+      }
+      cost = next;
+      back.push(from2);
+    }
+    const partsOf = (legs: number[]): Run[] => {
+      const parts: Run[] = [];
+      at.forEach(({ j, run, joined }, i) => {
+        const leg = LEGS[legs[i]];
+        const cur = parts[parts.length - 1];
+        const fresh = run.startIdx === j;
+        if (!fresh && cur.leg === leg) {
+          cur.endIdx = j + 1;
+          return;
+        }
+        const goesOn = i === 0 ? cv === running && j === firstIdx && (!onNow || onNow === leg) : joined && cur.leg === leg;
+        const overheadMin = fresh ? (goesOn ? 0 : Math.max(run.overheadMin, joined || (i === 0 && cv === running && j === firstIdx) ? input.overheadMin : 0)) : input.overheadMin;
+        parts.push({ ...run, startIdx: j, endIdx: j + 1, overheadMin, leg });
+      });
+      for (const x of parts) {
+        x.expectedMin = yieldOf({ ...x, cv: cv.legs![x.leg!] }, x.endIdx - x.startIdx);
+        // what the gap fill did belongs to the part it did it to
+        if (x.extendedFrom !== undefined && (x.extendedFrom < x.startIdx || x.extendedFrom >= x.endIdx)) x.extendedFrom = undefined;
+      }
+      return parts;
+    };
+    const have = { narrowband: sho.narrowband.collectedMin, broadband: sho.broadband.collectedMin };
+    const offBy = (parts: Run[]) => {
+      const got = (leg: ShoLeg) => parts.reduce((a, x) => a + (x.leg === leg ? x.expectedMin : 0), 0);
+      const n1 = have.narrowband + got('narrowband');
+      const total = n1 + have.broadband + got('broadband');
+      let want = total / (1 + sho.ratio);
+      // a half that has its share of the goal waits for the other
+      const capN = Math.max(sho.narrowband.goalMin, have.narrowband);
+      const capB = Math.max(sho.broadband.goalMin, have.broadband);
+      if (total <= capN + capB) want = Math.min(capN, Math.max(total - capB, want));
+      want = Math.min(total - have.broadband, Math.max(have.narrowband, want));
+      return Math.abs(n1 - want) / slotYield;
+    };
+    let best: { parts: Run[]; v: number } | null = null;
+    for (let k = 0; k <= at.length; k++) {
+      for (const l of [0, 1]) {
+        if (!Number.isFinite(cost[k][l])) continue;
+        const legs = new Array<number>(at.length);
+        let kk = k;
+        let ll = l;
+        for (let i = at.length - 1; i >= 0; i--) {
+          legs[i] = ll;
+          if (i === 0) break;
+          const prev = back[i - 1][kk][ll];
+          if (ll === 0) kk--;
+          ll = prev;
+        }
+        const parts = partsOf(legs);
+        const v = cost[k][l] + SHO_DEVIATION_COST * offBy(parts);
+        if (!best || v < best.v - 1e-9) best = { parts, v };
+      }
+    }
+    for (const x of mine) runs.splice(runs.indexOf(x), 1);
+    runs.push(...best!.parts);
+    runs.sort((a, b) => a.startIdx - b.startIdx);
   }
 
   // ---- blocks: the runs, and what is between them
@@ -1136,18 +1337,21 @@ export function solveNight(input: SolveInput): Solved {
         minSep = Math.min(minSep, cv.moonSep[j]);
       }
     }
-    const merit = alts.length ? Array.from(cv.merit.slice(a, b)).reduce((p, q) => p + q, 0) / alts.length : 0;
+    const own = r.leg ? cv.legs![r.leg] : cv;
+    const half = r.leg ? cv.c.sho![r.leg] : null;
+    const merit = alts.length ? Array.from(own.merit.slice(a, b)).reduce((p, q) => p + q, 0) / alts.length : 0;
     const q = quadrantOf(cv.az[Math.floor((a + b - 1) / 2)]);
     const c = cv.c;
     const why: string[] = [];
     if (r.pinned) {
       let down = 0;
-      for (let j = a; j < b; j++) if (!(cv.merit[j] > 0)) down += SLOT_MIN;
+      for (let j = a; j < b; j++) if (!(own.merit[j] > 0)) down += SLOT_MIN;
       why.push(down ? `pinned; below the limits or the Moon's for ${down} min of it (no integration then)` : 'pinned');
     }
     if (c.source === 'program') {
       const left = Math.max(0, (c.goalMin ?? 0) - (c.collectedMin ?? 0));
       why.push(`program, priority ${c.priority ?? 3}`, left > 0 ? `${Math.round(left)} of ${c.goalMin} min still to collect` : 'goal met, collecting more');
+      if (half) why.push(`SHO ${c.sho!.ratio}:1, the ${r.leg} half through ${half.filter} (${Math.round(half.collectedMin)} of ${Math.round(half.goalMin)} min collected)`);
       if (cv.season && cv.season.urgency >= 0.5) why.push(`its season is closing${cv.season.endsAround ? ` (usable until about ${cv.season.endsAround})` : ''}`);
     } else if (fillerInProgress(c)) why.push(`filler in progress (${Math.round(c.collectedMin ?? 0)} of ${c.goalMin} min collected, planner score ${Math.round(c.fillerScore ?? 0)})`);
     else why.push(`filler (planner score ${Math.round(c.fillerScore ?? 0)})`);
@@ -1162,7 +1366,7 @@ export function solveNight(input: SolveInput): Solved {
       kind: 'target',
       start: Math.max(allSlots[a].t, from),
       end: Math.min(allSlots[b - 1].t + SLOT_MS, input.end.getTime()),
-      target: { key: c.key, name: c.name, displayName: c.displayName, gotoName: c.gotoName, raHours: c.raHours, decDeg: c.decDeg, source: c.source, programId: c.programId, filter: c.filter, mosaic: c.mosaic, notes: c.notes || undefined },
+      target: { key: c.key, name: c.name, displayName: c.displayName, gotoName: c.gotoName, raHours: c.raHours, decDeg: c.decDeg, source: c.source, programId: c.programId, filter: half?.filter ?? c.filter, leg: r.leg, mosaic: c.mosaic, notes: c.notes || undefined },
       overheadMin: r.overheadMin,
       expectedMin: Math.round(r.expectedMin),
       alt: { start: r1(alts[0]), end: r1(alts[alts.length - 1]), max: r1(Math.max(...alts)) },
@@ -1268,7 +1472,7 @@ export function solveNight(input: SolveInput): Solved {
       // on tonight's plan whatever it is expected to yield: a forecast at 0/100 plans it for nothing, it is still planned
       status = 'scheduled';
       const cloudy = mine.some((b) => b.clouds);
-      reason = `${mine.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join(', ')}: about ${Math.round(planned)} min${cloudy ? ` (the forecast is below ${settings.weatherMinScore}/100 for ${planned > 0 ? 'part' : 'all'} of it: advisory, the sky decides)` : ''}${left > 0 ? `, ${Math.max(0, Math.round(left - planned))} min to go after tonight` : ''}`;
+      reason = `${mine.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}${b.target!.leg ? ` ${b.target!.filter}` : ''}`).join(', ')}: about ${Math.round(planned)} min${cloudy ? ` (the forecast is below ${settings.weatherMinScore}/100 for ${planned > 0 ? 'part' : 'all'} of it: advisory, the sky decides)` : ''}${left > 0 ? `, ${Math.max(0, Math.round(left - planned))} min to go after tonight` : ''}`;
     } else if (left <= 0 && !c.keepCollecting) {
       status = 'complete';
       reason = `goal of ${goal} min reached (${collectedMin} min collected)`;
@@ -1305,6 +1509,15 @@ export function solveNight(input: SolveInput): Solved {
       bestFrom,
       bestUntil,
       season: cv.season ?? undefined,
+      legs: c.sho
+        ? (['narrowband', 'broadband'] as const).map((leg) => ({
+            leg,
+            filter: c.sho![leg].filter,
+            goalMin: Math.round(c.sho![leg].goalMin),
+            collectedMin: Math.round(c.sho![leg].collectedMin),
+            plannedMin: mine.filter((b) => b.target!.leg === leg).reduce((p, b) => p + b.expectedMin, 0),
+          }))
+        : undefined,
     });
   }
   for (const x of input.excluded ?? []) outlook.push({ source: 'program', plannedMin: 0, remainingMin: x.goalMin !== undefined ? Math.max(0, x.goalMin - x.collectedMin) : null, usableMin: 0, bestFrom: null, bestUntil: null, ...x });
@@ -1321,7 +1534,7 @@ export function solveNight(input: SolveInput): Solved {
     });
   const first = blocks[0];
   const last = past[past.length - 1];
-  if (first && last && first.kind === last.kind && first.target?.key === last.target?.key && last.end >= first.start - 1000) {
+  if (first && last && first.kind === last.kind && first.target?.key === last.target?.key && first.target?.leg === last.target?.leg && last.end >= first.start - 1000) {
     // one block: what its earlier part yielded and the switch it began with stay part of it
     first.start = last.start;
     first.expectedMin += last.expectedMin;

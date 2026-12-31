@@ -60,6 +60,10 @@ function verdict(bucket, reason) {
   if (bucket === 'SKIP_TONIGHT') return `<span class="badge failed" title="${esc(reason ?? '')}">beyond tonight's sky</span>`;
   return '';
 }
+/** A target's name in the plan: an SHO target's also says which of its two filters it is through. */
+const blockName = (t) => (t.leg ? `${t.displayName} · ${t.filter}` : t.displayName);
+/** The filters a program target can be given: the scope's, and SHO where it is switched on. */
+const programFilters = () => [...$('#np-filters').options].map((o) => o.value).concat(state.config?.sho ? ['SHO'] : []);
 const subLine = (subS, range, subs) => (subS == null && !Array.isArray(range) ? '' : `${Array.isArray(range) ? `${range[0]}–${range[1]}` : subS}s × ${subs ?? '–'} subs`);
 /** The acquisition planner's capture settings for a block: what to shoot with, the headroom, and why. */
 function captureLine(a) {
@@ -191,8 +195,8 @@ function renderTimeline() {
     const w = Math.max(1, x(b.end) - a);
     const cls = `np-block ${b.kind}${b.past ? ' past' : ''}${b.id === selected ? ' sel' : ''}${b.target?.source === 'filler' ? ' filler' : ''}${b.pinned ? ' pinned' : ''}`;
     const fill = b.kind === 'target' ? colour(b.target.key, b.target.source) : b.kind === 'weather' ? 'url(#np-hatch)' : b.kind === 'calibration' ? '#0e7490' : '#111827';
-    const label = b.kind === 'target' ? b.target.displayName : b.kind === 'weather' ? 'cloud' : b.kind === 'calibration' ? 'focus cal' : '';
-    const title = b.kind === 'target' ? `${b.target.displayName} ${hm(b.start)}–${hm(b.end)}${b.pinned ? ' (pinned)' : ''}: ~${b.expectedMin} min${b.clouds ? ` (clouds forecast ${b.clouds.sky}/100: advisory, check the sky)` : ''}` : `${hm(b.start)}–${hm(b.end)}: ${b.reason}`;
+    const label = b.kind === 'target' ? blockName(b.target) : b.kind === 'weather' ? 'cloud' : b.kind === 'calibration' ? 'focus cal' : '';
+    const title = b.kind === 'target' ? `${blockName(b.target)} ${hm(b.start)}–${hm(b.end)}${b.pinned ? ' (pinned)' : ''}: ~${b.expectedMin} min${b.clouds ? ` (clouds forecast ${b.clouds.sky}/100: advisory, check the sky)` : ''}` : `${hm(b.start)}–${hm(b.end)}: ${b.reason}`;
     // the forecast's cloudy slots shaded grey over the block: the target stays planned in case the sky is better than forecast
     const shade = b.kind === 'target' && b.clouds
       ? p.slots.filter((s) => s.cloudy && s.t + SLOT_MS > b.start && s.t < b.end).map((s) => {
@@ -226,7 +230,7 @@ function renderTimeline() {
     parts.push(`<polyline class="np-track" points="${pts.join(' ')}" stroke="${c}"><title>${esc(tr.displayName)}</title></polyline>`);
     for (const b of own) {
       const seg = tr.alt.map((a, i) => ({ t: p.slots[i].t + SLOT_MS / 2, a })).filter((q) => q.t >= b.start && q.t <= b.end);
-      if (seg.length > 1) parts.push(`<polyline class="np-track on" points="${seg.map((q) => `${x(q.t).toFixed(1)},${altY(q.a).toFixed(1)}`).join(' ')}" stroke="${c}"><title>${esc(tr.displayName)} ${hm(b.start)}–${hm(b.end)}</title></polyline>`);
+      if (seg.length > 1) parts.push(`<polyline class="np-track on" points="${seg.map((q) => `${x(q.t).toFixed(1)},${altY(q.a).toFixed(1)}`).join(' ')}" stroke="${c}"><title>${esc(blockName(b.target))} ${hm(b.start)}–${hm(b.end)}</title></polyline>`);
     }
   }
   const now = Date.now();
@@ -270,7 +274,7 @@ function renderDetail() {
       <div><span>Direction</span>${esc(b.quadrant)} · az ${esc(b.az.start)}°→${esc(b.az.end)}°</div>
       <div><span>Moon</span>${b.moon ? `up ${esc(b.moon.upMin)} min, ≥${esc(b.moon.sepDeg)}° away` : 'down'}</div>
       <div><span>Sky</span>${b.sky == null ? 'no forecast' : `${esc(b.sky)}/100`}${b.clouds ? ` <span class="badge waiting" title="${esc(b.clouds.advisory)}">clouds ${esc(dur(b.clouds.cloudyMin))}</span>` : ''}</div>
-      <div><span>Filter</span>${esc(t.filter ?? 'auto')}</div>
+      <div><span>Filter</span>${esc(t.filter ?? 'auto')}${t.leg ? ` (SHO: ${t.leg === 'broadband' ? 'SII' : 'Hα and OIII'})` : ''}</div>
       <div><span>GoTo name</span>${esc(t.gotoName)}</div>
     </div>
     ${t.advice ? `<div class="np-advice"><div>${verdict(t.advice.detect, t.advice.detectReason)} <span class="small">${esc(t.advice.detectReason)}${t.advice.surfaceBrightness != null ? ` (SB ${esc(t.advice.surfaceBrightness)} mag/arcsec²)` : ''}</span></div>
@@ -347,6 +351,13 @@ function snrLine(t) {
   return `<small title="${esc(t.snr.basis + worth)}">≈ SNR ${esc(t.snr.collected)}${t.goalMode === 'snr' ? ` of ${esc(t.snrGoal)}` : ''} so far</small>`;
 }
 
+/** What an SHO target has through each filter, against the ratio wanted. */
+function shoLine(t) {
+  if (!t.sho) return '';
+  const { ratio, actual, met, legs } = t.sho;
+  return `<small title="Studio makes the SHO once the ratio is met: SII from the broadband subs, Hα and OIII from the narrowband">${legs.map((l) => `${esc(l.filter)} ${esc(dur(l.collectedMin))} of ${esc(dur(l.goalMin))}`).join(' · ')}<br>ratio ${actual == null ? '–' : `${esc(actual)}:1`} of ${esc(ratio)}:1${met ? ' ✓' : ''}</small>`;
+}
+
 function renderProgram() {
   const el = $('#np-program');
   const sum = program.reduce((a, t) => a + t.goalMin, 0);
@@ -366,7 +377,7 @@ function renderProgram() {
         <td><b>${esc(t.displayName)}</b><small>${esc(t.gotoName !== t.displayName ? t.gotoName : t.name)}${t.filter && t.filter !== 'auto' ? ` · ${esc(t.filter)}` : ''}${t.minAltitude ? ` · ≥${esc(t.minAltitude)}°` : ''}</small>${t.notes ? `<small>${esc(t.notes)}</small>` : ''}</td>
         <td data-label="Priority"><select data-field="priority" aria-label="Priority">${[5, 4, 3, 2, 1].map((p) => `<option value="${p}" ${p === t.priority ? 'selected' : ''}>${p} ${PRIORITIES[p]}</option>`).join('')}</select></td>
         <td data-label="Goal">${goalControlHtml({ mode: t.goalMode, hours: t.goalMin / 60, snr: t.snrGoal ?? (t.snr ? Math.round(t.snr.atGoal) : undefined), label: false, minHours: 0, perSqrtMin: t.snr?.perSqrtMin })}${goalNote(t)}</td>
-        <td data-label="Progress">${progressBar(t)}<small>${esc(dur(t.collectedMin))} of ${esc(dur(t.goalMin))}${t.nights ? ` · ${esc(t.nights)} night${t.nights === 1 ? '' : 's'}` : ''}</small>${snrLine(t)}${seasonLine ? `<small>${esc(seasonLine)}</small>` : ''}</td>
+        <td data-label="Progress">${progressBar(t)}<small>${esc(dur(t.collectedMin))} of ${esc(dur(t.goalMin))}${t.nights ? ` · ${esc(t.nights)} night${t.nights === 1 ? '' : 's'}` : ''}</small>${shoLine(t)}${snrLine(t)}${seasonLine ? `<small>${esc(seasonLine)}</small>` : ''}</td>
         <td data-label="Tonight"><span class="badge ${cls}">${esc(word)}</span><small>${esc(o?.reason ?? '')}</small></td>
         <td><button class="ghost" data-edit="${esc(t.id)}" title="Filter, minimum altitude, notes, keep collecting">Edit</button><button class="ghost" data-toggle="${esc(t.id)}">${t.enabled ? 'Pause' : 'Resume'}</button><button class="ghost" data-remove="${esc(t.id)}" aria-label="Remove ${esc(t.displayName)}">✕</button></td></tr>`;
     })
@@ -381,7 +392,7 @@ function editRow(t) {
   const row = document.createElement('tr');
   row.className = 'np-edit';
   row.innerHTML = `<td colspan="6"><form class="duty-form-row np-edit-form">
-    <label>filter <input name="filter" value="${esc(t.filter ?? 'auto')}" list="np-filters" size="10"></label>
+    <label>filter <input name="filter" value="${esc(t.filter ?? 'auto')}" list="np-program-filters" size="10"></label><datalist id="np-program-filters">${programFilters().map((f) => `<option value="${esc(f)}">`).join('')}</datalist>
     <label>min altitude <input name="minAltitude" type="number" min="0" max="85" value="${esc(t.minAltitude ?? '')}" placeholder="plan's"> °</label>
     <label>not before <input name="notBefore" type="date" value="${esc(t.notBefore ?? '')}"></label>
     <label><input name="keepCollecting" type="checkbox" ${t.keepCollecting ? 'checked' : ''}> keep collecting after the goal</label>

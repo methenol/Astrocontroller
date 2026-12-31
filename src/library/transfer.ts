@@ -4,13 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
 import { errMsg, logger } from '../log.js';
-import { enqueueMosaic, enqueueProcessing } from '../processing/queue.js';
+import { enqueueMosaic, enqueueProcessing, enqueueSho } from '../processing/queue.js';
 import { roiForTarget } from '../processing/roi.js';
+import { shoSessions } from '../processing/sho.js';
+import { targetKey } from '../astro/rest.js';
 import { mosaicProgress, panelOf } from '../night/mosaics.js';
 import { collected } from '../night/progress.js';
 import { deviceLibrary, stillCapturing } from './device-library.js';
-import { startJob, type FailedFile, type Job } from './jobs.js';
-import { isTransferred, sessionLocalDir, librarySessionsLike, filterFromNames, sessionDevice, SESSION_META, type DeviceSession } from './sessions.js';
+import { activeKeys, startJob, type FailedFile, type Job } from './jobs.js';
+import { isTransferred, parseSessionFolder, sessionLocalDir, librarySessionsLike, filterFromNames, sessionDevice, SESSION_META, type DeviceSession } from './sessions.js';
 import { writeFileAtomic } from '../util/fs.js';
 
 export { jobBus, listJobs, getJob, cancelJob, cancelActiveJobs, type Job } from './jobs.js';
@@ -44,6 +46,19 @@ export function missingLights(s: DeviceSession, failed: FailedFile[]): FailedFil
   return failed.filter((f) => lib.isSessionLight(s, f.remote));
 }
 
+/** The key of a session's transfer job: the same session with the same options is one job, however often it is asked for. */
+const TRANSFER_KEY = 'transfer_session:';
+const transferKey = (folder: string, opts: TransferOptions) => `${TRANSFER_KEY}${folder}:${opts.includeSubframes}:${opts.includeCalibration}:${opts.process ?? ''}`;
+
+/** Whether another session of this one's target is still being copied, or waiting to be. */
+function moreToCome(s: DeviceSession): boolean {
+  return activeKeys().some((k) => {
+    if (!k.startsWith(TRANSFER_KEY)) return false;
+    const other = parseSessionFolder(k.slice(TRANSFER_KEY.length).split(':')[0]);
+    return !!other && other.folder !== s.folder && targetKey(other.target) === targetKey(s.target);
+  });
+}
+
 /**
  * Processing in AstroPhoto Studio, queued once every light frame is here (it waits in the local
  * outbox while the server is unreachable); a calibration master that failed to copy does not block it.
@@ -58,6 +73,17 @@ function queueProcessing(s: DeviceSession, failed: FailedFile[], opts: TransferO
     if (!mosaicProgress(mosaic.project, collected(null, { filterOf: () => mosaic.project.filter })).integrated) return `not queued: ${s.target} is a panel of mosaic ${mosaic.project.id}, which still has panels to finish`;
     try {
       return enqueueMosaic(mosaic.project, opts.profile, opts.origin === 'ui' ? 'ui-transfer' : 'transfer');
+    } catch (err) {
+      return `not queued: ${errMsg(err)}`;
+    }
+  }
+  // an SHO target's sessions make one image, of all its nights through both filters, once they are in the ratio wanted
+  const sho = s.camera === 'tele' ? shoSessions(s.target) : null;
+  if (sho) {
+    if (moreToCome(s)) return `not queued yet: more sessions of ${s.target} are being copied, and its SHO is made of all of them`;
+    if (!sho.met) return `not queued: the SHO of ${s.target} is made once its two halves are in the ratio wanted; the library has ${sho.line}`;
+    try {
+      return enqueueSho(s.target, sho, { profile: opts.profile, origin: opts.origin === 'ui' ? 'ui-transfer' : 'transfer', ...roiForTarget(s.target) });
     } catch (err) {
       return `not queued: ${errMsg(err)}`;
     }
@@ -167,8 +193,7 @@ export async function transferSession(folderOrLatest: string, opts: TransferOpti
       return { destination: dest, ...res, processing, cleanup: await deleteCopiedSession(s, dest, res.failed, opts, job.signal) };
     },
     opts.origin,
-    // the same session with the same options is one job, however often it is asked for
-    `transfer_session:${s.folder}:${opts.includeSubframes}:${opts.includeCalibration}:${opts.process ?? ''}`,
+    transferKey(s.folder, opts),
   );
 }
 

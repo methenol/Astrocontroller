@@ -25,6 +25,7 @@ import { OutboxStore, isOpen, type ProcessingItem } from './store.js';
 import { withoutCredentials } from '../util/url.js';
 import { applyStudioReport, manifestFor, type MosaicManifest, type MosaicProject } from '../night/mosaics.js';
 import { SafeEmitter } from '../util/events.js';
+import type { ShoSessions } from './sho.js';
 
 export type { ItemState, ProcessingItem } from './store.js';
 
@@ -57,7 +58,12 @@ const isFitsName = (f: string) => /\.fits?$/i.test(f);
  */
 export const calibrationCamera = (session: string): string => `${/^SEESTAR_RAW_/i.test(session) ? 'seestar_' : ''}${/^(DWARF|SEESTAR)_RAW_WIDE/i.test(session) ? 'cam_1' : 'cam_0'}`;
 const isSub = (f: string) => isFitsName(f) && !/^stacked/i.test(f);
-const sessionKey = (sessions: string[]) => [...sessions].sort().join('|');
+/** Every session an item is made of. */
+const allSessions = (it: Pick<ProcessingItem, 'sessions' | 'sho'>) => [...it.sessions, ...(it.sho?.broadband ?? [])];
+/** Items of the same sessions are the same work, unless only one of them is an SHO of them. */
+const sessionKey = (it: Pick<ProcessingItem, 'sessions' | 'sho'>) => [[...it.sessions].sort().join('|'), ...(it.sho ? [[...it.sho.broadband].sort().join('|')] : [])].join('||');
+/** What a Studio that takes SII from broadband sessions lists among its features; an older one would ignore them and make up the SII. */
+const SII_FEATURE = 'sii_paths';
 
 /** The session's path as the server sees it, when it shares the library. */
 function sharedPath(session: string): string {
@@ -95,6 +101,7 @@ export class ProcessingQueue {
   private again = false;
   private stopped = false;
   private timer: NodeJS.Timeout | null = null;
+  private features: string[] = [];
   private lastReach: { ok: boolean; at: number; version?: string; error?: string } = { ok: false, at: 0 };
   private readonly aborts = new Map<string, AbortController>();
   private idle: Promise<void> = Promise.resolve();
@@ -124,18 +131,20 @@ export class ProcessingQueue {
   }
 
   /** Queue sessions (DWARF_RAW_… folder names in the library; several = one target over several nights). */
-  enqueue(o: { sessions: string[]; target: string; profile?: string; kind?: string; origin?: string; roiCropPercent?: number; roiCropArcmin?: number; mosaic?: MosaicManifest }): ProcessingItem {
+  enqueue(o: { sessions: string[]; target: string; profile?: string; kind?: string; origin?: string; roiCropPercent?: number; roiCropArcmin?: number; mosaic?: MosaicManifest; sho?: ProcessingItem['sho'] }): ProcessingItem {
     if (!config.studio.url) throw new Error('ASTROPHOTO_URL is not set in .env: processing is off');
     const target = o.target.trim();
     if (!target || target.length > MAX_TARGET_CHARS) throw new Error(`the target name must be 1-${MAX_TARGET_CHARS} characters`);
     const sessions = [...new Set(o.sessions)];
     if (!sessions.length) throw new Error('no sessions to process');
-    for (const s of sessions) {
+    const sho = o.sho && { broadband: [...new Set(o.sho.broadband)] };
+    if (sho && !sho.broadband.length) throw new Error('no broadband sessions to take SII from');
+    for (const s of allSessions({ sessions, sho })) {
       if (!isPlainName(s)) throw new Error(`not a session folder name: ${s}`);
       if (!fs.existsSync(path.join(config.paths.library, s))) throw new Error(`session not in the library: ${s}`);
     }
-    const key = sessionKey(sessions);
-    const dup = this.store.items.find((i) => isOpen(i) && sessionKey(i.sessions) === key);
+    const key = sessionKey({ sessions, sho });
+    const dup = this.store.items.find((i) => isOpen(i) && sessionKey(i) === key);
     if (dup) return dup;
     const it: ProcessingItem = {
       id: `proc_${randomUUID()}`,
@@ -147,6 +156,7 @@ export class ProcessingQueue {
       ...(o.roiCropPercent ? { roiCropPercent: o.roiCropPercent } : {}),
       ...(o.roiCropArcmin ? { roiCropArcmin: o.roiCropArcmin } : {}),
       ...(o.mosaic ? { mosaic: o.mosaic } : {}),
+      ...(sho ? { sho } : {}),
       createdAt: Date.now(),
       state: 'waiting',
       generation: 0,
@@ -155,7 +165,7 @@ export class ProcessingQueue {
     };
     this.store.add(it);
     this.changed(it);
-    log.info(`queued processing of ${it.target} (${it.sessions.join(', ')}), profile ${it.profile}`);
+    log.info(`queued processing of ${it.target}${it.sho ? ' as SHO' : ''} (${it.sessions.join(', ')}${it.sho ? `; SII from ${it.sho.broadband.join(', ')}` : ''}), profile ${it.profile}`);
     this.kick();
     return it;
   }
@@ -242,6 +252,7 @@ export class ProcessingQueue {
     try {
       const h = await this.studio.health();
       if (!this.lastReach.ok) log.info(`AstroPhoto Studio reachable (${h.version})`);
+      this.features = h.features ?? [];
       this.lastReach = { ok: true, at: Date.now(), version: h.version };
     } catch (e) {
       if (this.lastReach.ok || !this.lastReach.at) log.warn(errMsg(e));
@@ -282,23 +293,29 @@ export class ProcessingQueue {
 
   /** Whether the server sees every sub of the item's sessions in its library; else the item waits, saying where it looked. */
   private async serverSees(it: ProcessingItem, live: () => void): Promise<boolean> {
-    const total = it.sessions.reduce((a, s) => a + localSubs(s).length, 0);
+    const sessions = allSessions(it);
+    const total = sessions.reduce((a, s) => a + localSubs(s).length, 0);
     let seen: studioApi.ResolveResult | null = null;
     try {
-      seen = await this.studio.resolve({ paths: it.sessions.map(sharedPath) });
+      seen = await this.studio.resolve({ paths: sessions.map(sharedPath) });
     } catch (e) {
       if (!(e instanceof studioApi.StudioError && e.status === 404)) throw e;
     }
     live();
     if (seen?.exists && seen.n_fits >= total) return true;
-    const message = `waiting: the server does not see the session (${seen?.n_fits ?? 0} of ${total} subs at ${it.sessions.map(sharedPath).join(', ')} in its library); check ASTROPHOTO_LIBRARY_PATH`;
-    if (it.message !== message) log.warn(`${it.target}: ${message}`);
-    it.message = message;
-    this.changed(it);
+    this.waits(it, `waiting: the server does not see the session (${seen?.n_fits ?? 0} of ${total} subs at ${sessions.map(sharedPath).join(', ')} in its library); check ASTROPHOTO_LIBRARY_PATH`);
     return false;
   }
 
+  /** The item stays in the outbox, and says why. */
+  private waits(it: ProcessingItem, message: string): void {
+    if (it.message !== message) log.warn(`${it.target}: ${message}`);
+    it.message = message;
+    this.changed(it);
+  }
+
   private async send(it: ProcessingItem, live: () => void): Promise<void> {
+    if (it.sho && !this.features.includes(SII_FEATURE)) return this.waits(it, 'waiting: this AstroPhoto Studio cannot take SII from broadband sessions yet; update it');
     if (!(await this.serverSees(it, live))) return;
     it.access = 'shared';
     const sp = config.studio.stackParams;
@@ -323,7 +340,8 @@ export class ProcessingQueue {
           ...common,
           paths: it.sessions.map(where),
           kind: it.kind,
-          label: it.sessions.length > 1 ? `${it.target} (${it.sessions.length} sessions)` : it.target,
+          label: `${it.target}${it.sho ? ' SHO' : ''}${allSessions(it).length > 1 ? ` (${allSessions(it).length} sessions)` : ''}`,
+          ...(it.sho ? { sii_paths: it.sho.broadband.map(where), params: { ...config.studio.params, palette: 'sho' } } : {}),
           ...(it.roiCropPercent ? { roi_crop_percent: it.roiCropPercent } : {}),
           ...(it.roiCropArcmin ? { roi_crop_arcmin: it.roiCropArcmin } : {}),
         });
@@ -459,6 +477,11 @@ export function enqueueMosaic(project: MosaicProject, profile?: string, origin?:
   const mosaic = manifestFor(project);
   const sessions = mosaic.panels.flatMap((p) => p.sessions);
   return outbox.enqueue({ sessions, target: project.displayName, profile, origin: origin ?? 'agent', kind: 'mosaic', mosaic });
+}
+
+/** Send a target's SHO to Studio: the dual-band sessions, and the broadband ones it measures SII from (it stacks both). */
+export function enqueueSho(target: string, s: Pick<ShoSessions, 'sessions'>, o: { profile?: string; origin?: string; roiCropPercent?: number; roiCropArcmin?: number } = {}): ProcessingItem {
+  return outbox.enqueue({ ...o, target, sessions: s.sessions.narrowband, sho: { broadband: s.sessions.broadband } });
 }
 export const cancelItem = (id: string) => outbox.cancel(id);
 export const retryItem = (id: string) => outbox.retry(id);

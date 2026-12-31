@@ -29,6 +29,7 @@ import { isTransferred, parseSessionFolder, sessionLocalDir } from '../../librar
 import { analyze, brightStarFlux, decode, profileOf, roundMin, type FloatImage } from '../../media/images.js';
 import { resolveLocalPath } from '../../media/image/load.js';
 import type { NightServices } from '../../night/index.js';
+import { isSho, shoPlan } from '../../night/sho.js';
 import { frameTime, recordReading } from '../../telemetry/collection.js';
 import { median } from '../../util/stats.js';
 import { timeArg } from '../../mcp/tools/night.js';
@@ -179,7 +180,7 @@ export function sensorLine(rig: Rig, gain: number) {
 }
 
 /** The window to plan: the target's next block tonight, else what was asked, else the rest of tonight's darkness. */
-export async function windowFor(ctx: AcquisitionContext, name: string, from?: string, until?: string): Promise<{ from: Date; to: Date; usableMin?: number; why: string }> {
+export async function windowFor(ctx: AcquisitionContext, name: string, from?: string, until?: string): Promise<{ from: Date; to: Date; usableMin?: number; why: string; filter?: string }> {
   const site = ctx.site();
   const now = new Date();
   const w = sky.nightWindow(site, now);
@@ -196,7 +197,7 @@ export async function windowFor(ctx: AcquisitionContext, name: string, from?: st
   const block = plan?.blocks.find((b) => b.kind === 'target' && !b.past && b.target?.key === key && b.end > now.getTime());
   if (block) {
     const start = Math.max(block.start, now.getTime());
-    return { from: new Date(start), to: new Date(block.end), usableMin: Math.max(0, (block.end - start) / 60e3 - (start === block.start ? block.overheadMin : 0)), why: `its night-plan block` };
+    return { from: new Date(start), to: new Date(block.end), usableMin: Math.max(0, (block.end - start) / 60e3 - (start === block.start ? block.overheadMin : 0)), why: `its night-plan block`, filter: block.target?.filter };
   }
   const start = Math.max(now.getTime(), w.darkStart?.getTime() ?? now.getTime());
   const end = w.darkEnd?.getTime() ?? start + 8 * 3600e3;
@@ -257,16 +258,20 @@ export async function targetOfSubs(ctx: AcquisitionContext, frames: Array<{ name
   return v?.block?.target?.name;
 }
 
-/** What the quality engine is solved from for a target: its window, conditions and program filter. */
-export async function qualityInputs(ctx: AcquisitionContext, facts: Awaited<ReturnType<FactsSource>>, name: string) {
+/**
+ * What the quality engine is solved from for a target: its window, conditions and program filter. An
+ * SHO target is measured through one of its two filters at a time: `through`, else its block's.
+ */
+export async function qualityInputs(ctx: AcquisitionContext, facts: Awaited<ReturnType<FactsSource>>, name: string, through?: string) {
   const info = targetInfo(name);
   const program = findProgramTarget(name);
   const win = await windowFor(ctx, name);
+  const filterMode = isSho(program?.filter) ? (through ?? win.filter ?? shoPlan()?.narrowband) : program?.filter;
   const site = ctx.site();
   const conditions = await weather.conditionsAt(site, config.observer.timezone);
   const solve = (): QualityResult =>
-    qualityFor({ facts, site, target: info, from: win.from, to: win.to, usableMin: win.usableMin, conditions, filterMode: program?.filter, journal: ctx.night?.journal, cloudFloor: loadSettings().weatherMinScore });
-  return { info, program, win, site, conditions, solve };
+    qualityFor({ facts, site, target: info, from: win.from, to: win.to, usableMin: win.usableMin, conditions, filterMode, journal: ctx.night?.journal, cloudFloor: loadSettings().weatherMinScore });
+  return { info, program, filterMode, win, site, conditions, solve };
 }
 
 interface MeasuredOnTarget {
@@ -283,10 +288,10 @@ interface MeasuredOnTarget {
  * rules of check and sub_length see the read noise only; on a measured target this outranks them
  * (2026-11-29, S30 Pro on NGC 1499: check said LENGTHEN all night against 20 s measured best).
  */
-export async function measuredOnTarget(ctx: AcquisitionContext, facts: Awaited<ReturnType<FactsSource>>, name: string | undefined): Promise<MeasuredOnTarget | null> {
+export async function measuredOnTarget(ctx: AcquisitionContext, facts: Awaited<ReturnType<FactsSource>>, name: string | undefined, through?: string): Promise<MeasuredOnTarget | null> {
   if (!name) return null;
   try {
-    const { info, solve } = await qualityInputs(ctx, facts, name);
+    const { info, solve } = await qualityInputs(ctx, facts, name, through);
     const q = solve();
     if (!q.answer.settings) return null;
     return {
@@ -537,7 +542,7 @@ export async function measureSubs(ctx: AcquisitionContext, action: 'sky' | 'chec
   // the sub length on a measured target is the quality engine's (SNR per hour with the stars,
   // overhead and drops counted); the swamp rule below sees the read noise alone and only
   // speaks for a target nothing was measured on
-  const onTarget = await measuredOnTarget(ctx, facts, onto);
+  const onTarget = await measuredOnTarget(ctx, facts, onto, filter.name);
   const m = onTarget?.settings;
   const call = measuredCall(m, { filter: filter.name, gain, subS }, rig.gainSettable, onTarget?.top);
   const engineLine = onTarget ? `the quality engine measured ${onTarget.target} (${onTarget.status}, near-ties to the shorter sub): ${onTarget.top.slice(0, 4).map((t) => `${t.filter}/${t.subS}s ${t.relative}`).join(', ')}` : '';

@@ -220,7 +220,7 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
               : `no offered sub reaches ${wanted} (~${Math.round(res.minSubS)}s needed, ${longest}s the longest): take the longest the mount holds and accept ×${r2(efficiencyOf(Math.sqrt(res.swamp * (longest / subS)), 1).extraIntegration)} integration`;
       // on a target the quality engine measured, its sub is the one to collect with: this swamp
       // figure is the read-noise side alone (no trailing, overhead or drops)
-      const onTarget = await measuredOnTarget(ctx, facts, await targetOfSubs(ctx, frames));
+      const onTarget = await measuredOnTarget(ctx, facts, await targetOfSubs(ctx, frames), filter.name);
       const m = onTarget?.settings;
       const call = measuredCall(m, { filter: filter.name, gain, subS }, rig.gainSettable, onTarget?.top);
       // sub_length never decides the running stack's sub: check's KEEP/CHANGE does (2026-11-30: its
@@ -302,11 +302,11 @@ export function registerAcquisitionTools(tool: ToolFn, ctx: AcquisitionContext):
       if (a.action === 'show') return text({ device: devKey, target: key, staleAfterDays: VALID_DAYS, samples: qualitySamples(devKey, key).slice(-40) });
       if (a.action === 'forget') return text({ forgot: forgetQuality(devKey, key) });
 
-      const { info, program, win, site, conditions, solve } = await qualityInputs(ctx, facts, name);
+      const { info, filterMode, win, site, conditions, solve } = await qualityInputs(ctx, facts, name);
       const summary = (q: QualityResult) => ({
         target: info.displayName ?? info.name,
         window: `${hm(win.from)}–${hm(win.to)} (${win.why})`,
-        filterMode: program?.filter ?? 'auto (not in the program)',
+        filterMode: filterMode ?? 'auto (not in the program)',
         status: q.answer.status,
         settings: q.answer.settings ? { ...q.answer.settings, source: 'measured on this target', apply: q.measured?.apply } : { ...q.model.settings, source: 'model (not measured yet)', apply: q.model.apply },
         why: q.answer.why,

@@ -13,8 +13,9 @@ import { errMsg, logger } from '../log.js';
 import { estop } from '../safety/estop.js';
 import { SafeEmitter } from '../util/events.js';
 import { writeFileAtomic } from '../util/fs.js';
+import { sameFilter } from '../astro/acquisition/devices.js';
 import type { PlanAction, SessionChecks } from '../night/service.js';
-import { decide, freshMemory, holdMinutes, newRun, reduce, START_SHOWS_MS, type Memory, type Outcome, type RoofView, type Situation, type Step } from './decide.js';
+import { decide, freshMemory, holdMinutes, isStartedBefore, newRun, reduce, START_SHOWS_MS, type Memory, type Outcome, type RoofView, type Situation, type Step } from './decide.js';
 import type { GotoSpec, Look, OperatorDevice, SubStats } from './device.js';
 import { loadPolicy, type Facts, type Policy, type Rule } from './policy.js';
 import { evaluateRules, type RuleStates } from './rules.js';
@@ -440,7 +441,9 @@ export class Autopilot extends SafeEmitter {
           const begun = await this.d.quality.begin(run.settings.name ?? run.goto.name, run.settings.measure === 'refresh');
           if (begun) return { out: { ok: true, quality: { status: 'running', settings: null } }, line: 'measuring' };
         }
-        const q = this.d.quality.view(run.key) ?? { status: 'done' as const, settings: null };
+        const last = this.d.quality.view(run.key) ?? { status: 'done' as const, settings: null };
+        // the last measurement may have been the other filter's of an SHO target
+        const q = run.leg && last.settings && !sameFilter(last.settings.filter, run.settings.filter) ? { ...last, settings: null } : last;
         return { out: { ok: true, quality: q }, line: q.settings ? `collect with ${q.settings.filter} gain ${q.settings.gain} ${q.settings.subS}s` : `${q.status}: the plan's settings stand` };
       }
       case 'dark':
@@ -462,7 +465,7 @@ export class Autopilot extends SafeEmitter {
         if (!a || (a.kind !== 'stay' && a.kind !== 'target')) throw new Error('nothing to adopt');
         const r = newRun(a.target, s.panel?.goto, s.panel?.until ?? null);
         // begun just before a restart: its settings are the ones it was started with, and its first subs are still to be checked
-        const begun = this.memory.startedBefore?.key === r.key ? this.memory.startedBefore : null;
+        const begun = isStartedBefore(this.memory.startedBefore, a.target) ? this.memory.startedBefore : null;
         if (begun) r.settings = begun.settings;
         return { out: { ok: true, run: { ...r, at: 'collect', focused: true, firstChecked: !begun, startedAt: this.now(), lastSampleAt: null } }, line: 'the running stack is kept' };
       }

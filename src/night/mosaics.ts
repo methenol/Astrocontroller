@@ -19,6 +19,7 @@ import { sameFilter } from '../astro/acquisition/devices.js';
 import { allLibrarySessions, sessionFilter } from '../library/sessions.js';
 import type { Collected } from './progress.js';
 import { effectiveSwitch, type PlanSettings, type ProgramTarget } from './program.js';
+import { isSho } from './sho.js';
 
 const log = logger('mosaic');
 
@@ -195,9 +196,9 @@ export function ensureProject(t: ProgramTarget, c: PlanContext, today: string): 
   return p;
 }
 
-/** The project in force for a program target, by the owner's settings (global, then the target's own). */
-export function isMosaicOn(t: Pick<ProgramTarget, 'mosaic'>, settings: Pick<PlanSettings, 'mosaicEnabled'>): boolean {
-  return effectiveSwitch(settings.mosaicEnabled, t.mosaic);
+/** The project in force for a program target, by the owner's settings (global, then the target's own). A panel counts one filter, so an SHO target is one frame. */
+export function isMosaicOn(t: Pick<ProgramTarget, 'mosaic'> & { filter?: string }, settings: Pick<PlanSettings, 'mosaicEnabled'>): boolean {
+  return !isSho(t.filter) && effectiveSwitch(settings.mosaicEnabled, t.mosaic);
 }
 
 export function replaceProject(p: MosaicProject): void {

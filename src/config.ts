@@ -166,6 +166,11 @@ export const config = {
   skySqm: env.optNum('PLAN_SKY_SQM', S.PLAN_SKY_SQM),
   /** the swamp factor a sub should reach: sky noise² over read noise² (Deep Sky Detail's calculator recommends 10; 3–5 is the lenient school) */
   swampFactor: env.num('PLAN_SWAMP_FACTOR', S.PLAN_SWAMP_FACTOR.default, S.PLAN_SWAMP_FACTOR),
+  /** SHO from broadband (night/sho.ts): "SHO" as a program target's filter, and its broadband : narrowband integration */
+  sho: {
+   enabled: env.bool('SHO_FROM_BROADBAND', false),
+   ratio: env.num('PLAN_SHO_RATIO', S.PLAN_SHO_RATIO.default, S.PLAN_SHO_RATIO),
+  },
   },
   llm: {
     baseUrl: env.url('LLM_BASE_URL', 'http://localhost:8000/v1'),

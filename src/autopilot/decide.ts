@@ -55,6 +55,8 @@ export type Acquire = 'goto' | 'look' | 'focus' | 'autofocus' | 'sweep' | 'quali
 
 export interface TargetRun {
   key: string;
+  /** the half of an SHO target this is: through the other filter it is another run */
+  leg?: ActionTarget['leg'];
   /** what the scope goes to: the target, or a mosaic's panel */
   goto: GotoSpec;
   displayName: string;
@@ -181,8 +183,11 @@ export type Step =
 const sameTarget = (a: string | null, b: string) => !!a && a.replace(/\s+/g, '').toLowerCase() === b.replace(/\s+/g, '').toLowerCase();
 
 export function newRun(t: ActionTarget, goto: GotoSpec = { name: t.gotoName }, panelUntil: number | null = null): TargetRun {
-  return { key: t.key, goto, displayName: t.displayName, settings: t.settings, at: 'goto', sweepCenter: null, recentres: 0, sweeps: 0, focused: false, failures: 0, recovered: false, hiddenSince: null, hiddenVerdict: null, lookAgainAt: null, startedAt: null, firstChecked: false, shortened: false, trailing: 0, retracked: false, shortStacks: 0, native: t.mosaic?.execution === 'native' ? t.mosaic.projectId : null, lastSampleAt: null, gone: 0, goneLooked: false, panelUntil };
+  return { key: t.key, leg: t.leg, goto, displayName: t.displayName, settings: t.settings, at: 'goto', sweepCenter: null, recentres: 0, sweeps: 0, focused: false, failures: 0, recovered: false, hiddenSince: null, hiddenVerdict: null, lookAgainAt: null, startedAt: null, firstChecked: false, shortened: false, trailing: 0, retracked: false, shortStacks: 0, native: t.mosaic?.execution === 'native' ? t.mosaic.projectId : null, lastSampleAt: null, gone: 0, goneLooked: false, panelUntil };
 }
+
+/** Whether the stack started just before a restart is the one this target wants (an SHO target's through the same filter). */
+export const isStartedBefore = (b: Memory['startedBefore'], t: ActionTarget): boolean => b?.key === t.key && (!t.leg || b.settings.filter === t.settings.filter);
 
 export function decide(s: Situation, m: Memory): Step {
   const { snap, policy, now } = s;
@@ -225,11 +230,11 @@ export function decide(s: Situation, m: Memory): Step {
 
   // --- a stack found running on the plan's own target (a restart, a hand-over) is kept, not begun again
   if (snap.stacking && !m.target) {
-    if (a.kind === 'stay' || (a.kind === 'target' && sameTarget(snap.target, a.target.gotoName))) return { do: 'adopt', why: `already stacking ${snap.target}` };
+    if (a.kind === 'stay' || (a.kind === 'target' && sameTarget(snap.target, a.target.gotoName) && !(a.target.leg && a.leaving))) return { do: 'adopt', why: `already stacking ${snap.target}` };
     return { do: 'stop', then: 'leave', why: `stacking ${snap.target ?? 'something'} the plan does not have now` };
   }
   const begun = m.startedBefore;
-  if (begun && !m.target && now < begun.until && (a.kind === 'target' || a.kind === 'stay') && a.target.key === begun.key) return { do: 'idle', why: `the stack of ${a.target.displayName} was started just before the restart: waiting for it to show`, until: begun.until };
+  if (begun && !m.target && now < begun.until && (a.kind === 'target' || a.kind === 'stay') && isStartedBefore(begun, a.target)) return { do: 'idle', why: `the stack of ${a.target.displayName} was started just before the restart: waiting for it to show`, until: begun.until };
   if (!m.prepared) return { do: 'prepare', why: 'getting the scope ready' };
   if (a.kind === 'wait') {
     if (snap.stacking) return { do: 'stop', then: 'leave', why: 'the plan has no target now' };
@@ -258,9 +263,10 @@ export function decide(s: Situation, m: Memory): Step {
   const wanted: GotoSpec = s.panel && !s.panel.complete ? s.panel.goto : { name: t.gotoName };
   if (t.mosaic?.execution === 'panels' && !s.panel) return { do: 'idle', why: `no panel of ${t.displayName} known yet` };
   if (s.panel?.complete) return { do: 'hold', key: t.key, cause: 'other', skip: true, why: 'every panel has its integration' };
-  if (!run || run.key !== t.key || run.goto.name !== wanted.name) {
-    if (snap.stacking) return { do: 'stop', then: 'leave', why: `the plan moved on to ${wanted.name}` };
-    return { do: 'goto', goto: wanted, settings: t.settings, run: newRun(t, wanted, s.panel?.until ?? null), why: `the plan has ${wanted.name} now` };
+  if (!run || run.key !== t.key || run.leg !== t.leg || run.goto.name !== wanted.name) {
+    const what = `${wanted.name}${t.leg && t.settings.filter ? ` through ${t.settings.filter}` : ''}`;
+    if (snap.stacking) return { do: 'stop', then: 'leave', why: `the plan moved on to ${what}` };
+    return { do: 'goto', goto: wanted, settings: t.settings, run: newRun(t, wanted, s.panel?.until ?? null), why: `the plan has ${what} now` };
   }
   if (run.failures >= MAX_STEP_FAILURES && run.hiddenSince === null && REBOOT_CURES.has(run.at) && m.reboots === 0 && policy.steps.reboot && s.can?.reboot) return { do: 'reboot', why: `${run.at} still fails after the recovery` };
   if (run.failures >= MAX_STEP_FAILURES) {
@@ -562,7 +568,7 @@ function afterCheck(run: TargetRun, calls: CheckCall[], first: boolean, rejectin
     // a longer sub in wind only gives each gust more to spoil
     const c = has('SHORTEN') ?? has('CHANGE') ?? (weather?.windy ? undefined : has('LENGTHEN'));
     if (c?.subS !== undefined && c.subS !== run.settings.subS) {
-      return { at: 'start', settings: { ...run.settings, subS: c.subS, ...(c.filter ? { filter: c.filter } : {}), ...(c.gain !== undefined && !run.settings.gainFixed ? { gain: c.gain } : {}) } };
+      return { at: 'start', settings: { ...run.settings, subS: c.subS, ...(c.filter && !run.leg ? { filter: c.filter } : {}), ...(c.gain !== undefined && !run.settings.gainFixed ? { gain: c.gain } : {}) } };
     }
     return {};
   }

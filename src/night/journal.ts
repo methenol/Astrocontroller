@@ -81,6 +81,11 @@ export interface SessionStats {
    */
   priorStacks?: { stacked: number; rejected: number; integrationS: number };
   /**
+   * Seconds of integrationS that earlier stacks took through another filter than `filter` (an SHO
+   * target goes from one to the other in one visit), by that filter's name.
+   */
+  otherFilters?: Record<string, number>;
+  /**
    * The scope's own counters when the running stack began, when they did not start from zero: the
    * Seestar carries its count on when a stack on the same target is stopped and started again (a
    * refocus), and a scope may still show the last stack's count when the next begins. Only what the

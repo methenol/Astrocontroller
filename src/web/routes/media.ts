@@ -1,5 +1,6 @@
 /** Live snapshots, the SD-card album, the library, transfers, processing and agent captures. */
 import { roiForTarget } from '../../processing/roi.js';
+import { shoSessions } from '../../processing/sho.js';
 import { estop } from '../../safety/estop.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -312,6 +313,12 @@ export function mediaRoutes({ scope }: WebContext, thumbs: ThumbCache): Router {
     '/processing',
     route(async (req) => {
       const b = body(req, ProcessBody);
+      // a whole target asked for in SHO: the SHO of it, in whatever ratio there is (it was asked for by hand)
+      const sho = b.target && !b.session && !b.sessions?.length && b.camera !== 'wide' ? shoSessions(b.target) : null;
+      if (sho) {
+        if (!sho.sessions.narrowband.length || !sho.sessions.broadband.length) throw badRequest(`the SHO of ${b.target} needs sessions through both filters; the library has ${sho.line}`);
+        return processing.enqueueSho(b.target!, sho, { profile: b.profile || undefined, origin: 'ui', ...roiForTarget(b.target!) });
+      }
       const sessions = [...new Set([...(b.sessions ?? []), ...(b.session ? [b.session] : []), ...(b.target ? targetSessions(b.target, b.camera) : [])].filter(Boolean))];
       if (!sessions.length) throw badRequest('give session(s) or a target with sessions in the library');
       const target = b.target ?? library.parseSessionFolder(sessions[0])?.target ?? sessions[0];

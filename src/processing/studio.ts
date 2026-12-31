@@ -135,7 +135,7 @@ async function call<T>(method: string, apiPath: string, body?: unknown, timeoutM
 const query = (q: Record<string, string | number | undefined>) =>
   new URLSearchParams(Object.entries(q).filter((e): e is [string, string | number] => e[1] !== undefined).map(([k, v]) => [k, String(v)])).toString();
 
-export const health = () => call<{ ok: boolean; version: string; busy: boolean; queued: number }>('GET', '/api/v1/health', undefined, HEALTH_TIMEOUT_MS);
+export const health = () => call<{ ok: boolean; version: string; busy: boolean; queued: number; features?: string[] }>('GET', '/api/v1/health', undefined, HEALTH_TIMEOUT_MS);
 export const info = () => call<StudioInfo>('GET', '/api/v1', undefined, INFO_TIMEOUT_MS);
 export const resolve = (body: { paths: string[] }) => call<ResolveResult>('POST', '/api/v1/datasets/resolve', body);
 export const submit = (body: Record<string, unknown>) => call<StudioJob & { dataset_info?: ResolveResult }>('POST', '/api/v1/jobs', body, SUBMIT_TIMEOUT_MS);

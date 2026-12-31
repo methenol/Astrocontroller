@@ -32,18 +32,19 @@ import * as weather from '../astro/weather.js';
 import { findObject, displayName, gotoLabel } from '../astro/catalog.js';
 import { planNight, chooseGlass, framing } from '../astro/planner.js';
 import { subPlan } from '../astro/exposure.js';
-import { classifyFilter, moonlitKeep, detectFor, seeingSensitivity } from '../astro/detect.js';
+import { classifyFilter, moonlitKeep, siiMoonlitKeep, detectFor, seeingSensitivity } from '../astro/detect.js';
 import { horizonFor, type Horizon } from '../astro/horizon.js';
 import { clearsAt } from '../astro/sightings.js';
 import { targetKey, loadRest, restSettings, restState } from '../astro/rest.js';
 import type { HourConditions } from '../astro/weather.js';
 import { addTarget, loadProgram, loadSettings, setEstimatedGoal, type PlanSettings, type ProgramTarget } from './program.js';
 import { nightWorth } from '../astro/acquisition/readings.js';
-import { generalGoalMin, goalDevice, goalForSnr, noteRigFacts, snrAfter, snrLevel, snrRate } from '../astro/acquisition/snr-goal.js';
+import { generalGoalMin, goalDevice, goalForSnr, noteRigFacts, snrAfter, snrLevel, snrRate, SNR_GOAL_CAP_MIN } from '../astro/acquisition/snr-goal.js';
 import { planWindow, nightKey, journalNight, hm, dur, type PlanWindow } from './clock.js';
 import { buildCalendar, type CalendarOptions } from './calendar.js';
 import { solveNight, alternatesAt, rankCandidates, quadrantOf, SLOT_MIN, type Block, type BlockTarget, type Candidate, type Hold, type HoldBy, type Quadrant, type Solved, type Alternate, type SolveInput, type TargetAdvice } from './solver.js';
-import { collected, learn, towardGoal, type Learned } from './progress.js';
+import { cappedByLeg, collected, learn, towardGoal, type Collected, type Learned } from './progress.js';
+import { isSho, legOfFilter, shoGoals, shoPlan, shoProblem, shoRatio, type ShoLeg } from './sho.js';
 import { loadCollectingFilters, recordCollectingFilters } from './collecting-filter.js';
 import { qualityFor, targetFilter, targetInfo, type TargetFilter as OwnFilter, type FactsSource, type LiveFacts } from '../astro/acquisition/index.js';
 import { pointsDurationS } from '../astro/acquisition/quality.js';
@@ -121,7 +122,7 @@ interface NightFile {
   plan: PlannedNight | null;
   holds: Hold[];
   /** the target being worked, and until when it stays */
-  lock?: { key: string; until: number } | null;
+  lock?: { key: string; until: number; leg?: ShoLeg } | null;
 }
 
 /**
@@ -130,18 +131,40 @@ interface NightFile {
  * filter the quality engine measured for it (collecting-filter.ts: subs through different filters
  * do not stack together), every filter until it is measured; a filler counts every filter.
  */
-/** The filter a program target is collected through: the owner's, else the quality engine's measured one, else "auto" (not measured yet). */
+/** The filter a program target is collected through: the owner's, else the quality engine's measured one, else "auto" (not measured yet). An SHO target's is its narrowband one, which its SNR is about. */
 function collectingFilter(t: Pick<ProgramTarget, 'name' | 'filter'>, measured = loadCollectingFilters()): string | undefined {
+  if (isSho(t.filter)) return shoPlan()?.narrowband;
   if (t.filter && t.filter !== 'auto') return t.filter;
   return measured[targetKey(t.name)]?.filter ?? t.filter;
 }
 
+/** How many minutes an SHO target takes for each one its narrowband half needs. */
+const shoTimes = (t: Pick<ProgramTarget, 'filter'>): number => {
+  const plan = isSho(t.filter) ? shoPlan() : null;
+  return plan ? 1 + plan.ratio : 1;
+};
+
+/** A program target's goal in minutes for an SNR (an SHO target's is asked of its narrowband half, and the broadband comes with it). */
+function snrGoalMin(site: sky.Site, t: ProgramTarget): number | null {
+  const g = goalForSnr(site, t, t.snrGoal!, collectingFilter(t));
+  return g ? Math.min(SNR_GOAL_CAP_MIN, Math.round(g.goalMin * shoTimes(t))) : null;
+}
+
 function programProgress(journal: Journal | null, now: number): ReturnType<typeof collected> {
-  const filters = new Map<string, string>();
+  const filters = new Map<string, string | readonly string[]>();
   const measured = loadCollectingFilters();
+  const plan = shoPlan();
+  const shoGoalOf = new Map<string, number>();
   for (const t of loadProgram()) {
     const key = targetKey(t.name);
     if (filters.has(key)) continue;
+    if (isSho(t.filter)) {
+      if (plan) {
+        filters.set(key, [plan.narrowband, plan.broadband]);
+        shoGoalOf.set(key, t.goalMin);
+      }
+      continue;
+    }
     const f = collectingFilter(t, measured);
     if (f && f !== 'auto') filters.set(key, f);
   }
@@ -153,7 +176,13 @@ function programProgress(journal: Journal | null, now: number): ReturnType<typeo
   }
   const device = goalDevice();
   const worthOf = device ? (key: string, filter?: string) => nightWorth(device, key, journalNight, filter ? (f) => sameFilter(f, filter) : undefined) : undefined;
-  return collected(journal, { filterOf: (key) => filters.get(key), tonight: journalNight(now), worthOf });
+  const progress = collected(journal, { filterOf: (key) => filters.get(key), tonight: journalNight(now), worthOf });
+  for (const [key, goalMin] of shoGoalOf) {
+    const c = progress.get(key);
+    const goals = shoGoals(goalMin, plan!.ratio);
+    if (c) progress.set(key, cappedByLeg(c, [{ filter: plan!.narrowband, goalMin: goals.narrowband }, { filter: plan!.broadband, goalMin: goals.broadband }]));
+  }
+  return progress;
 }
 
 /** The catalog filter of fillers and suggestions (unset fields: the plan settings'). */
@@ -183,6 +212,8 @@ export interface ActionTarget {
   name: string;
   gotoName: string;
   displayName: string;
+  /** the half of an SHO target it is about: the same target through the other filter is another job */
+  leg?: ShoLeg;
   /** what to collect with, and whether it must be measured first */
   settings: TargetSettings;
   /** worked panel by panel, or by the firmware's own mosaic */
@@ -265,6 +296,35 @@ export interface ProgramSnr {
   filter: string;
   basis: string;
 }
+
+/** What an SHO target has through each of its two filters, against the ratio wanted. */
+export interface ProgramSho {
+  ratio: number;
+  /** broadband over narrowband as collected, null without narrowband yet */
+  actual: number | null;
+  /** close enough to the ratio to make the SHO */
+  met: boolean;
+  /** narrowband first */
+  legs: Array<{ leg: ShoLeg; filter: string; goalMin: number; collectedMin: number }>;
+}
+
+function shoView(t: Pick<ProgramTarget, 'filter' | 'goalMin'>, c: Collected | undefined): ProgramSho | null {
+  const plan = isSho(t.filter) ? shoPlan() : null;
+  if (!plan) return null;
+  const goals = shoGoals(t.goalMin, plan.ratio);
+  const legs = (['narrowband', 'broadband'] as const).map((leg) => ({ leg, filter: plan[leg], goalMin: goals[leg], collectedMin: c?.byFilter?.[plan[leg]]?.totalMin ?? 0 }));
+  const r = shoRatio(plan, { narrowband: legs[0].collectedMin, broadband: legs[1].collectedMin });
+  return { ratio: plan.ratio, actual: r.actual === null ? null : Math.round(r.actual * 10) / 10, met: r.met, legs };
+}
+
+/** A target block by name, with its filter where the target has two. */
+const blockLabel = (b: Block): string => `${b.target!.displayName}${b.target!.leg ? ` through ${b.target!.filter}` : ''}`;
+
+/** Whether the session's stack is running. */
+const stackOpen = (s: JournalSession): boolean => {
+  const last = [...s.marks].reverse().find((m) => m.kind === 'stack-start' || m.kind === 'stack-end');
+  return last?.kind === 'stack-start';
+};
 
 export class PlanService extends SafeEmitter {
   private lastFacts: Awaited<ReturnType<PlanService['facts']>> = null;
@@ -479,7 +539,11 @@ export class PlanService extends SafeEmitter {
         excluded.push({ ...row, status: 'waiting', reason: `waits until ${t.notBefore}` });
         continue;
       }
-      list.push({ ...this.programCandidate(t, key, got, glassFilters, moonIllum, filters.get(key)), ...(project ? { mosaic: { projectId: project.id, panels: project.panels.length, execution: project.execution } } : {}) });
+      if (isSho(t.filter) && !shoPlan()) {
+        excluded.push({ ...row, status: 'waiting', reason: shoProblem() ?? 'SHO cannot be collected' });
+        continue;
+      }
+      list.push({ ...this.programCandidate(t, key, got, glassFilters, moonIllum, filters.get(key), prog), ...(project ? { mosaic: { projectId: project.id, panels: project.panels.length, execution: project.execution } } : {}) });
     }
     if (settings.fillers) {
       try {
@@ -676,7 +740,7 @@ export class PlanService extends SafeEmitter {
     if (!o) return undefined;
     const defaults = planDefaults();
     const usableMin = Math.max(0, (b.end - b.start) / 60e3 - b.overheadMin);
-    const acquisition = facts ? this.acquisition(t, b, usableMin, conditions, facts, progress?.get(t.key)?.totalMin ?? 0) : null;
+    const acquisition = facts ? this.acquisition(t, b, usableMin, conditions, facts, (t.leg && t.filter ? progress?.get(t.key)?.byFilter?.[t.filter] : progress?.get(t.key))?.totalMin ?? 0) : null;
     // the capture settings' filter is the one the block is shot through (unless the owner fixed one)
     if (acquisition) t.filter = acquisition.filter;
     const d = detectFor(o, { bortle: defaults.bortle, filter: t.filter });
@@ -701,7 +765,7 @@ export class PlanService extends SafeEmitter {
   private acquisition(t: BlockTarget, b: Block, usableMin: number, conditions: ((t: Date) => HourConditions | undefined) | null, facts: Awaited<ReturnType<FactsSource>>, got: number): NonNullable<TargetAdvice['acquisition']> | null {
     try {
       const program = t.programId ? loadProgram().find((p) => p.id === t.programId) : undefined;
-      const owned = program?.filter && program.filter !== 'auto' ? program.filter : undefined;
+      const owned = t.leg ? t.filter : program?.filter && program.filter !== 'auto' ? program.filter : undefined;
       const q = qualityFor({ facts, site: this.site(), target: targetInfo(t.name), from: new Date(b.start), to: new Date(b.end), usableMin, conditions, filterMode: owned ?? 'auto', collectedMin: Math.round(got), journal: this.d.journal, cloudFloor: loadSettings().weatherMinScore, now: this.now() });
       const rec = q.measured ?? q.model;
       const a = q.answer;
@@ -761,9 +825,9 @@ export class PlanService extends SafeEmitter {
     let changed = 0;
     for (const t of loadProgram()) {
       if (t.goalMode !== 'snr' || t.snrGoal === undefined) continue;
-      const g = goalForSnr(site, t, t.snrGoal, collectingFilter(t));
-      if (g && g.goalMin !== t.goalMin) {
-        setEstimatedGoal(t.id, g.goalMin);
+      const min = snrGoalMin(site, t);
+      if (min && min !== t.goalMin) {
+        setEstimatedGoal(t.id, min);
         changed++;
       }
     }
@@ -780,13 +844,14 @@ export class PlanService extends SafeEmitter {
       return t;
     }
     noteRigFacts(this.lastFacts ?? (await this.facts()));
-    const g = goalForSnr(site, t, t.snrGoal, collectingFilter(t));
-    return (g && setEstimatedGoal(t.id, g.goalMin)) || t;
+    const min = snrGoalMin(site, t);
+    return (min && setEstimatedGoal(t.id, min)) || t;
   }
 
-  private programCandidate(t: ProgramTarget, key: string, got: number, glassFilters: string[], moonIllum: number, own?: string): Candidate {
+  private programCandidate(t: ProgramTarget, key: string, got: number, glassFilters: string[], moonIllum: number, own?: string, prog?: Collected): Candidate {
     const o = findObject(t.name);
-    let filter = t.filter && t.filter !== 'auto' ? t.filter : own;
+    const plan = isSho(t.filter) ? shoPlan() : null;
+    let filter = plan ? plan.narrowband : t.filter && t.filter !== 'auto' ? t.filter : own;
     let keep = 1 - 0.7 * moonIllum;
     if (o) {
       const defaults = planDefaults();
@@ -814,6 +879,13 @@ export class PlanService extends SafeEmitter {
       filter,
       narrowband: classifyFilter(filter) !== 'broadband',
       moonKeep: keep,
+      sho: plan
+        ? {
+            ratio: plan.ratio,
+            narrowband: { filter: plan.narrowband, moonKeep: keep, goalMin: shoGoals(t.goalMin, plan.ratio).narrowband, collectedMin: towardGoal(t, prog?.byFilter?.[plan.narrowband]) },
+            broadband: { filter: plan.broadband, moonKeep: siiMoonlitKeep(moonIllum), goalMin: shoGoals(t.goalMin, plan.ratio).broadband, collectedMin: towardGoal(t, prog?.byFilter?.[plan.broadband]) },
+          }
+        : undefined,
       type: o?.typeName,
       seeingSens: seeingSensitivity(o?.type),
       notes: t.notes,
@@ -850,7 +922,7 @@ export class PlanService extends SafeEmitter {
     const horizon = settings.useHorizon ? horizonFor(site) : undefined;
     const learned = this.learned(settings);
     const active = this.d.active?.();
-    const current = active && active.night === w.night ? { key: parentKey(active.session.target), since: active.session.startedAt } : null;
+    const current = active && active.night === w.night ? { key: parentKey(active.session.target), since: active.session.startedAt, leg: this.legOn(f.plan, active.session, this.now()) } : null;
     const input: SolveInput = {
       site,
       start: w.start,
@@ -877,6 +949,20 @@ export class PlanService extends SafeEmitter {
   }
 
   /**
+   * The half of an SHO target the scope is on: the running stack's filter says it. Between stacks (the
+   * GoTo, the focus) it is what the plan has the scope there for now, else the last stack's.
+   */
+  private legOn(plan: PlannedNight | null, s: JournalSession, at: number): ShoLeg | undefined {
+    const sho = shoPlan();
+    const key = parentKey(s.target);
+    if (!sho || !loadProgram().some((t) => isSho(t.filter) && targetKey(t.name) === key)) return undefined;
+    const through = legOfFilter(sho, s.stats.filter);
+    const block = plan?.blocks.find((b) => b.start <= at && b.end > at)?.target;
+    const wanted = block?.key === key ? block.leg : undefined;
+    return stackOpen(s) ? (through ?? wanted) : (wanted ?? through);
+  }
+
+  /**
    * The lock follows the night: the scope on the plan's current block locks that target to the
    * block's end; it ends with the block, or when the scope or the plan has left the target.
    */
@@ -886,14 +972,15 @@ export class PlanService extends SafeEmitter {
     const active = this.d.active?.();
     const key = active && active.night === night ? targetKey(active.session.target) : null;
     const block = f.plan?.blocks.find((b) => b.start <= now && b.end > now);
-    const onBlock = !!key && block?.kind === 'target' && block.target?.key === key;
+    const leg = key && block?.target?.leg ? this.legOn(f.plan, active!.session, now) : undefined;
+    const onBlock = !!key && block?.kind === 'target' && block.target?.key === key && block.target.leg === leg;
     const before = f.lock ?? null;
-    let lock = before && before.until > now && before.key === key && onBlock ? before : null;
-    if (!lock && onBlock) lock = { key: key!, until: block!.end };
-    if (lock?.key === before?.key && lock?.until === before?.until) return;
+    let lock = before && before.until > now && before.key === key && before.leg === leg && onBlock ? before : null;
+    if (!lock && onBlock) lock = { key: key!, until: block!.end, leg };
+    if (lock?.key === before?.key && lock?.until === before?.until && lock?.leg === before?.leg) return;
     f.lock = lock;
     this.save(night);
-    log.info(lock ? `${block!.target!.displayName} locked until ${hm(lock.until)}` : `lock on ${before!.key} ended`);
+    log.info(lock ? `${blockLabel(block!)} locked until ${hm(lock.until)}` : `lock on ${before!.key} ended`);
   }
 
   /** The next target block of the plan in force, after the one running now. */
@@ -905,7 +992,7 @@ export class PlanService extends SafeEmitter {
   /** The target block the plan in force has now. A pinned one is the pin's to keep. */
   private blockNow(plan: PlannedNight | null, now: number): SolveInput['planned'] {
     const b = plan?.blocks.find((x) => x.kind === 'target' && x.start <= now && x.end > now);
-    return b?.target && !b.pinned ? { key: b.target.key, start: b.start, end: b.end } : null;
+    return b?.target && !b.pinned ? { key: b.target.key, start: b.start, end: b.end, leg: b.target.leg } : null;
   }
 
   private async solve(reason: string): Promise<PlannedNight> {
@@ -942,14 +1029,14 @@ export class PlanService extends SafeEmitter {
       holds: f.holds,
       totals: { programMin: Math.round(sumBy('target', 'program')), fillerMin: Math.round(sumBy('target', 'filler')), gapMin: Math.round(sumBy('gap')), weatherMin: Math.round(sumBy('weather')), calibrationMin: Math.round(sumBy('calibration')) },
     };
-    const sequence = (p: PlannedNight | null) => (p?.blocks ?? []).filter((b) => b.kind === 'target' && b.end > this.now()).map((b) => b.target!.key).join(',');
+    const sequence = (p: PlannedNight | null) => (p?.blocks ?? []).filter((b) => b.kind === 'target' && b.end > this.now()).map((b) => `${b.target!.key}/${b.target!.leg ?? ''}`).join(',');
     const changedSequence = sequence(f.plan) !== sequence(plan);
     f.plan = plan;
     this.lastForecast = stamp?.fetchedAt ?? this.lastForecast;
     this.save(w.night);
     this.syncLock(w.night);
     log.info(`plan for ${w.night} solved (${reason}) in ${Date.now() - t0} ms (candidates ${buildMs} ms, schedule ${solveMs} ms, the rest waiting on the forecast): ${plan.blocks.filter((b) => b.kind === 'target' && !b.past).length} blocks, ${plan.totals.programMin} min program, ${plan.totals.fillerMin} min fillers`);
-    if (changedSequence) this.d.journal.event(w.night, 'plan', `plan ${reason === 'first look at the night' || reason === 'a new night' ? 'made' : `changed (${reason})`}: ${plan.blocks.filter((b) => b.kind === 'target' && !b.past).map((b) => `${b.target!.displayName} ${hm(b.start)}–${hm(b.end)}`).join(', ') || 'no target blocks'}`, this.now());
+    if (changedSequence) this.d.journal.event(w.night, 'plan', `plan ${reason === 'first look at the night' || reason === 'a new night' ? 'made' : `changed (${reason})`}: ${plan.blocks.filter((b) => b.kind === 'target' && !b.past).map((b) => `${blockLabel(b)} ${hm(b.start)}–${hm(b.end)}`).join(', ') || 'no target blocks'}`, this.now());
     this.emit('plan', plan);
     this.followBlock(plan);
     return plan;
@@ -1177,7 +1264,8 @@ export class PlanService extends SafeEmitter {
     const block = blocks.find((b) => b.start <= at && b.end > at) ?? null;
     const next = blocks.find((b) => b.start > at && b.kind === 'target') ?? null;
     const phase: NowView['phase'] = at < plan.window.start ? 'before' : at >= plan.window.end ? 'after' : 'night';
-    const onPlan = block?.target && scopeOn ? targetKey(scopeOn) === block.target.key : null;
+    const legOn = active && scopeOn && block?.target?.leg ? this.legOn(plan, active.session, at) : undefined;
+    const onPlan = block?.target && scopeOn ? targetKey(scopeOn) === block.target.key && (!legOn || legOn === block.target.leg) : null;
     const minutesLeft = block ? Math.round((block.end - at) / 60e3) : null;
     const actionTarget = (b: Block): ActionTarget => {
       const t = b.target!;
@@ -1189,6 +1277,7 @@ export class PlanService extends SafeEmitter {
         name: t.name,
         gotoName: t.gotoName,
         displayName: t.displayName,
+        leg: t.leg,
         settings: { filter: t.filter, subS: acq?.subS, gain: acq?.gain, gainFixed: config.telescope.driver === 'seestar', measure, name: t.name, dark: acq?.dark ?? undefined },
         mosaic: t.mosaic ? { projectId: t.mosaic.projectId, execution: t.mosaic.execution } : undefined,
         cloudsForecast: !!b.clouds,
@@ -1227,15 +1316,17 @@ export class PlanService extends SafeEmitter {
       instruction = `${why} until ${block ? hm(block.end) : '?'}${nextCal ? `; then ${calNote(nextCal)}` : ''}${next?.target ? `; then ${next.target.displayName} at ${hm(next.start)}` : ''}. Check the sky (sky_check) and, if part of it is clear, night_plan action=alternates.`;
     } else if (onPlan) {
       action = { kind: 'stay', target: actionTarget(block), until: block.end };
-      instruction = `On plan: ${block.target!.displayName} until ${hm(block.end)} (${dur(minutesLeft ?? 0)} left)${nextCal ? `; then the focus calibration at ${hm(nextCal.start)}` : ''}${next?.target ? `; next ${next.target.displayName} at ${hm(next.start)}` : ''}.`;
+      // an SHO target between its two filters: the scope is there, the stack through this one has still to be started
+      const start = block.target!.leg && active && !stackOpen(active.session) ? ` Nothing is stacking: collect it through ${block.target!.filter} (${go(action.target)}).` : '';
+      instruction = `On plan: ${blockLabel(block)} until ${hm(block.end)} (${dur(minutesLeft ?? 0)} left)${nextCal ? `; then the focus calibration at ${hm(nextCal.start)}` : ''}${next?.target ? `; next ${blockLabel(next)} at ${hm(next.start)}` : ''}.${start}`;
     } else if (scopeOn) {
       const target = actionTarget(block);
       action = { kind: 'target', target, until: block.end, leaving: scopeOn };
-      instruction = `The scope is on ${scopeOn} but the plan says ${block.target!.displayName} since ${hm(block.start)} (until ${hm(block.end)}): ${driverSteps().stop}, then ${go(target)}. If ${block.target!.displayName} is clouded: night_plan action=obscured target=${block.target!.gotoName} cause=cloud; blocked by something on the ground: cause=obstruction.`;
+      instruction = `The scope is on ${scopeOn}${legOn ? ` through ${active!.session.stats.filter ?? 'another filter'}` : ''} but the plan says ${blockLabel(block)} since ${hm(block.start)} (until ${hm(block.end)}): ${driverSteps().stop}, then ${go(target)}. If ${block.target!.displayName} is clouded: night_plan action=obscured target=${block.target!.gotoName} cause=cloud; blocked by something on the ground: cause=obstruction.`;
     } else {
       const target = actionTarget(block);
       action = { kind: 'target', target, until: block.end, leaving: null };
-      instruction = `Now: ${block.target!.displayName} (${hm(block.start)}–${hm(block.end)}, ${dur(minutesLeft ?? 0)} left): ${go(target)}.`;
+      instruction = `Now: ${blockLabel(block)} (${hm(block.start)}–${hm(block.end)}, ${dur(minutesLeft ?? 0)} left): ${go(target)}.`;
     }
     if (phase === 'night' && block?.target && block.clouds) instruction += ` Clouds forecast (${block.clouds.sky}/100, below the ${block.clouds.floor}/100 floor; advisory): sky_check first; if ${block.target.displayName} is obscured, night_plan action=obscured target=${block.target.gotoName} cause=cloud for an alternate.`;
     if (phase === 'night' && block?.target?.notes) instruction += ` Owner's note on it: ${block.target.notes}`;
@@ -1258,7 +1349,7 @@ export class PlanService extends SafeEmitter {
       const job = qualityJob();
       const q = v.block.target.advice?.acquisition?.quality;
       if (job?.status === 'running') lines.push(`- collection quality: measuring ${job.targetName} (${job.done}/${job.planned} cohorts${job.current ? `, now ${job.current}` : ''}): do not stack until acquisition_quality action=status says done`);
-      else if (job && job.target === v.block.target.key && job.endedAt && at - job.endedAt < 30 * 60e3 && job.status === 'done' && job.answer?.settings) lines.push(`- collection quality: ${job.targetName} measured — collect with ${job.apply ?? JSON.stringify(job.answer.settings)}`);
+      else if (job && job.target === v.block.target.key && job.endedAt && at - job.endedAt < 30 * 60e3 && job.status === 'done' && job.answer?.settings && (!v.block.target.leg || sameFilter(job.answer.settings.filter, v.block.target.filter))) lines.push(`- collection quality: ${job.targetName} measured — collect with ${job.apply ?? JSON.stringify(job.answer.settings)}`);
       else if (q) lines.push(`- collection quality (${v.block.target.displayName}): ${q.line}`);
     }
     if (v.phase === 'night' && v.block?.kind === 'calibration') {
@@ -1343,7 +1434,8 @@ export class PlanService extends SafeEmitter {
     try {
       const plan = this.load(this.currentNight().night).plan;
       const key = parentKey(target);
-      const b = plan?.blocks.find((x) => x.target?.key === key && x.start - 30 * 60e3 <= at && x.end > at);
+      const mine = (plan?.blocks ?? []).filter((x) => x.target?.key === key && x.start - 30 * 60e3 <= at && x.end > at);
+      const b = mine.find((x) => x.start <= at) ?? mine[0];
       return b ? { id: b.id } : null;
     } catch {
       return null;
@@ -1351,7 +1443,7 @@ export class PlanService extends SafeEmitter {
   }
 
   /** The program with what each target has collected and what tonight's plan gives it. */
-  async programView(): Promise<Array<ProgramTarget & { key: string; collectedMin: number; effectiveMin: number; journalOnlyMin: number; nights: number; lastNight: string | null; tonight: PlannedNight['outlook'][number] | null; snr: ProgramSnr | null }>> {
+  async programView(): Promise<Array<ProgramTarget & { key: string; collectedMin: number; effectiveMin: number; journalOnlyMin: number; nights: number; lastNight: string | null; tonight: PlannedNight['outlook'][number] | null; snr: ProgramSnr | null; sho: ProgramSho | null }>> {
     const progress = programProgress(this.d.journal, this.now());
     let plan: PlannedNight | null = null;
     try {
@@ -1379,10 +1471,15 @@ export class PlanService extends SafeEmitter {
       // the SNR the integration reaches: per panel for a mosaic (each panel is its own stack)
       const panels = mp && project ? Math.max(1, project.panels.length) : 1;
       const rate = site ? snrRate(site, target, collectingFilter(target)) : null;
+      const sho = shoView(target, c);
+      // SHO: the SNR is the narrowband half's, and its rate is told per minute of the whole target
+      const times = shoTimes(target);
+      const nb = sho && c?.byFilter?.[sho.legs[0].filter];
+      const atGoal = rate ? snrAfter(rate, t.goalMin / panels / times) : 0;
       const snr: ProgramSnr | null = rate
-        ? { perSqrtMin: Math.round(rate.snrPerSqrtMin * 1000) / 1000, collected: snrAfter(rate, mp ? collectedMin / panels : (c?.effectiveMin ?? 0)), atGoal: snrAfter(rate, t.goalMin / panels), level: snrLevel(target.goalMode === 'snr' && target.snrGoal !== undefined ? target.snrGoal : snrAfter(rate, t.goalMin / panels)), filter: rate.filter, basis: rate.basis }
+        ? { perSqrtMin: Math.round((rate.snrPerSqrtMin / Math.sqrt(times)) * 1000) / 1000, collected: snrAfter(rate, mp ? collectedMin / panels : ((sho ? nb?.effectiveMin : c?.effectiveMin) ?? 0)), atGoal, level: snrLevel(target.goalMode === 'snr' && target.snrGoal !== undefined ? target.snrGoal : atGoal), filter: rate.filter, basis: rate.basis }
         : null;
-      return { ...t, key, collectedMin, effectiveMin: mp ? collectedMin : (c?.effectiveMin ?? 0), journalOnlyMin: c?.journalOnlyMin ?? 0, nights: c?.nights ?? 0, lastNight: c?.lastNight ?? null, tonight: plan?.outlook.find((x) => x.key === key) ?? null, snr };
+      return { ...t, key, collectedMin, effectiveMin: mp ? collectedMin : (c?.effectiveMin ?? 0), journalOnlyMin: c?.journalOnlyMin ?? 0, nights: c?.nights ?? 0, lastNight: c?.lastNight ?? null, tonight: plan?.outlook.find((x) => x.key === key) ?? null, snr, sho };
     });
   }
 

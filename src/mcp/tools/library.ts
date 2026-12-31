@@ -1,5 +1,6 @@
 /** Copying sessions and files into the library, background jobs, and AstroPhoto Studio processing. */
 import { roiForTarget } from '../../processing/roi.js';
+import { shoSessions } from '../../processing/sho.js';
 import { z } from 'zod';
 import { config } from '../../config.js';
 import { errMsg } from '../../log.js';
@@ -126,6 +127,7 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
         id: i.id,
         target: i.target,
         sessions: i.sessions,
+        sii_from: i.sho?.broadband,
         profile: i.profile,
         state: i.state,
         access: i.access,
@@ -140,7 +142,7 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
 
   tool(
     'process_session',
-    "Queue processing in AstroPhoto Studio (normally automatic after transfer_session). ONE job = ONE image: every session given is pooled into one stack, so several nights of the same object (sessions from different days) become one deep image. Give target (every library session of that target, e.g. all nights of NGC 7000) and/or sessions (DWARF_RAW_… folder names from list_library, to pick specific nights). The server keeps the dominant filter/exposure group across the pool, so do not mix filters (e.g. Duo-Band and Astro nights) unless intended. profile: one of the server's profiles (processing_status), default from .env.",
+    "Queue processing in AstroPhoto Studio (normally automatic after transfer_session). ONE job = ONE image: every session given is pooled into one stack, so several nights of the same object (sessions from different days) become one deep image. Give target (every library session of that target, e.g. all nights of NGC 7000) and/or sessions (DWARF_RAW_… folder names from list_library, to pick specific nights). The server keeps the dominant filter/exposure group across the pool, so do not mix filters (e.g. Duo-Band and Astro nights) unless intended. A program target whose filter is SHO is the exception: target= alone makes its SHO from both its filters' sessions (automatic after a transfer once they are in the ratio wanted), and sessions= an ordinary image. profile: one of the server's profiles (processing_status), default from .env.",
     {
       sessions: z.array(z.string()).optional(),
       target: z.string().optional().describe('add every library session of this target (as named in list_library)'),
@@ -151,6 +153,13 @@ export function registerLibraryTools(all: ToolFn, o: { device: boolean; transfer
       roi_crop_percent: z.number().min(0).lt(100).optional().describe("Studio crops the finished image to this percentage of the frame's width and height, around its centre (0 = no crop). Default: worked out from the target's catalog size, when cropping is on for it (roi_crop in plan_program, roiCropEnabled in the plan settings)"),
     },
     async ({ sessions, target, camera, label, profile, kind, roi_crop_percent }) => {
+      const sho = target && !sessions?.length && camera !== 'wide' && (!kind || kind === 'all') ? shoSessions(target) : null;
+      if (sho) {
+        if (!sho.sessions.narrowband.length || !sho.sessions.broadband.length) throw new Error(`the SHO of ${target} needs sessions through both filters; the library has ${sho.line}`);
+        const crop = roi_crop_percent !== undefined ? { roiCropPercent: roi_crop_percent } : roiForTarget(target!);
+        const it = processing.enqueueSho(label ?? target!, sho, { profile, origin: 'agent', ...crop });
+        return text({ ...it, note: `SHO of ${sho.line}${sho.met ? '' : ' (not the ratio wanted yet: its SII will be noisier than planned)'}` });
+      }
       const names = (sessions ?? []).map((s) => s.replace(/\/+$/, '').split('/').pop()!).filter(Boolean);
       if (target) names.push(...library.librarySessionsFor(target, camera ?? 'tele'));
       const unique = [...new Set(names)];

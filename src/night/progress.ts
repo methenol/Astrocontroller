@@ -37,6 +37,8 @@ export interface Collected {
   effectiveMin: number;
   /** per night, minutes */
   byNight: Record<string, number>;
+  /** a target wanted through several filters (SHO): what each has, by the name asked for */
+  byFilter?: Record<string, Collected>;
 }
 
 export interface Learned {
@@ -64,8 +66,8 @@ const median = (xs: number[]) => {
 
 export interface CollectedOptions {
   nights?: number;
-  /** the filter wanted for a target key ("auto" or none: every filter counts) */
-  filterOf?: (key: string) => string | undefined;
+  /** the filter wanted for a target key ("auto" or none: every filter counts), or the several it is collected through */
+  filterOf?: (key: string) => string | readonly string[] | undefined;
   /** the maker whose library sessions count (default: this process's telescope); null = every one */
   device?: 'dwarf' | 'seestar' | null;
   /** the night in progress (journal night key), the only one the journal counts (default: now's) */
@@ -79,45 +81,65 @@ export const towardGoal = (t: { goalMode?: 'time' | 'snr' }, c: Pick<Collected, 
 
 /** Per target key (rest.targetKey), minutes collected per night: the library's, and tonight's from the journal until it is transferred. */
 export function collected(journal: Pick<Journal, 'recentSessions'> | null, opts: CollectedOptions = {}): Map<string, Collected> {
-  const wanted = (key: string) => {
-    const f = opts.filterOf?.(key);
-    return f && f !== 'auto' ? f : undefined;
+  // a target wanted through several filters is counted once per filter, then added up
+  const wantedOf = new Map<string, readonly string[] | null>();
+  const wanted = (key: string): readonly string[] | null => {
+    if (!wantedOf.has(key)) {
+      const f = opts.filterOf?.(key);
+      wantedOf.set(key, !f || f === 'auto' ? null : typeof f === 'string' ? [f] : f);
+    }
+    return wantedOf.get(key)!;
+  };
+  /** which of the target's counts a session through `filter` goes to: '' for one wanted through any */
+  const countOf = (key: string, filter: string | undefined): string | undefined => {
+    const want = wanted(key);
+    return want ? want.find((w) => sameFilter(filter, w)) : '';
+  };
+  type Counts = Map<string, Map<string, Map<string, number>>>;
+  const add = (to: Counts, key: string, filter: string, night: string, min: number) => {
+    const of = to.get(key) ?? new Map<string, Map<string, number>>();
+    const m = of.get(filter) ?? new Map<string, number>();
+    m.set(night, (m.get(night) ?? 0) + min);
+    of.set(filter, m);
+    to.set(key, of);
   };
   const device = opts.device === undefined ? config.telescope.driver : opts.device;
   const tonight = opts.tonight ?? journalNight(Date.now());
-  const lib = new Map<string, Map<string, number>>();
+  const lib: Counts = new Map();
   for (const c of captureLog()) {
     const night = c.startedAt ? nightOfStamp(c.startedAt) : null;
     if (!night) continue;
     if (device && c.device && c.device !== device) continue;
     const key = targetKey(c.target);
-    const want = wanted(key);
-    if (want && !sameFilter(c.filter, want)) continue;
-    const m = lib.get(key) ?? new Map<string, number>();
-    m.set(night, (m.get(night) ?? 0) + c.integrationS / 60);
-    lib.set(key, m);
+    const to = countOf(key, c.filter);
+    if (to !== undefined) add(lib, key, to, night, c.integrationS / 60);
   }
-  const jour = new Map<string, Map<string, number>>();
+  const jour: Counts = new Map();
   for (const s of journal?.recentSessions(opts.nights ?? 3650) ?? []) {
     // an earlier night is in the library, or is not collected any more
     if (s.night !== tonight || !s.stats.integrationS) continue;
     const key = targetKey(s.target);
+    // what earlier stacks of the visit took through another filter is that filter's
+    const others = Object.entries(s.stats.otherFilters ?? {});
+    const own = s.stats.integrationS - others.reduce((a, [, sec]) => a + sec, 0);
     const want = wanted(key);
-    if (want && s.stats.filter && !sameFilter(s.stats.filter, want)) continue;
-    const m = jour.get(key) ?? new Map<string, number>();
-    m.set(s.night, (m.get(s.night) ?? 0) + s.stats.integrationS / 60);
-    jour.set(key, m);
+    // no filter recorded: it counts towards a single filter's goal (the only record there is yet), but not towards one of several
+    const to = !s.stats.filter && want?.length === 1 ? want[0] : countOf(key, s.stats.filter);
+    if (to !== undefined && own > 0) add(jour, key, to, s.night, own / 60);
+    for (const [f, sec] of others) {
+      const at = countOf(key, f);
+      if (at !== undefined) add(jour, key, at, s.night, sec / 60);
+    }
   }
-  const out = new Map<string, Collected>();
-  for (const key of new Set([...lib.keys(), ...jour.keys()])) {
-    const l = lib.get(key) ?? new Map<string, number>();
-    const j = jour.get(key) ?? new Map<string, number>();
+  const tally = (key: string, filter: string): Collected => {
+    const l = lib.get(key)?.get(filter) ?? new Map<string, number>();
+    const j = jour.get(key)?.get(filter) ?? new Map<string, number>();
     const byNight: Record<string, number> = {};
     let total = 0;
     let libraryMin = 0;
     let journalOnly = 0;
     let effective = 0;
-    const worth = opts.worthOf?.(key, wanted(key)) ?? {};
+    const worth = opts.worthOf?.(key, filter || undefined) ?? {};
     for (const n of new Set([...l.keys(), ...j.keys()])) {
       const a = l.get(n) ?? 0;
       const b = j.get(n) ?? 0;
@@ -129,9 +151,46 @@ export function collected(journal: Pick<Journal, 'recentSessions'> | null, opts:
       if (b > a) journalOnly += b - a;
     }
     const nights = Object.keys(byNight).sort();
-    out.set(key, { totalMin: Math.round(total), libraryMin: Math.round(libraryMin), journalOnlyMin: Math.round(journalOnly), effectiveMin: Math.round(effective), nights: nights.length, lastNight: nights[nights.length - 1] ?? null, byNight });
+    return { totalMin: Math.round(total), libraryMin: Math.round(libraryMin), journalOnlyMin: Math.round(journalOnly), effectiveMin: Math.round(effective), nights: nights.length, lastNight: nights[nights.length - 1] ?? null, byNight };
+  };
+  const out = new Map<string, Collected>();
+  for (const key of new Set([...lib.keys(), ...jour.keys()])) {
+    const want = wanted(key);
+    if (!want || want.length < 2) {
+      out.set(key, tally(key, want?.[0] ?? ''));
+      continue;
+    }
+    const byFilter = Object.fromEntries(want.map((f) => [f, tally(key, f)]));
+    out.set(key, { ...sumCollected(Object.values(byFilter)), byFilter });
   }
   return out;
+}
+
+const sumCollected = (parts: Collected[]): Collected => {
+  const byNight: Record<string, number> = {};
+  for (const p of parts) for (const [n, v] of Object.entries(p.byNight)) byNight[n] = (byNight[n] ?? 0) + v;
+  const nights = Object.keys(byNight).sort();
+  const sum = (k: 'totalMin' | 'libraryMin' | 'journalOnlyMin' | 'effectiveMin') => parts.reduce((a, p) => a + p[k], 0);
+  return { totalMin: sum('totalMin'), libraryMin: sum('libraryMin'), journalOnlyMin: sum('journalOnlyMin'), effectiveMin: sum('effectiveMin'), nights: nights.length, lastNight: nights[nights.length - 1] ?? null, byNight };
+};
+
+/** An SHO target's count towards its goal: each half up to its own share of it, so too much of one never stands in for the other. byFilter stays what was collected. */
+export function cappedByLeg(c: Collected, goals: ReadonlyArray<{ filter: string; goalMin: number }>): Collected {
+  if (!c.byFilter) return c;
+  const parts = goals.flatMap(({ filter, goalMin }) => {
+    const p = c.byFilter![filter];
+    if (!p) return [];
+    let left = goalMin;
+    const byNight: Record<string, number> = {};
+    for (const n of Object.keys(p.byNight).sort()) {
+      const v = Math.min(left, p.byNight[n]);
+      left -= v;
+      if (v > 0) byNight[n] = v;
+    }
+    return [{ ...p, totalMin: Math.min(goalMin, p.totalMin), effectiveMin: Math.min(goalMin, p.effectiveMin), byNight }];
+  });
+  // the nights are those it was shot on, counted towards the goal or not
+  return { ...sumCollected(parts), nights: c.nights, lastNight: c.lastNight, byFilter: c.byFilter };
 }
 
 /** The rig's switch overhead and stacking efficiency from recent sessions. */

@@ -186,10 +186,10 @@ export function librarySessionsLike(folder: string): string[] {
 }
 
 /**
- * Every library capture as (target, camera, maker, filter, start time, integration): the integration is the
+ * Every library capture as (folder, target, camera, maker, filter, start time, integration): the integration is the
  * sub length in the folder name times the subs the stacker kept (failed_* are not counted).
  */
-export function captureLog(): Array<{ target: string; camera: 'tele' | 'wide'; device?: 'dwarf' | 'seestar'; filter?: string; startedAt?: string; integrationS: number }> {
+export function captureLog(): Array<{ folder: string; target: string; camera: 'tele' | 'wide'; device?: 'dwarf' | 'seestar'; filter?: string; startedAt?: string; integrationS: number }> {
   return librarySessions().map((s) => {
     let files: string[] = [];
     try {
@@ -198,7 +198,7 @@ export function captureLog(): Array<{ target: string; camera: 'tele' | 'wide'; d
       log.debug(`could not read ${s.folder}: ${errMsg(err)}`);
     }
     const lights = files.filter((f) => isLight(f) && !f.startsWith('failed_')).length;
-    return { target: s.target, camera: s.camera, device: sessionDevice(s.folder), filter: sessionFilter(s.folder, files), startedAt: s.startedAt, integrationS: lights * (s.exposureS ?? 0) };
+    return { folder: s.folder, target: s.target, camera: s.camera, device: sessionDevice(s.folder), filter: sessionFilter(s.folder, files), startedAt: s.startedAt, integrationS: lights * (s.exposureS ?? 0) };
   });
 }
 

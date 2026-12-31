@@ -116,6 +116,9 @@ export function listJobs(): Job[] {
   return [...jobs.values()].map(view).sort((a, b) => b.startedAt - a.startedAt).slice(0, LIST_LIMIT);
 }
 
+/** The keys of the jobs queued or running. */
+export const activeKeys = (): string[] => [...jobs.values()].filter(active).flatMap((j) => j.key ?? []);
+
 export function getJob(id: string): Job | undefined {
   load();
   const j = jobs.get(id);

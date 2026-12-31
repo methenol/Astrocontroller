@@ -35,6 +35,8 @@ export interface ProcessingItem {
   roiCropArcmin?: number;
   /** a mosaic project's processing: the sessions per panel go to Studio's mosaic job */
   mosaic?: MosaicManifest;
+  /** an SHO: `sessions` are the dual-band ones (Hα, OIII), these the broadband ones Studio takes SII from */
+  sho?: { broadband: string[] };
   message?: string;
   lastError?: string;
   attempts: number;
@@ -51,7 +53,7 @@ const KEEP_FINISHED = 200;
 
 function isItem(x: unknown): x is ProcessingItem {
   const i = x as ProcessingItem | null;
-  return !!i && typeof i.id === 'string' && Array.isArray(i.sessions) && i.sessions.every((s) => typeof s === 'string') && STATES.has(i.state) && typeof i.createdAt === 'number';
+  return !!i && typeof i.id === 'string' && Array.isArray(i.sessions) && i.sessions.every((s) => typeof s === 'string') && STATES.has(i.state) && typeof i.createdAt === 'number' && (i.sho === undefined || (Array.isArray(i.sho?.broadband) && i.sho.broadband.every((s) => typeof s === 'string')));
 }
 
 export class OutboxStore {

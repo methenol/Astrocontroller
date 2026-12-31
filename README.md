@@ -605,6 +605,7 @@ Everything is in `.env` (copy `.env.example`; it documents every variable). The 
 | `OBSERVER_LATITUDE` / `OBSERVER_LONGITUDE` / `OBSERVER_ELEVATION_M` / `OBSERVER_TIMEZONE` | Your site. Needed for planning, GoTo, polar alignment and weather. |
 | `UNITS` | `metric` or `imperial` for weather display and alarms. |
 | `PLAN_MIN_ALTITUDE_DEG`, `PLAN_BORTLE`, `PLAN_FILTERS`, `PLAN_APERTURE_MM`, `PLAN_READ_NOISE_E`, `PLAN_MOUNT`, `PLAN_GUIDED`, `PLAN_SKY_SQM`, `PLAN_DEVICE` | What the planner judges every target against. `PLAN_BORTLE` is the one number that moves every threshold until the sky has been measured. |
+| `SHO_FROM_BROADBAND` / `PLAN_SHO_RATIO` | Adds `SHO` to the filters of a program target, and how much broadband it collects per minute of dual-band (see *SHO from broadband*). |
 | `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | Your OpenAI-compatible endpoint. |
 | `LLM_CONTEXT_WINDOW` / `LLM_MAX_TOKENS` / `REASONING_EFFORT` / `LLM_THINKING_FORMAT` / `LLM_VISION` | Model limits and request shape (`qwen` for Qwen on vLLM, `openai-responses` for OpenAI reasoning models). |
 | `AGENT_ENABLED` | `false` runs without an LLM: the chat, Skills and Research are hidden and Autopilot runs the nights. |
@@ -667,6 +668,18 @@ The tunnel runs as a second container (`COMPOSE_PROFILES=seestar`). It stays idl
 | Seestar | `seestar_status`, `seestar_connect`, `seestar_disconnect`, `zwo_devices`, `tunnel_status`, `tunnel_restart`, `plate_solve`, `polar_align`, `start_stacking`, `stop_stacking`, `move_focuser`, `set_exposure`, `set_gain`, `set_dither`, `get_settings`, `set_settings`, `get_image`, `raw_rpc`, and the shared tools under the same names |
 
 `node dist/tools/smoke.js` lists the tools from a shell and `node dist/tools/smoke.js <tool> '<json>'` calls one.
+
+## SHO from broadband
+
+A dual-band filter (LP, Duo-Band) gives Hα and OIII but blocks SII. [AstroPhoto Studio](https://github.com/methenol/AstroPhoto-Studio) can measure SII from broadband subs (IRCUT, Astro) of the same field. The signal is much fainter there, so it takes two to four times the integration. Astrocontroller collects both and has the SHO made:
+
+1. Set `SHO_FROM_BROADBAND=true` in `.env` and restart. It applies to every profile whose scope has both kinds of filter.
+2. Set the **SHO ratio** in each profile's settings (**Profiles → Edit**, `PLAN_SHO_RATIO`): broadband per minute of dual-band, 3 by default.
+3. Give a program target the filter `SHO` (**Edit** on the Plan tab, or ask the agent). Its goal is the total of both filters: 8 h at 3:1 is 2 h of dual-band and 6 h of broadband.
+
+The plan treats it as one target and shares each night's hours between the two filters, with as few filter changes as it can, so that everything collected so far comes to the ratio. Broadband is kept out of moonlight: it gets the hours when the Moon is down or takes little, and the dual-band filter gets the others. A night the Moon is up throughout collects dual-band only, and later dark nights catch up with broadband. The Plan tab shows what each filter has and the ratio so far. With an SNR goal, the SNR is the dual-band half's and the broadband hours follow from the ratio.
+
+After a transfer, once the library holds the two in the ratio (within a fifth), the target is sent to Studio with the SHO palette and the broadband sessions as its SII source. Studio stacks those first unless their stack is up to date. Every night of the target is used, whatever `ASTROPHOTO_POOL_SESSIONS` says, and a new SHO is made after each later night that keeps the ratio. Until the ratio is met nothing is sent; **Process all … tele nights** on the target in the Library tab makes the SHO from what there is. An SHO target is not shot as a mosaic.
 
 ## Mosaics and target cropping
 
