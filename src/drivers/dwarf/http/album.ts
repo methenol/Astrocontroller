@@ -37,8 +37,9 @@ export const getMediaCounts = (): Promise<Array<{ mediaType: number; count: numb
  */
 const LIST_TIMEOUT_MS = 45_000;
 
-export const listMedia = (mediaType: number, pageIndex = 0, pageSize = 20): Promise<MediaItem[]> =>
-  call<MediaItem[]>('POST', '/album/list/mediaInfos', { mediaType, pageIndex, pageSize }, LIST_TIMEOUT_MS);
+/** One page of the album. With nothing to list the device answers `data: null`, not an empty list (2026-12-30, both Dwarfs). */
+export const listMedia = async (mediaType: number, pageIndex = 0, pageSize = 20): Promise<MediaItem[]> =>
+  (await call<MediaItem[] | null>('POST', '/album/list/mediaInfos', { mediaType, pageIndex, pageSize }, LIST_TIMEOUT_MS)) ?? [];
 
 export interface DeleteOutcome {
   filePath: string;

@@ -2,7 +2,7 @@ import { test, describe, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { FakeHttpApi } from './fake-http.js';
 import { config } from '../config.js';
-import { deleteMedia } from '../drivers/dwarf/http.js';
+import { deleteMedia, listMedia } from '../drivers/dwarf/http.js';
 
 const SESSION = '/DWARF3/Astronomy/DWARF_RAW_WIDE_C 20_EXP_15_GAIN_60_2026-10-12-04-34-34-512/stacked.jpg';
 
@@ -137,5 +137,10 @@ describe('album delete against the fake HTTP API', () => {
     api.route('POST /album/getMediaInfoByFilePath', () => ({ data: null }));
     api.route('POST /album/delete', () => ({ code: -1 }));
     await assert.rejects(deleteMedia([{ filePath: '/a/1.jpg' }]), /returned code -1/);
+  });
+
+  test('an empty album ({data:null}) is listed as an empty list', async () => {
+    api.route('POST /album/list/mediaInfos', () => ({ data: null }));
+    assert.deepEqual(await listMedia(4, 0, 10), []);
   });
 });
