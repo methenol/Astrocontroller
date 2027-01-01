@@ -197,7 +197,7 @@ describe('Seestar survey geometry', () => {
     for (const [k, want] of [[90, 23], [180, 13], [20, 5]]) assert.ok(Math.abs(r.mask.profile[k]! - want) <= 2.5, `az ${k}: ${r.mask.profile[k]} (want ≈${want})`);
     assert.match(r.notes[0], /solved again from the 36 frames/);
     assert.ok(r.panoramaJpeg.length > 1000);
-    assert.throws(() => loadSurvey('../etc'), /not a survey id/);
+    for (const id of ['../etc', '..', '.', 'a.b', '']) assert.throws(() => loadSurvey(id), /not a survey id/, id);
   });
 
   test('a frame on the wedge is turned toward the celestial pole; in alt-az toward the zenith', () => {

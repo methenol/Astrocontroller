@@ -13,7 +13,7 @@ const log = logger('horizon');
 
 const SurveyBody = z.object({ calibrate: z.boolean().optional(), rehearsal: z.boolean().optional() });
 const ImportBody = z.object({ text: z.string().min(1).max(200_000) });
-const ResolveBody = z.object({ id: z.string().regex(/^[\w.-]+$/).optional(), marginDeg: z.number().min(0).max(10).optional() });
+const ResolveBody = z.object({ id: z.string().regex(/^[\w-]+$/).optional(), marginDeg: z.number().min(0).max(10).optional() });
 
 export function horizonRoutes({ scope, duty }: WebContext): Router {
   const api = express.Router();

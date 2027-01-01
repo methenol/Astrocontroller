@@ -136,18 +136,26 @@ const PREFIX_SYNONYMS: readonly (readonly [RegExp, string])[] = [
   // Minkowski's planetaries are written with a hyphenated number ("M 2-9"); Messier's are not
   [/^minkowski\s*(?=\d+\s*-\s*\d)/, 'm '],
 ];
-const BAYER = /^(?:\d+\s*)?([a-zα-ω]+)[\s.-]*0*(\d?)\s+([a-z ]+)$/;
-const FLAMSTEED = /^(\d+)\s+([a-z ]+)$/;
-const NUMBERED = /^(m|ngc|ic|c|b|sh2-|ldn|lbn|vdb|vdbh|mel|cr|tr|pgc|ugc|ugca|abell|aco|acos|arp|rcw|ced|hcg|gum|hr|hd|hip|pal|stock|king|berkeley|czernik|dolidze|ddo|kdg|kk|kkh|kkr|kks|mrk|vv|vcc|fcc|agc|dg|cg|rk|bernes|ou|kn|stdr|pa)\s*0*(\d+)\s*([a-z]?)$/;
+// These run on normalizeName's text: trimmed, with single spaces. Leading zeros are taken off the captured
+// number (unpad), not by a "0*" in front of it: the two together backtrack for seconds on a long run of zeros.
+const BAYER = /^(?:\d+ ?)?([a-zα-ω]+)[ .-]*(\d*) ([a-z]+(?: [a-z]+)*)$/;
+const FLAMSTEED = /^(\d+) ([a-z]+(?: [a-z]+)*)$/;
+const NUMBERED = /^(m|ngc|ic|c|b|sh2-|ldn|lbn|vdb|vdbh|mel|cr|tr|pgc|ugc|ugca|abell|aco|acos|arp|rcw|ced|hcg|gum|hr|hd|hip|pal|stock|king|berkeley|czernik|dolidze|ddo|kdg|kk|kkh|kkr|kks|mrk|vv|vcc|fcc|agc|dg|cg|rk|bernes|ou|kn|stdr|pa) ?(\d+) ?([a-z]?)$/;
 // Galaxy designations written many ways: "MCG +02-01-031" = "MCG 2-1-31" (no sign is north),
 // "ESO 351-G030" = "ESO351-30", "CGCG 382-014" = "CGCG 382-14".
-const MCG = /^mcg\s*([+-]?)\s*0*(\d+)\s*-\s*0*(\d+)\s*-\s*0*(\d+)\s*([a-z]?)$/;
-const ESO = /^eso\s*0*(\d+)\s*-\s*(?:g|ig|n|sc|pn|\?)?\s*0*(\d+)\s*([a-z]?)$/;
-const CGCG = /^cgcg\s*0*(\d+)\s*-\s*0*(\d+)\s*([a-z]?)$/;
+const MCG = /^mcg ?([+-]?) ?(\d+) ?- ?(\d+) ?- ?(\d+) ?([a-z]?)$/;
+const ESO = /^eso ?(\d+) ?- ?(?:g|ig|n|sc|pn|\?)? ?(\d+) ?([a-z]?)$/;
+const CGCG = /^cgcg ?(\d+) ?- ?(\d+) ?([a-z]?)$/;
+
+/** "0224" → "224", "000" → "0". */
+const unpad = (digits: string): string => digits.replace(/^0+(?=\d)/, '');
+
+/** Longer than any designation or name; what follows is not looked at. */
+const NAME_MAX = 200;
 
 /** Lookup key for any designation or name: "M31", "m 31", "Messier 31" → "m31"; "NGC 0224" → "ngc224"; "α Lyr", "alpha Lyrae" → "alp lyr". */
 export function normalizeName(s: string): string {
-  let t = s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/['\u2019]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
+  let t = s.slice(0, NAME_MAX).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/['\u2019]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
   for (const [re, to] of PREFIX_SYNONYMS) {
     if (re.test(t)) {
       t = t.replace(re, to);
@@ -155,19 +163,20 @@ export function normalizeName(s: string): string {
     }
   }
   const m = NUMBERED.exec(t);
-  if (m) return `${m[1]}${m[2]}${m[3]}`;
+  if (m) return `${m[1]}${unpad(m[2])}${m[3]}`;
   const mcg = MCG.exec(t);
-  if (mcg) return `mcg${mcg[1] || '+'}${mcg[2]}-${mcg[3]}-${mcg[4]}${mcg[5]}`;
+  if (mcg) return `mcg${mcg[1] || '+'}${unpad(mcg[2])}-${unpad(mcg[3])}-${unpad(mcg[4])}${mcg[5]}`;
   const eso = ESO.exec(t);
-  if (eso) return `eso${eso[1]}-${eso[2]}${eso[3]}`;
+  if (eso) return `eso${unpad(eso[1])}-${unpad(eso[2])}${eso[3]}`;
   const cgcg = CGCG.exec(t);
-  if (cgcg) return `cgcg${cgcg[1]}-${cgcg[2]}${cgcg[3]}`;
+  if (cgcg) return `cgcg${unpad(cgcg[1])}-${unpad(cgcg[2])}${cgcg[3]}`;
   // Bayer: "alpha lyrae", "alf lyr", "α2 cap", "alp-2 cap", with an optional Flamsteed number before it.
   const b = BAYER.exec(t);
   if (b) {
     const letter = GREEK_KEY.get(b[1]);
     const con = CON_KEY.get(b[3]);
-    if (letter !== undefined && con !== undefined) return `${letter}${b[2]} ${con}`;
+    const index = b[2].replace(/^0+/, ''); // "alf02" is α2; two digits are not an index
+    if (letter !== undefined && con !== undefined && index.length <= 1) return `${letter}${index} ${con}`;
   }
   const f = FLAMSTEED.exec(t);
   const fcon = f ? CON_KEY.get(f[2]) : undefined;

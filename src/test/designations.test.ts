@@ -36,6 +36,16 @@ describe('designations', () => {
     assert.equal(normalizeName('Messier 2'), 'm2');
   });
 
+  test('leading zeros never change a key, and a long run of them costs nothing', () => {
+    for (const [s, key] of [['NGC 000224', 'ngc224'], ['M 0', 'm0'], ['M 000', 'm0'], ['ESO 0351-G0030a', 'eso351-30a'], ['alf02 Cap', 'alp2 cap'], ['alf-02 Cap', 'alp2 cap'], ['9 alf02 Cap', 'alp2 cap']]) assert.equal(normalizeName(s), key, s);
+    assert.notEqual(normalizeName('alf 12 Cap'), 'alp2 cap', 'two digits are not an index');
+    for (const prefix of ['m', 'mcg', 'eso', 'cgcg', 'alf ', '9 ']) {
+      const t = performance.now();
+      normalizeName(`${prefix}${'0'.repeat(200_000)}!`);
+      assert.ok(performance.now() - t < 500, `${prefix}000… took ${(performance.now() - t).toFixed(0)} ms`);
+    }
+  });
+
   test('Greek letters and packed ids', () => {
     assert.equal(greekSymbol('alf02'), 'α2');
     assert.equal(greekSymbol('Gamma'), 'γ');

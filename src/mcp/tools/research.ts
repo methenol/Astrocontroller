@@ -142,6 +142,17 @@ interface NasaItem {
   href: string;
 }
 
+/** Text without its HTML tags, repeated until none is left: taking one out can join the halves of another. */
+export function stripTags(s: string): string {
+  let out = s;
+  let before: string;
+  do {
+    before = out;
+    out = before.replace(/<[^<>]+>/g, '');
+  } while (out !== before);
+  return out;
+}
+
 async function nasaImages(query: string, limit = 5): Promise<NasaItem[]> {
   const r = await getJson<{ collection: { items: Array<{ data: Array<Record<string, string>>; links?: Array<{ href: string; rel: string }> }> } }>(`${NASA_IMAGES}?${q({ q: query, media_type: 'image' })}`);
   return r.collection.items
@@ -150,7 +161,7 @@ async function nasaImages(query: string, limit = 5): Promise<NasaItem[]> {
     .map((i) => {
       const d = i.data[0]!;
       // the preview link is ~thumb, ~small or ~medium: ~medium is the largest that is always there
-      return { title: d.title ?? '', center: d.center, date: (d.date_created ?? '').slice(0, 10), nasaId: d.nasa_id ?? '', description: (d.description ?? '').replace(/<[^>]+>/g, '').slice(0, 300), href: i.links![0]!.href.replace(/~(thumb|small)\.jpg$/, '~medium.jpg') };
+      return { title: d.title ?? '', center: d.center, date: (d.date_created ?? '').slice(0, 10), nasaId: d.nasa_id ?? '', description: stripTags(d.description ?? '').slice(0, 300), href: i.links![0]!.href.replace(/~(thumb|small)\.jpg$/, '~medium.jpg') };
     });
 }
 

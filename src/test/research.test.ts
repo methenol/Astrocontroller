@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { simbadQuery, skyviewUrl, wikiThumb } from '../mcp/tools/research.js';
+import { simbadQuery, skyviewUrl, stripTags, wikiThumb } from '../mcp/tools/research.js';
 import { targetSeason } from '../astro/season.js';
 
 describe('target research', () => {
@@ -66,4 +66,10 @@ describe('target season', () => {
     assert.ok(sum(walled) < sum(open) / 2, `${sum(walled)} vs ${sum(open)}`);
     assert.equal(walled.horizon, 'test wall');
   });
+});
+
+test('tags are stripped until none is left', () => {
+  assert.equal(stripTags('The <b>Crab</b> <a href="x">Nebula</a>'), 'The Crab Nebula');
+  assert.equal(stripTags('<scr<b>ipt>x'), 'x');
+  assert.equal(stripTags('z < 1'), 'z < 1');
 });

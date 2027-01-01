@@ -590,7 +590,7 @@ class Supervisor:
         if not self.token:
             user = prompt("SEESTAR_USER", "ZWO account email")
             password = prompt("SEESTAR_PASSWORD", "Password", secret=True)
-            log(f"logging in to ZWO Telescope Network as {user}")
+            log("logging in to ZWO Telescope Network")
             self.token = cloud.login(user, password)
         return self.token
 

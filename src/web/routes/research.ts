@@ -36,8 +36,8 @@ function parse(name: string, content: string, updatedAt: number): ResearchEntry 
   const other = lines.find((l) => /^\|\s*Other names\s*\|/i.test(l))?.replace(/^\|\s*Other names\s*\|/i, '').replace(/\|\s*$/, '') ?? '';
   const aliases = [
     ...new Set(
-      [name.replace(/-/g, ' '), ...(title.match(/\(([^)]+)\)\s*$/)?.[1]?.split(/[,;/]/) ?? []), ...other.replace(/\*\*/g, '').replace(/\([^)]*\)/g, '').split(/[,·;/]|\s—\s/)]
-        .map((a) => a.replace(/\(.*?\)/g, '').trim())
+      [name.replace(/-/g, ' '), ...(title.match(/\(([^()]+)\)$/)?.[1]?.split(/[,;/]/) ?? []), ...other.replace(/\*\*/g, '').replace(/\([^()]*\)/g, '').split(/[,·;/]|\s—\s/)]
+        .map((a) => a.replace(/\([^()]*\)/g, '').trim())
         .filter((a) => a && a.length <= 60),
     ),
   ];

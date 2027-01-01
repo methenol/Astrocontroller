@@ -304,7 +304,15 @@ export interface SurveyRecord {
   }>;
 }
 
-export const surveyDir = (id: string) => path.join(config.paths.captures, 'horizon', id);
+/** A survey's id names its folder: no dots or slashes, so it cannot point outside captures/horizon. */
+const SURVEY_ID = /^[\w-]+$/;
+
+export function surveyDir(id: string): string {
+  const root = path.resolve(config.paths.captures, 'horizon');
+  const dir = path.resolve(root, id);
+  if (!SURVEY_ID.test(id) || !dir.startsWith(root + path.sep)) throw new Error(`"${id}" is not a survey id`);
+  return dir;
+}
 
 /** Kept frames are at most this long on their long side (a Seestar wide frame is 3840: 2.5 MB each, 90 MB a survey). */
 const KEEP_LONG_SIDE = 1920;
@@ -347,7 +355,6 @@ function floatToBytes(img: FloatImage): Uint8Array {
 }
 
 export function loadSurvey(id: string): SurveyRecord {
-  if (!/^[\w.-]+$/.test(id)) throw new Error(`"${id}" is not a survey id`);
   const f = path.join(surveyDir(id), 'survey.json');
   if (!fs.existsSync(f)) throw new Error(`survey ${id} kept no frames (only surveys from 2026-11-04 on do)`);
   return JSON.parse(fs.readFileSync(f, 'utf8')) as SurveyRecord;
@@ -359,7 +366,7 @@ export function listSurveys(): Array<{ id: string; createdAt: string; driver: st
   if (!fs.existsSync(root)) return [];
   return fs
     .readdirSync(root)
-    .filter((d) => fs.existsSync(path.join(root, d, 'survey.json')))
+    .filter((d) => SURVEY_ID.test(d) && fs.existsSync(path.join(root, d, 'survey.json')))
     .map((d) => {
       const r = loadSurvey(d);
       return { id: r.id, createdAt: r.createdAt, driver: r.driver, frames: r.frames.length };
@@ -410,7 +417,7 @@ export async function resolveSurvey(id: string, o: { marginDeg?: number } = {}):
 /** The kept survey a mask was solved from (its panorama lives in that survey's folder), or null. */
 export function surveyIdOf(m: HorizonMask): string | null {
   const id = /^horizon[\\/]([^\\/]+)[\\/]/.exec(m.survey?.panorama ?? '')?.[1];
-  return id && fs.existsSync(path.join(surveyDir(id), 'survey.json')) ? id : null;
+  return id && SURVEY_ID.test(id) && fs.existsSync(path.join(surveyDir(id), 'survey.json')) ? id : null;
 }
 
 /** The evidence picture beside a mask's panorama (relative to captures), when there is one. */

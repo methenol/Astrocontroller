@@ -91,7 +91,7 @@ function handle(raw) {
     fn(m);
   } catch (e) {
     // one bad message never stops the ones after it
-    console.error(`handling '${m.type}' failed`, e);
+    console.error('handling a message failed:', m.type, e);
   }
 }
 
